@@ -1137,6 +1137,48 @@ class TrustedPostLiveEndToEndTest(unittest.TestCase):
                 self.assertEqual("@了我" in sender, at_me)
                 self.assertEqual(body, text)
 
+    def test_ws_push_in_place_post_edit_updates_store_without_retriggering_agent(self):
+        self.connector._account_id = OWNER
+        self.backend.chats[GROUP_CHAT] = {"name": "Example group", "last_position": 0, "mute": "normal"}
+        real_backend = _backend()
+
+        async def received(message):
+            self.connector._on_live(message)
+
+        # Initial POST message pushed with placeholder text "[富文本] Working".
+        initial_elements = {"p0": _rich_element(3, _text_property("Working"))}
+        initial_frame = self.live_frame(_post_content("Working", initial_elements), message_id="m_bot_post", position=7)
+        with mock.patch.dict(sys.modules, self.modules), contextlib.redirect_stderr(io.StringIO()):
+            asyncio.run(real_backend._handle_ws_raw(initial_frame, object(), FakeClient(), received, self.P, self.L))
+        stored = self.store.message("m_bot_post")
+        self.assertIsNotNone(stored)
+        self.assertEqual(stored["type"], "POST")
+        self.assertIn("Working", stored["text"])
+        self.assertEqual(self.hub.received, [])
+
+        # Bot edits the same POST message in-place with final rich text, link, and @mention + /ai trigger.
+        self.connector._dirty.clear()
+        edited_elements = {
+            "1": _rich_element(5, _field_bytes(1, OWNER) + _field_bytes(2, "@Owner")),
+            "2": _rich_element(1, _text_property(" /ai Final answer ready ")),
+            "3": _rich_element(6, _field_bytes(1, "https://example.com/report") + _field_bytes(2, "report")),
+        }
+        edited_frame = self.live_frame(_post_content("Done", edited_elements), message_id="m_bot_post", position=7)
+        with mock.patch.dict(sys.modules, self.modules), contextlib.redirect_stderr(io.StringIO()):
+            asyncio.run(real_backend._handle_ws_raw(edited_frame, object(), FakeClient(), received, self.P, self.L))
+
+        updated = self.store.message("m_bot_post")
+        self.assertTrue(self.connector._dirty.is_set())
+        self.assertEqual(updated["seq"], stored["seq"])
+        self.assertIn("Done", updated["text"])
+        self.assertIn("Final answer ready", updated["text"])
+        self.assertNotIn("Working", updated["text"])
+        self.assertIn("[report](https://example.com/report)", updated["markdown"])
+        self.assertEqual([m["id"] for m in updated["mentions"]], [OWNER])
+        self.assertTrue(any(p.get("kind") == "link" for p in updated["parts"]))
+        # Editing an existing message must not re-trigger trusted /ai or live hooks.
+        self.assertEqual(self.hub.received, [])
+
 
 if __name__ == "__main__":
     unittest.main()

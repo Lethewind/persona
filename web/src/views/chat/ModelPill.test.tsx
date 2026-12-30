@@ -7,7 +7,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
 import { openFirstScreenGateForRoute } from "../../lib/first-screen-gate";
@@ -38,6 +38,9 @@ const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../../ui/atoms")>()), toast }));
 
 const { AgentModelPill, ModelPill, pillShortName, useAssistantTurnFix } = await import("./ModelPill");
+const { turnErrorHelp } = await import("../after-paint");
+// what a page asks for right after its first render
+beforeAll(async () => { await turnErrorHelp.load(); });
 const { CollapsedComposerModel } = await import("./CollapsedComposerModel");
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

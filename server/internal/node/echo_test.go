@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,19 +23,19 @@ import (
 )
 
 func TestA2ARuntimeEchoKeepsPeerSourceAfterRestore(t *testing.T) {
-	record, err := json.Marshal(echoRecord{
-		SessionID: "session", ClientMsgID: "a2a-message", Line: "line", In: echoInRuntime, SentAt: time.Now(),
+	record, err := json.Marshal(transcriptindex.EchoRecord{
+		SessionID: "session", ClientMsgID: "a2a-message", Line: "line", In: transcriptindex.EchoInRuntime, SentAt: time.Now(),
 		Source: &proto.MessageSource{Kind: proto.SourceConversation, ConversationID: "peer", Title: "computer/peer"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var restored echoRecord
+	var restored transcriptindex.EchoRecord
 	if err := json.Unmarshal(record, &restored); err != nil {
 		t.Fatal(err)
 	}
 	n := &Node{}
-	n.restoreEchoes([]echoRecord{restored})
+	n.restoreEchoes([]transcriptindex.EchoRecord{restored})
 	raw := n.echoedRaw("session", json.RawMessage(`{"items":[{"id":"line#0","seq":1,"role":"user","kind":"text","text":"Peer request","client_msg_id":"a2a-message"}]}`), "items")
 	var page struct{ Items []proto.Item }
 	if err := json.Unmarshal(raw, &page); err != nil || len(page.Items) != 1 {
@@ -114,22 +116,22 @@ func sameTags(t *testing.T, got []proto.Item, want map[string]string) {
 }
 
 func TestEchoRuntimeRebindsToNativeLineWithClientMessageID(t *testing.T) {
-	var log echoLog
+	var log transcriptindex.EchoLog
 	at := time.Now()
-	log.expect(echoRecord{SessionID: "agy-session", ClientMsgID: "sent", Text: "Check this", Images: 1, SentAt: at})
+	log.Expect(transcriptindex.EchoRecord{SessionID: "agy-session", ClientMsgID: "sent", Text: "Check this", Images: 1, SentAt: at})
 	live := []proto.Item{{ID: "1@live#0", Seq: 1, Role: "user", Kind: proto.KindText, ClientMsgID: "sent"}}
-	if found := log.match("agy-session", echoInRuntime, live); len(found) != 1 || found[0].Line != "1@live" {
+	if found := log.Match("agy-session", transcriptindex.EchoInRuntime, live); len(found) != 1 || found[0].Line != "1@live" {
 		t.Fatalf("live match: %+v", found)
 	}
 	native := []proto.Item{
 		{ID: "2@native#0", Seq: 2, Role: "user", Kind: proto.KindText, Text: "/plan Check this", ClientMsgID: "sent"},
 		{ID: "2@native#media0", Seq: 2, Role: "user", Kind: proto.KindImage},
 	}
-	if found := log.match("agy-session", echoInRuntime, native); len(found) != 1 || found[0].Line != "2@native" {
+	if found := log.Match("agy-session", transcriptindex.EchoInRuntime, native); len(found) != 1 || found[0].Line != "2@native" {
 		t.Fatalf("native match: %+v", found)
 	}
-	sameTags(t, log.tag("agy-session", echoInRuntime, native), map[string]string{"2@native#0": "sent", "2@native#media0": "sent"})
-	if found := log.match("agy-session", echoInRuntime, native); len(found) != 0 {
+	sameTags(t, log.Tag("agy-session", transcriptindex.EchoInRuntime, native), map[string]string{"2@native#0": "sent", "2@native#media0": "sent"})
+	if found := log.Match("agy-session", transcriptindex.EchoInRuntime, native); len(found) != 0 {
 		t.Fatalf("already matched: %+v", found)
 	}
 }
@@ -138,9 +140,9 @@ func TestEchoRuntimeRebindsToNativeLineWithClientMessageID(t *testing.T) {
 // (an older "continue") and one typed at the computer with other words get nothing.
 func TestEchoTiesSendsInOrder(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "A", Text: "继续", SentAt: t0, AfterSeq: 1})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "B", Text: "继续", SentAt: t0.Add(time.Second), AfterSeq: 1})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "A", Text: "继续", SentAt: t0, AfterSeq: 1})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "B", Text: "继续", SentAt: t0.Add(time.Second), AfterSeq: 1})
 	items := echoItems(t,
 		userLine("old", t0.Add(-time.Minute), "继续"),
 		userLine("mine1", t0.Add(time.Second), "继续"),
@@ -148,19 +150,19 @@ func TestEchoTiesSendsInOrder(t *testing.T) {
 		assistantLine("a1", t0.Add(3*time.Second), "好的"),
 		userLine("mine2", t0.Add(4*time.Second), "继续"),
 	)
-	from, ok := l.waitingFrom("s", echoInTranscript)
+	from, ok := l.WaitingFrom("s", transcriptindex.EchoInTranscript)
 	if !ok || from != 1 {
 		t.Fatalf("waiting from %d %v", from, ok)
 	}
-	found := l.match("s", echoInTranscript, items[1:])
+	found := l.Match("s", transcriptindex.EchoInTranscript, items[1:])
 	if len(found) != 2 || found[0].Line != "mine1" || found[1].Line != "mine2" {
 		t.Fatalf("found %+v", found)
 	}
-	sameTags(t, l.tag("s", echoInTranscript, items), map[string]string{"mine1#0": "A", "mine2#0": "B"})
-	if _, ok := l.waitingFrom("s", echoInTranscript); ok {
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), map[string]string{"mine1#0": "A", "mine2#0": "B"})
+	if _, ok := l.WaitingFrom("s", transcriptindex.EchoInTranscript); ok {
 		t.Fatal("nothing should be expected any more")
 	}
-	if got := l.tag("other", echoInTranscript, items); len(tagsOf(got)) != 0 {
+	if got := l.Tag("other", transcriptindex.EchoInTranscript, items); len(tagsOf(got)) != 0 {
 		t.Fatalf("another session's items tagged: %v", tagsOf(got))
 	}
 }
@@ -169,32 +171,32 @@ func TestEchoTiesSendsInOrder(t *testing.T) {
 // the phone's line breaks do not stop the words fitting.
 func TestEchoTagsEveryItemOfTheLine(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "P", Text: "看一下这个报错，\n是不是构建脚本的问题", Images: 1, SentAt: t0})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "P", Text: "看一下这个报错，\n是不是构建脚本的问题", Images: 1, SentAt: t0})
 	items := echoItems(t, userBlocks("u1", t0.Add(time.Second),
 		`[{"type":"text","text":"[Image #1] 看一下这个报错， 是不是构建脚本的问题"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}}]`))
 	if len(items) < 2 {
 		t.Fatalf("want words and a picture, got %+v", items)
 	}
-	l.match("s", echoInTranscript, items)
+	l.Match("s", transcriptindex.EchoInTranscript, items)
 	want := map[string]string{}
 	for _, it := range items {
 		want[it.ID] = "P"
 	}
-	sameTags(t, l.tag("s", echoInTranscript, items), want)
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), want)
 }
 
 // Input typed while the agent works comes back as a queued_command attachment: that is the copy too.
 func TestEchoTiesAQueuedMessage(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "Q", Text: "顺便把测试也跑一下", SentAt: t0, AfterSeq: 1})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "Q", Text: "顺便把测试也跑一下", SentAt: t0, AfterSeq: 1})
 	items := echoItems(t,
 		assistantLine("a0", t0.Add(-time.Second), "正在改"),
 		queuedLine("q1", t0.Add(30*time.Second), "顺便把测试也跑一下"),
 	)
-	l.match("s", echoInTranscript, items)
-	got := l.tag("s", echoInTranscript, items)
+	l.Match("s", transcriptindex.EchoInTranscript, items)
+	got := l.Tag("s", transcriptindex.EchoInTranscript, items)
 	sameTags(t, got, map[string]string{"q1#0": "Q"})
 	if !got[1].Queued {
 		t.Fatalf("not the queued item: %+v", got[1])
@@ -202,34 +204,34 @@ func TestEchoTiesAQueuedMessage(t *testing.T) {
 }
 
 // /compact leaves no user line, only the notice it became: that notice is its copy. A message that leaves nothing
-// (or something else) is never tied, and stops being looked for after echoWithin.
+// (or something else) is never tied, and stops being looked for after transcriptindex.EchoWithin.
 func TestEchoTiesCompactToItsNotice(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "C", Text: "/compact", SentAt: t0})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "C", Text: "/compact", SentAt: t0})
 	items := echoItems(t, userLine("c1", t0.Add(time.Second), "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>"))
 	if len(items) != 1 || items[0].Kind != proto.KindNotice {
 		t.Fatalf("want a notice, got %+v", items)
 	}
-	l.match("s", echoInTranscript, items)
-	sameTags(t, l.tag("s", echoInTranscript, items), map[string]string{"c1#0": "C"})
+	l.Match("s", transcriptindex.EchoInTranscript, items)
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), map[string]string{"c1#0": "C"})
 
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "C2", Text: "/compact focus on auth tests", SentAt: t0})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "C2", Text: "/compact focus on auth tests", SentAt: t0})
 	withArgs := echoItems(t, userLine("c2", t0.Add(2*time.Second), "<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args>focus on auth tests</command-args>"))
 	if len(withArgs) != 1 || withArgs[0].Kind != proto.KindNotice {
 		t.Fatalf("want a notice for /compact with args, got %+v", withArgs)
 	}
-	l.match("s", echoInTranscript, withArgs)
-	sameTags(t, l.tag("s", echoInTranscript, withArgs), map[string]string{"c2#0": "C2"})
+	l.Match("s", transcriptindex.EchoInTranscript, withArgs)
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, withArgs), map[string]string{"c2#0": "C2"})
 
-	var other echoLog
-	other.expect(echoRecord{SessionID: "s", ClientMsgID: "C3", Text: "/compact-other", SentAt: t0})
-	if found := other.match("s", echoInTranscript, withArgs); len(found) != 0 {
+	var other transcriptindex.EchoLog
+	other.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "C3", Text: "/compact-other", SentAt: t0})
+	if found := other.Match("s", transcriptindex.EchoInTranscript, withArgs); len(found) != 0 {
 		t.Fatalf("unrelated /compact-other must not tie to CompactNotice: %+v", found)
 	}
 
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "gone", Text: "/clear", SentAt: t0.Add(-echoWithin - time.Minute)})
-	if from, ok := l.waitingFrom("s", echoInTranscript); ok {
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "gone", Text: "/clear", SentAt: t0.Add(-transcriptindex.EchoWithin - time.Minute)})
+	if from, ok := l.WaitingFrom("s", transcriptindex.EchoInTranscript); ok {
 		t.Fatalf("an expired send is still looked for from %d", from)
 	}
 }
@@ -260,9 +262,9 @@ func TestEchoFits(t *testing.T) {
 		{"inert controls are not other words", "go\x1b[201~", "go<ESC>[202~", t0, false},
 	}
 	for _, c := range cases {
-		var l echoLog
-		l.expect(echoRecord{SessionID: "s", ClientMsgID: "x", Text: c.sent, SentAt: t0})
-		found := l.match("s", echoInTranscript, echoItems(t, userLine("u", c.at, c.line)))
+		var l transcriptindex.EchoLog
+		l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "x", Text: c.sent, SentAt: t0})
+		found := l.Match("s", transcriptindex.EchoInTranscript, echoItems(t, userLine("u", c.at, c.line)))
 		if got := len(found) == 1; got != c.want {
 			t.Errorf("%s: tied %v, want %v", c.name, got, c.want)
 		}
@@ -284,11 +286,11 @@ func TestEchoMatchesWithAutomaticPromptContext(t *testing.T) {
 				raw := tc.block + "\n" + user
 				now := time.Now()
 				for _, pair := range []struct{ sent, received string }{{raw, user}, {user, raw}} {
-					var log echoLog
-					log.expect(echoRecord{SessionID: "s", ClientMsgID: "sent", Text: pair.sent, SentAt: now})
+					var log transcriptindex.EchoLog
+					log.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "sent", Text: pair.sent, SentAt: now})
 					items := []proto.Item{{ID: "line#0", Seq: 1, TS: now, Role: "user", Kind: proto.KindText, Text: pair.received}}
-					log.match("s", echoInTranscript, items)
-					sameTags(t, log.tag("s", echoInTranscript, items), map[string]string{"line#0": "sent"})
+					log.Match("s", transcriptindex.EchoInTranscript, items)
+					sameTags(t, log.Tag("s", transcriptindex.EchoInTranscript, items), map[string]string{"line#0": "sent"})
 				}
 				history := mapAgySteps([]agyStep{*newAgyStep().SetType("USER_INPUT").SetContent(raw).SetKey("line").SetSeq(1)}, now, nil)
 				if len(history.Items()) != 1 || history.Items()[0].Text != user {
@@ -309,10 +311,10 @@ func TestEchoKeepsUserContextInMatching(t *testing.T) {
 		const user = "Please check the invoice."
 		raw := context + "\n" + user
 		now := time.Now()
-		var log echoLog
-		log.expect(echoRecord{SessionID: "s", ClientMsgID: "sent", Text: user, SentAt: now})
+		var log transcriptindex.EchoLog
+		log.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "sent", Text: user, SentAt: now})
 		item := proto.Item{ID: "line#0", Seq: 1, TS: now, Role: "user", Kind: proto.KindText, Text: raw}
-		if found := log.match("s", echoInTranscript, []proto.Item{item}); len(found) != 0 {
+		if found := log.Match("s", transcriptindex.EchoInTranscript, []proto.Item{item}); len(found) != 0 {
 			t.Errorf("echo matched a bare send to a line where the user included context %q", context)
 		}
 	}
@@ -330,13 +332,13 @@ func TestAgyAutomaticHandoffKeepsCompactText(t *testing.T) {
 // Lines looked at and passed over are not looked at again: a later push only reads what is new.
 func TestEchoScansEachLineOnce(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "x", Text: "第三条消息的内容在这里", SentAt: t0})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "x", Text: "第三条消息的内容在这里", SentAt: t0})
 	first := echoItems(t, userLine("u1", t0, "别的"), userLine("u2", t0, "也是别的"))
-	if found := l.match("s", echoInTranscript, first); len(found) != 0 {
+	if found := l.Match("s", transcriptindex.EchoInTranscript, first); len(found) != 0 {
 		t.Fatalf("found %+v", found)
 	}
-	if from, _ := l.waitingFrom("s", echoInTranscript); from != 2 {
+	if from, _ := l.WaitingFrom("s", transcriptindex.EchoInTranscript); from != 2 {
 		t.Fatalf("waiting from %d, want 2", from)
 	}
 }
@@ -344,13 +346,13 @@ func TestEchoScansEachLineOnce(t *testing.T) {
 // echoHub records what the node notifies the hub of.
 type echoHub struct {
 	mu     sync.Mutex
-	echoes []echoRecord
+	echoes []transcriptindex.EchoRecord
 }
 
-func (h *echoHub) got() []echoRecord {
+func (h *echoHub) got() []transcriptindex.EchoRecord {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return append([]echoRecord(nil), h.echoes...)
+	return append([]transcriptindex.EchoRecord(nil), h.echoes...)
 }
 
 func withEchoHub(t *testing.T, n *Node) *echoHub {
@@ -365,7 +367,7 @@ func withEchoHub(t *testing.T, n *Node) *echoHub {
 		if event != "session.echo" {
 			return
 		}
-		var r echoRecord
+		var r transcriptindex.EchoRecord
 		_ = json.Unmarshal(params, &r)
 		end.mu.Lock()
 		end.echoes = append(end.echoes, r)
@@ -498,34 +500,34 @@ func TestEchoAcrossSendPagesAndRestart(t *testing.T) {
 // when the turn ends): tied all the same.
 func TestEchoTiesACodexMessage(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "X", Text: "这张截图里的按钮为什么换行了", Images: 1, SentAt: t0})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "Y", Images: 1, SentAt: t0.Add(time.Second)})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "X", Text: "这张截图里的按钮为什么换行了", Images: 1, SentAt: t0})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "Y", Images: 1, SentAt: t0.Add(time.Second)})
 	at := t0.Add(time.Minute).UTC().Format(time.RFC3339Nano)
 	items := echoItems(t,
 		`{"timestamp":"`+at+`","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"um1","content":[{"type":"text","text":"这张截图里的按钮为什么换行了"},{"type":"local_image","path":"/tmp/a.jpg"}]}}}`,
 		`{"timestamp":"`+at+`","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"um2","content":[{"type":"local_image","path":"/tmp/b.jpg"}]}}}`,
 	)
-	l.match("s", echoInTranscript, items)
-	sameTags(t, l.tag("s", echoInTranscript, items), map[string]string{"um1#0": "X", "um2#0": "Y"})
+	l.Match("s", transcriptindex.EchoInTranscript, items)
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), map[string]string{"um1#0": "X", "um2#0": "Y"})
 }
 
 // A runtime that put the client_msg_id on its own item is taken at its word: that line is the record's, and no other
 // record takes it by its words.
 func TestEchoKeepsARuntimesOwnTie(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "A", Text: "继续", SentAt: t0})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "B", Text: "继续", SentAt: t0.Add(time.Second)})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "A", Text: "继续", SentAt: t0})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "B", Text: "继续", SentAt: t0.Add(time.Second)})
 	items := []proto.Item{
 		{ID: "r1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "继续", ClientMsgID: "B"},
 		{ID: "r2", Seq: 2, Role: "user", Kind: proto.KindText, Text: "继续"},
 	}
-	found := l.match("s", echoInTranscript, items)
+	found := l.Match("s", transcriptindex.EchoInTranscript, items)
 	if len(found) != 2 {
 		t.Fatalf("found %+v", found)
 	}
-	sameTags(t, l.tag("s", echoInTranscript, items), map[string]string{"r1": "B", "r2": "A"})
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), map[string]string{"r1": "B", "r2": "A"})
 }
 
 // A record sent or found while a runtime's session read its runtime's own items is looked for again in the transcript
@@ -533,11 +535,11 @@ func TestEchoKeepsARuntimesOwnTie(t *testing.T) {
 // there, it stays: a batch of the runtime's own matched after that does not take it back.
 func TestEchoFollowsTheSessionToItsTranscript(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "A", Text: "run the tests please", SentAt: t0, AfterSeq: 40, In: echoInRuntime})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "B", Text: "and then deploy", SentAt: t0.Add(time.Second), AfterSeq: 41, In: echoInRuntime})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "A", Text: "run the tests please", SentAt: t0, AfterSeq: 40, In: transcriptindex.EchoInRuntime})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "B", Text: "and then deploy", SentAt: t0.Add(time.Second), AfterSeq: 41, In: transcriptindex.EchoInRuntime})
 	own := []proto.Item{{ID: "41#0", Seq: 41, Role: "user", Kind: proto.KindText, Text: "run the tests please", ClientMsgID: "A"}}
-	if found := l.match("s", echoInRuntime, own); len(found) != 1 || found[0].Line != "41" {
+	if found := l.Match("s", transcriptindex.EchoInRuntime, own); len(found) != 1 || found[0].Line != "41" {
 		t.Fatalf("found among the runtime's items: %+v", found)
 	}
 	items := echoItems(t,
@@ -545,17 +547,17 @@ func TestEchoFollowsTheSessionToItsTranscript(t *testing.T) {
 		assistantLine("a1", t0.Add(2*time.Second), "running them"),
 		userLine("u2", t0.Add(3*time.Second), "and then deploy"),
 	)
-	if from, ok := l.waitingFrom("s", echoInTranscript); !ok || from != 0 {
+	if from, ok := l.WaitingFrom("s", transcriptindex.EchoInTranscript); !ok || from != 0 {
 		t.Fatalf("waiting in the transcript from %d %v", from, ok)
 	}
-	if found := l.match("s", echoInTranscript, items); len(found) != 2 {
+	if found := l.Match("s", transcriptindex.EchoInTranscript, items); len(found) != 2 {
 		t.Fatalf("found in the transcript: %+v", found)
 	}
 	want := map[string]string{"u1#0": "A", "u2#0": "B"}
-	sameTags(t, l.tag("s", echoInTranscript, items), want)
-	l.match("s", echoInRuntime, own)
-	sameTags(t, l.tag("s", echoInTranscript, items), want)
-	if _, ok := l.waitingFrom("s", echoInTranscript); ok {
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), want)
+	l.Match("s", transcriptindex.EchoInRuntime, own)
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), want)
+	if _, ok := l.WaitingFrom("s", transcriptindex.EchoInTranscript); ok {
 		t.Fatal("still expected in the transcript")
 	}
 }
@@ -565,13 +567,13 @@ func TestEchoFollowsTheSessionToItsTranscript(t *testing.T) {
 // are, and counts there from then on.
 func TestEchoKeepsRecordsFromBefore(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	for _, r := range []echoRecord{
+	var l transcriptindex.EchoLog
+	for _, r := range []transcriptindex.EchoRecord{
 		{SessionID: "s", ClientMsgID: "R", Text: "run the tests please", SentAt: t0, Line: "41"}, // among a runtime's items
 		{SessionID: "s", ClientMsgID: "T", Text: "and then deploy", SentAt: t0.Add(time.Second), Line: "u2"},
 		{SessionID: "s", ClientMsgID: "W", Text: "thanks", SentAt: t0.Add(2 * time.Second), AfterSeq: 2},
 	} {
-		l.expect(r)
+		l.Expect(r)
 	}
 	own := []proto.Item{{ID: "41#0", Seq: 41, Role: "user", Kind: proto.KindText, Text: "run the tests please"}}
 	items := echoItems(t,
@@ -579,13 +581,13 @@ func TestEchoKeepsRecordsFromBefore(t *testing.T) {
 		userLine("u2", t0.Add(2*time.Second), "and then deploy"),
 		userLine("u3", t0.Add(3*time.Second), "thanks"),
 	)
-	if found := l.match("s", echoInTranscript, items); len(found) != 1 || found[0].ClientMsgID != "W" || found[0].In != echoInTranscript {
+	if found := l.Match("s", transcriptindex.EchoInTranscript, items); len(found) != 1 || found[0].ClientMsgID != "W" || found[0].In != transcriptindex.EchoInTranscript {
 		t.Fatalf("found in the transcript: %+v", found)
 	}
-	sameTags(t, l.tag("s", echoInTranscript, items), map[string]string{"u2#0": "T", "u3#0": "W"})
-	l.match("s", echoInRuntime, own)
-	sameTags(t, l.tag("s", echoInRuntime, own), map[string]string{"41#0": "R"})
-	sameTags(t, l.tag("s", echoInTranscript, items), map[string]string{"u2#0": "T", "u3#0": "W"})
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), map[string]string{"u2#0": "T", "u3#0": "W"})
+	l.Match("s", transcriptindex.EchoInRuntime, own)
+	sameTags(t, l.Tag("s", transcriptindex.EchoInRuntime, own), map[string]string{"41#0": "R"})
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), map[string]string{"u2#0": "T", "u3#0": "W"})
 }
 
 // A watch pushes the line Claude writes as soon as it takes a message, before the send has returned: that push must
@@ -642,13 +644,13 @@ func TestEchoForgetsASendThatFailed(t *testing.T) {
 	if err == nil {
 		t.Fatal("the send's error was lost")
 	}
-	if _, ok := n.echoes.record(sidA, "m-x"); ok {
+	if _, ok := n.echoes.Record(sidA, "m-x"); ok {
 		t.Fatal("a failed send is still expected")
 	}
 	if err := n.sendEchoed(sidA, "m-y", "继续", 0, echoAfter{}, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := n.echoes.record(sidA, "m-y"); !ok {
+	if _, ok := n.echoes.Record(sidA, "m-y"); !ok {
 		t.Fatal("a send that went out is not expected")
 	}
 }
@@ -684,7 +686,7 @@ func TestHeldEchoStatus(t *testing.T) {
 			now := time.Now()
 			path := writeTranscript(t, home, cwd, sidA, now, userLine("older", now.Add(-time.Minute), "hello"))
 			base := n.echoBase(sidA)
-			r := echoRecord{SessionID: sidA, ClientMsgID: "m1", Text: "hello", SentAt: now, In: base.in, AfterSeq: base.seq, History: base.history}
+			r := transcriptindex.EchoRecord{SessionID: sidA, ClientMsgID: "m1", Text: "hello", SentAt: now, In: base.in, AfterSeq: base.seq, History: base.history}
 			ended := now.Add(time.Second)
 			switch tc.change {
 			case "before":
@@ -707,9 +709,9 @@ func TestHeldEchoStatus(t *testing.T) {
 			case "other":
 				params["session_id"] = sidB
 			case "runtime":
-				r.In = echoInRuntime
+				r.In = transcriptindex.EchoInRuntime
 			case "old":
-				r.SentAt = now.Add(-echoWithin - time.Minute)
+				r.SentAt = now.Add(-transcriptindex.EchoWithin - time.Minute)
 			case "accepted":
 				r.Accepted = true
 			case "active":
@@ -740,14 +742,14 @@ func TestHeldEchoStatus(t *testing.T) {
 			case "restored":
 				n, f, _ = herdrNode(t)
 				n.home = home
-				if _, err := request(t, n, "session.echoes", map[string]any{"echoes": []echoRecord{r}}); err != nil {
+				if _, err := request(t, n, "session.echoes", map[string]any{"echoes": []transcriptindex.EchoRecord{r}}); err != nil {
 					t.Fatal(err)
 				}
 			default:
-				n.echoes.expect(r)
+				n.echoes.Expect(r)
 			}
 			if tc.change == "forgotten" {
-				n.echoes.forget(sidA, "m1")
+				n.echoes.Forget(sidA, "m1")
 			}
 			if tc.change != "offline" {
 				status := proto.StatusIdle
@@ -771,7 +773,7 @@ func TestHeldEchoStatusWaitsForCodexTurnEnd(t *testing.T) {
 	writeRollout(t, home, sidA, cwd, now, now, event("task_started"))
 	seedAgents(t, n, f, agentOf("codex", sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, ""))
 	base := n.echoBase(sidA)
-	n.echoes.expect(echoRecord{SessionID: sidA, ClientMsgID: "m1", Text: "hello", SentAt: now,
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: sidA, ClientMsgID: "m1", Text: "hello", SentAt: now,
 		In: base.in, AfterSeq: base.seq, History: base.history})
 	params := map[string]any{"session_id": sidA, "client_msg_id": "m1"}
 	check := func(want proto.SessionEchoState) {

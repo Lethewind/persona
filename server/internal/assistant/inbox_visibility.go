@@ -65,12 +65,18 @@ func (h inboxVisibilityHost) ToolPreflight(name string) bool {
 	return ok && preflight.InboxVisibilityPreflight(name)
 }
 
-func (h inboxVisibilityHost) ToolSource(name string) (string, bool) {
+func (h inboxVisibilityHost) ToolSource(name string) (source string, visibilityArgs, ok bool) {
 	resolve, ok := h.s.ext.(interface{ InboxVisibilitySource(string) (string, bool) })
 	if !ok {
-		return "", false
+		return "", false, false
 	}
-	return resolve.InboxVisibilitySource(name)
+	source, ok = resolve.InboxVisibilitySource(name)
+	return source, ok && h.s.inbox.sources.LimitsToolArgs(source), ok
+}
+
+// requiresChosenSender says whether an automatic reply to source must wait for the user to choose its sender.
+func (s *Service) requiresChosenSender(source string) bool {
+	return s.inbox.sources.RequiresChosenSender(source)
 }
 
 // inboxVisibilityBatchAllowed runs before pre-admission grouping can call its model, group tool, fallback or append.
@@ -94,7 +100,7 @@ func (s *Service) inboxVisibilityProviderAllowed(cfg *assistantwire.InboxVisibil
 	if cfg == nil || !cfg.DirectChats && len(cfg.Chats) == 0 || !cfg.AppliesTo(source) {
 		return true
 	}
-	if source == "lark" || source == "larkcli" {
+	if source == "lark" {
 		return true
 	}
 	provider, ok := s.ext.(interface{ InboxVisibilityProvider(string) bool })
@@ -190,7 +196,7 @@ func (s *Service) quarantineInboxVisibility(ctx context.Context, cfg *assistantw
 // enforcing visCfg fail-closed and breaking ties deterministically by
 // UpdatedAt descending, then ID ascending.
 func (s *Service) lookupInboxReplyPreview(channel, target, replyTo string, visCfg *assistantwire.InboxVisibilityConfig) string {
-	return s.inbox.ReplyPreview(channel, target, replyTo, visCfg)
+	return s.inbox.ReplyPreview(outboundvoice.ChannelFamily, channel, target, replyTo, visCfg)
 }
 
 func unambiguousConnectorSender(tags []connector.Tag) string {
@@ -223,7 +229,7 @@ func (b *inboxBook) ownerStyleTargetLocked(it *record.InboxItem) ownerstyle.Targ
 		it.Lark != nil, larkFeed, larkSender, larkGroup, larkTopic,
 		it.Mail != nil, mailAcct, mailFrom,
 		it.Connector != nil, connThread, connTags,
-		migratedConnectorID, outboundvoice.MessageTarget, outboundvoice.LarkChatFeed, unambiguousConnectorSender,
+		migratedConnectorID, b.sources.MessageTarget, outboundvoice.LarkChatFeed, unambiguousConnectorSender,
 	)
 	out := ownerstyle.Target{Source: src, Conversation: conv, KbChat: b.sources.KBChat(it), ItemID: strings.TrimSpace(it.ID), TodoID: todoID, ContactID: contactID, Account: account, IsDirect: isDirect, IsBot: isBot}
 	if isMail {

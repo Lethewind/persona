@@ -1208,7 +1208,7 @@ func TestMentionChannelMessageWithoutOwnerAnswersNoCard(t *testing.T) {
 	ix, _ := e.ask("server", "lead1", fmt.Sprintf(unclassifiedAsk, `"why_owner":"only_owner_knows",`, false))
 	listed.Store(true)
 	relistChannels(e.s)
-	e.s.askInChannel(t.Context(), "examplechat", ix)
+	e.s.channels().Ask(t.Context(), channelPorts{e.s}, "examplechat", ix)
 	if e.s.channels().Waiting("examplechat").Asks != 1 {
 		t.Fatal("the channel was not asked")
 	}

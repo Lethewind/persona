@@ -99,20 +99,18 @@ func TestManagerHomeSizeHandoverAndGiveBack(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			h := &homeTestHost{cols: 189, rows: 52}
-			d := newTestTermDeps("")
-			d.connCtx = ctx
+			d := newTestTerminals("")
 			d.hosts = []host.Host{h}
 			d.paneOf["s1"] = "w1:p1"
-			d.streamer, d.controller = h, h
-			m := NewManager(d)
+			m := d.manager()
 
 			req := NewControlRequest(44, 30, false, false)
 			if _, err := m.WatchWithOutput(ctx, "s1", &req, "", nil); err != nil {
 				t.Fatal(err)
 			}
 			synctest.Wait()
-			stream := d.TermStreamOf("s1")
-			d.SetTermStream("s1", nil)
+			stream := d.streams.Of("s1")
+			d.streams.Unwatch("s1")
 			synctest.Wait()
 			if !stream.IsLeaving() {
 				t.Fatal("stream did not enter leaving state")
@@ -134,12 +132,10 @@ func TestManagerHomeSizeHandoverAndGiveBack(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			h := &homeTestHost{cols: 189, rows: 52}
-			d := newTestTermDeps("")
-			d.connCtx = ctx
+			d := newTestTerminals("")
 			d.hosts = []host.Host{h}
 			d.paneOf["s1"] = "w1:p1"
-			d.streamer, d.controller = h, h
-			m := NewManager(d)
+			m := d.manager()
 
 			r1 := NewControlRequest(44, 30, false, false)
 			if _, err := m.WatchWithOutput(ctx, "s1", &r1, "", nil); err != nil {
@@ -156,7 +152,7 @@ func TestManagerHomeSizeHandoverAndGiveBack(t *testing.T) {
 			if midReleased != 0 {
 				t.Fatalf("handover restored %d times in between, want 0", midReleased)
 			}
-			d.SetTermStream("s1", nil)
+			d.streams.Unwatch("s1")
 			synctest.Wait()
 			h.mu.Lock()
 			got := append([]Size(nil), h.released...)
@@ -172,12 +168,10 @@ func TestManagerHomeSizeHandoverAndGiveBack(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			h := &homeTestHost{cols: 189, rows: 52, failCols: 33}
-			d := newTestTermDeps("")
-			d.connCtx = ctx
+			d := newTestTerminals("")
 			d.hosts = []host.Host{h}
 			d.paneOf["s1"] = "w1:p1"
-			d.streamer, d.controller = h, h
-			m := NewManager(d)
+			m := d.manager()
 
 			r1 := NewControlRequest(44, 30, false, false)
 			if _, err := m.WatchWithOutput(ctx, "s1", &r1, "", nil); err != nil {
@@ -202,12 +196,10 @@ func TestManagerHomeSizeHandoverAndGiveBack(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			h := &homeTestHost{cols: 189, rows: 52, observeCh: make(chan Size, 4)}
-			d := newTestTermDeps("")
-			d.connCtx = ctx
+			d := newTestTerminals("")
 			d.hosts = []host.Host{h}
 			d.paneOf["s1"] = "w1:p1"
-			d.streamer = h
-			m := NewManager(d)
+			m := d.manager()
 
 			out, err := m.WatchWithOutput(ctx, "s1", nil, "", nil)
 			if err != nil || out.Cols() != 189 || out.Rows() != 52 || out.Control() {
@@ -224,7 +216,7 @@ func TestManagerHomeSizeHandoverAndGiveBack(t *testing.T) {
 			if got := <-h.observeCh; got != NewSize(150, 45) {
 				t.Fatalf("restarted observe = %+v, want 150x45", got)
 			}
-			d.SetTermStream("s1", nil)
+			d.streams.Unwatch("s1")
 			synctest.Wait()
 		})
 	})

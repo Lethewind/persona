@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -97,10 +99,10 @@ func TestEchoReadsT3CodeLinesWithoutTheNote(t *testing.T) {
 		long   = "Rename the build step to compile, please"
 		quoted = t3codeToolsNote + "what the note says"
 	)
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "A", Text: short, SentAt: t0, AfterSeq: 1})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "B", Text: long, SentAt: t0.Add(time.Second), AfterSeq: 1})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "C", Text: quoted, SentAt: t0.Add(2 * time.Second), AfterSeq: 1})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "A", Text: short, SentAt: t0, AfterSeq: 1})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "B", Text: long, SentAt: t0.Add(time.Second), AfterSeq: 1})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "C", Text: quoted, SentAt: t0.Add(2 * time.Second), AfterSeq: 1})
 	items := echoItems(t,
 		userLine("old", t0.Add(-time.Minute), "before"),
 		userLine("mine1", t0.Add(time.Second), t3codeToolsNote+short),
@@ -108,13 +110,13 @@ func TestEchoReadsT3CodeLinesWithoutTheNote(t *testing.T) {
 		userLine("mine2", t0.Add(3*time.Second), t3codeToolsNote+long),
 		userLine("mine3", t0.Add(4*time.Second), t3codeToolsNote+quoted),
 	)
-	if found := l.match("s", echoInTranscript, items[1:]); len(found) != 3 {
+	if found := l.Match("s", transcriptindex.EchoInTranscript, items[1:]); len(found) != 3 {
 		t.Fatalf("found %+v, want the three sends", found)
 	}
-	tagged := l.tag("s", echoInTranscript, items)
+	tagged := l.Tag("s", transcriptindex.EchoInTranscript, items)
 	sameTags(t, tagged, map[string]string{"mine1#0": "A", "mine2#0": "B", "mine3#0": "C"})
 	want := map[string]string{"mine1#0": short, "tool#0": t3codeToolsNote + "Run the linter", "mine2#0": long, "mine3#0": quoted}
-	for _, items := range [][]proto.Item{tagged, l.tag("s", echoInTranscript, tagged)} {
+	for _, items := range [][]proto.Item{tagged, l.Tag("s", transcriptindex.EchoInTranscript, tagged)} {
 		for _, it := range items {
 			if w, ok := want[it.ID]; ok && it.Text != w {
 				t.Fatalf("%s = %q, want %q", it.ID, it.Text, w)

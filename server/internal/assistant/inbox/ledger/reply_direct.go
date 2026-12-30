@@ -423,7 +423,7 @@ func (b *Book) ReplyChoice(id string, version *int, cfg *assistantwire.InboxVisi
 		}
 		c.text, c.mentions = g.Text, slices.Clone(g.Mentions)
 	}
-	c.to, c.ok = record.ReplyDestinationOf(it)
+	c.to, c.ok = b.ReplyDestination(it)
 	return c, true
 }
 

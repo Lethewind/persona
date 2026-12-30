@@ -130,7 +130,7 @@ func (h *Manager) postTodoConfirmation(w http.ResponseWriter, r *http.Request) {
 		card.Buttons(botcard.Btn(i18n.T(lang, "todo-confirmation.accept"), "primary", map[string]any{"a": "todo_confirm", "id": rec.ID, "choice": "accept"}), botcard.Btn(i18n.T(lang, "todo-confirmation.reject"), "default", map[string]any{"a": "todo_confirm", "id": rec.ID, "choice": "reject"}))
 		content, err := json.Marshal(card)
 		if err == nil {
-			_, err = api.Send(r.Context(), "chat_id", rec.Chat, "interactive", string(content), rec.ID[:32])
+			_, err = api.Send(r.Context(), "chat_id", rec.Chat, botcard.TypeInteractive, h.markCard(string(content)), rec.ID[:32])
 		}
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)

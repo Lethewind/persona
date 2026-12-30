@@ -85,7 +85,7 @@ class AssistantManagementGroupScopeTest {
                 DirectionClearReceipt(
                     operationId = request.operationId,
                     epoch = request.expectedEpoch + 1,
-                    phase = "accepted",
+                    phase = DirectionClearPhase.Accepted,
                     history = "hist-next",
                     clearFloorAt = "2026-12-30T10:00:00Z",
                     clearFloorSeq = 0,

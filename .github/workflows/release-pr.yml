@@ -337,7 +337,8 @@ jobs:
               'test-platform-spacepro': 'verified',
               'core-alone-test': 'verified',
               'core-alone-lint': 'verified',
-              'hub-editions': 'verified',
+              'hub-edition-core-only': 'verified',
+              'hub-edition-full': 'verified',
           }
           PY
       - uses: gradle/actions/setup-gradle@v4

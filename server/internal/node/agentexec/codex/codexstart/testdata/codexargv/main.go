@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codextakeover"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 func main() {
@@ -97,5 +98,23 @@ func runClaimedStartFile(path string) error {
 	if err != nil {
 		return err
 	}
-	return codexstart.RunStartFile(f, true, codexstart.RunnerPorts{})
+	l, err := codexstart.Enter(f, true, "HERDR_AGENT")
+	if err != nil {
+		return err
+	}
+	if err := l.TakeAssignments(); err != nil {
+		return err
+	}
+	if err := l.Resolve(codexstart.LoginShell{}, nil); err != nil {
+		return err
+	}
+	l.KeepOwnProcess(func([]string) bool { return false })
+	if err := l.AddMessage(nil); err != nil {
+		return err
+	}
+	path, argv, env, err := l.Command(codexstart.LoginShell{}, nil, codexstart.CheckCommandLine, nil)
+	if err != nil {
+		return err
+	}
+	return osproc.Exec(path, argv, env)
 }

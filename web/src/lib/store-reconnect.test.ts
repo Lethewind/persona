@@ -1824,6 +1824,20 @@ describe("visibilitychange and online reconnect guards", () => {
     expect(FakeSocket.all).toHaveLength(2);
   });
 
+  it("reschedules and clears the handshake timeout without window", () => {
+    Reflect.deleteProperty(globalThis, "window");
+    connect();
+    // A backward clock step makes the first timeout fire before the handshake deadline.
+    vi.setSystemTime(Date.now() - 1_000);
+    vi.advanceTimersByTime(70_001);
+    expect(FakeSocket.all).toHaveLength(1);
+    vi.advanceTimersByTime(1_000);
+    expect(FakeSocket.all).toHaveLength(2);
+    expect(vi.getTimerCount()).toBe(1);
+    disconnect();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("ignores late opens from a replaced socket and notifies once for the current handshake", () => {
     const opened = vi.fn();
     const unsubscribe = onAppSocketOpen(opened);

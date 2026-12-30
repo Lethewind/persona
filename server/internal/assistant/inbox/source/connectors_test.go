@@ -33,7 +33,7 @@ func TestCIFailuresOfOneBranchStayWithTheirPullRequest(t *testing.T) {
 	book := ledger.New(fixedCore{now: now}, nil, nil, nil, nil, nil, nil)
 	ledgertest.Look(book).SetItems(map[string]*record.InboxItem{a.ID: a, b.ID: b})
 	was, move := b.Last, platformtest.CINotification("github", first, now).Sources[0].Things
-	NewDesk(book, nil).Things("github", "GitHub", move, nil, now, false)
+	NewDesk(book, nil, nil).Things("github", "GitHub", move, nil, now, false)
 	if a.Last != move[0].Last || b.Last != was || len(ledgertest.Look(book).Items()) != 2 {
 		t.Fatalf("first at %s, second at %s: the failure of the first pull request is %s", a.Last, b.Last, move[0].Last)
 	}

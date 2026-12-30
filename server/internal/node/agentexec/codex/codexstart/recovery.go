@@ -32,7 +32,7 @@ type reviewPorts struct {
 	Connected                  func() bool
 	Owners                     func() map[string]string
 	MatchesThread              func(string, string) bool
-	Wait                       ThreadWaitPorts
+	Wait                       Wait
 }
 
 type pinnedDialog interface {
@@ -188,7 +188,6 @@ func (r *Review) Wait(ctx context.Context, p ReviewPorts, cwd, filePrompt string
 // a new rollout proves readiness.
 func (r *Review) wait(ctx context.Context, cwd, filePrompt string, began time.Time) (string, error) {
 	p := r.ports
-	pane := p.Created.Pane.String()
 	ix := r.Card(ctx, p.CardID, p.Session, cwd)
 	ask, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -237,11 +236,11 @@ func (r *Review) wait(ctx context.Context, cwd, filePrompt string, began time.Ti
 		} else {
 			cancel()
 			asked, answer, reply = true, nil, nil
-			if err := p.Wait.StartupFailure(ctx, pane, text); err != nil {
+			if err := p.Wait.terminal.Failure(ctx, text); err != nil {
 				return "", err
 			}
 			if SignInScreen(text) {
-				return "", p.Wait.SignInError
+				return "", NotSignedIn()
 			}
 			if filePrompt == "" && reviewComposerReady(text) && p.Connected() {
 				return p.Session, nil
@@ -261,7 +260,7 @@ func (r *Review) wait(ctx context.Context, cwd, filePrompt string, began time.Ti
 			return "", r.err
 		case res := <-answer:
 			answer, reply = nil, &res
-		case <-time.After(p.Wait.Poll):
+		case <-time.After(p.Wait.poll):
 		}
 	}
 }
@@ -269,10 +268,10 @@ func (r *Review) wait(ctx context.Context, cwd, filePrompt string, began time.Ti
 // The ordinary CLI already has the argument and starts the turn itself.
 // The writer or the original pane's own echo must corroborate the rollout.
 func (r *Review) firstThread(cwd, prompt string, began time.Time, text string) string {
-	p, pane := r.ports.Wait, r.ports.Created.Pane.String()
+	w, pane := r.ports.Wait, r.ports.Created.Pane.String()
 	var match string
 	owners := r.ports.Owners()
-	for row := range matchingRollouts(pane, cwd, prompt, began, p) {
+	for row := range w.threads(cwd, prompt, began) {
 		if other, held := owners[row]; held && other != pane {
 			continue
 		}
@@ -288,7 +287,7 @@ func (r *Review) firstThread(cwd, prompt string, began time.Time, text string) s
 		}
 		match = row
 	}
-	if match != "" && p.Claim(pane, match) {
+	if match != "" && w.terminal.Claim(match) {
 		return match
 	}
 	return ""

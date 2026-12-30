@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -142,7 +141,7 @@ func TestStartFileInRealShells(t *testing.T) {
 			n.dir = dir
 			for _, l := range []string{"claude", "ccf", "ccv"} {
 				_ = os.Remove(filepath.Join(home, "claude-env"))
-				cmd := n.agentCommand(termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, claudeLaunch{Launcher: l}, "--session-id "+startID, shellQuote), shellQuote, bin)
+				cmd := n.agentCommand(n.claudeCommandLine(claudeLaunch{Launcher: l}, "--session-id "+startID, shellQuote), shellQuote, bin)
 				file, err := writeStartScript(dir, cmd, "")
 				if err != nil {
 					t.Fatal(err)
@@ -165,7 +164,7 @@ func TestStartFileInRealShells(t *testing.T) {
 			// A launcher the shell does not have: its not-found line, prefixed with the file's path or the shell's name and
 			// worded in the language the shell picks (bash follows the system language on a Mac without LANG), ends the
 			// start (startProbe, shellmiss.go).
-			cmd := n.agentCommand(termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, claudeLaunch{Launcher: "nosuch"}, "--session-id "+startID, shellQuote), shellQuote, bin)
+			cmd := n.agentCommand(n.claudeCommandLine(claudeLaunch{Launcher: "nosuch"}, "--session-id "+startID, shellQuote), shellQuote, bin)
 			file, err := writeStartScript(dir, cmd, "")
 			if err != nil {
 				t.Fatal(err)

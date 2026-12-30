@@ -8,101 +8,105 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
+const testHookVar = "PERSONA_LAUNCH_EXEC_HOOK"
+
+// fakeBoundary has a launch-exec hook that must not run, or none, and no sandbox.
+type fakeBoundary struct{ hooked, called bool }
+
+func (b *fakeBoundary) HookVar([]string) string {
+	if b.hooked {
+		return testHookVar
+	}
+	return ""
+}
+
+func (b *fakeBoundary) Hook(context.Context, string, []string, []string) (string, []string, []string, bool, error) {
+	b.called = true
+	return "", nil, nil, false, errors.New("hook must not run with a reporting token")
+}
+
+func (*fakeBoundary) Sandbox(_, run, env []string) ([]string, []string, sandbox.AgentStatus) {
+	return run, env, sandbox.AgentStatus{State: sandbox.AgentOff}
+}
+
+// launchFile takes f through every step before its command. nativeProgram is the program in Herdr App.
+func launchFile(f codexstart.StartFile, nativeProgram string) (*codexstart.Launch, error) {
+	l, err := codexstart.Enter(f, true, "HERDR_AGENT")
+	if err != nil {
+		return nil, err
+	}
+	if err := l.TakeAssignments(); err != nil {
+		return nil, err
+	}
+	if err := l.Resolve(codexstart.LoginShell{}, func(string) string { return nativeProgram }); err != nil {
+		return nil, err
+	}
+	l.KeepOwnProcess(func([]string) bool { return false })
+	return l, l.AddMessage(func(context.Context, []string, []string, string, string) error { return nil })
+}
+
+// probedCodex is a codex that notes when it runs.
+func probedCodex(t *testing.T) (dir string, ran func() bool) {
+	t.Helper()
+	dir = t.TempDir()
+	mark := filepath.Join(dir, "ran")
+	fakeexe.Write(t, filepath.Join(dir, "codex"), "#!/bin/sh\n: > '"+filepath.ToSlash(mark)+"'\necho --no-daemon\n")
+	return dir, func() bool { _, err := os.Stat(mark); return err == nil }
+}
+
+func refusedForHook(err error) bool {
+	var startErr *codexstart.ReadonlyReportStartError
+	return errors.As(err, &startErr) && startErr.Reason() == "launch_hook_active"
+}
+
 func TestExecWithHookRefusesReadonlyReportToken(t *testing.T) {
-	token := strings.Repeat("a", 64)
+	entry := nodeclient.ReadonlyReportTokenEnv + "=" + strings.Repeat("a", 64)
+	base := []string{"PATH=/usr/bin", testHookVar + "=/opt/hooks/launch-hook"}
 	for _, tc := range []struct {
-		name string
-		env  []string
-	}{{
-		name: "inherited environment",
-		env: []string{
-			"PATH=/usr/bin",
-			"PERSONA_LAUNCH_EXEC_HOOK=/opt/hooks/launch-hook",
-			nodeclient.ReadonlyReportTokenEnv + "=" + token,
-		},
-	}, {
-		name: "start file explicit environment",
-		env: []string{
-			"PATH=/usr/bin",
-			"PERSONA_LAUNCH_EXEC_HOOK=/opt/hooks/launch-hook",
-		},
-	}} {
+		name          string
+		env, explicit []string
+	}{
+		{"inherited environment", append(base[:len(base):len(base)], entry), nil},
+		{"start file explicit environment", base, []string{entry}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			hookCalled := false
-			probeCalled := false
-			ports := codexstart.RunnerPorts{
-				HookConfigured: func(env []string) bool { return true },
-				HookEnvVar:     "PERSONA_LAUNCH_EXEC_HOOK",
-				HookApply: func(context.Context, string, string, string, string, []string, []string, string, string, string) (string, []string, []string, bool, error) {
-					hookCalled = true
-					return "", nil, nil, false, errors.New("hook must not run with a reporting token")
-				},
-				ProbeNoDaemon: func(context.Context, string, []string) bool {
-					probeCalled = true
-					return true
-				},
-			}
-			explicit := []string(nil)
-			if tc.name == "start file explicit environment" {
-				explicit = []string{nodeclient.ReadonlyReportTokenEnv + "=" + token}
-			}
-			_, _, _, _, err := codexstart.ExecWithHook(context.Background(), "/usr/bin/codex", []string{"codex"}, tc.env, explicit, ports)
-			var startErr *codexstart.ReadonlyReportStartError
-			if !errors.As(err, &startErr) || startErr.Reason() != "launch_hook_active" {
+			dir, ran := probedCodex(t)
+			b := &fakeBoundary{hooked: true}
+			_, _, _, _, err := codexstart.ExecWithHook(t.Context(), filepath.Join(dir, "codex"), []string{"codex"}, tc.env, tc.explicit, codexstart.LoginShell{}, b)
+			if !refusedForHook(err) {
 				t.Fatalf("ExecWithHook error = %v, want ReadonlyReportStartError(launch_hook_active)", err)
 			}
-			if hookCalled {
+			if b.called {
 				t.Fatal("external launch hook received the launch environment")
 			}
-			if probeCalled {
+			if ran() {
 				t.Fatal("Codex probe ran before refusing the token-bearing launch")
 			}
 		})
 	}
 }
 
-func TestRunStartFileRefusesReadonlyReportTokenBeforeLaunchHook(t *testing.T) {
-	dir := t.TempDir()
-	codex := filepath.Join(dir, "codex")
-	if err := os.WriteFile(codex, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+func TestLaunchRefusesReadonlyReportTokenBeforeLaunchHook(t *testing.T) {
+	dir, ran := probedCodex(t)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	l, err := launchFile(codexstart.StartFile{Argv: []string{"codex", "--version"}, ReadonlyReportToken: strings.Repeat("b", 64)}, "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	token := strings.Repeat("b", 64)
-	hookCalled := false
-	probeCalled := false
-	ports := codexstart.RunnerPorts{
-		NodeDataDir:    func() string { return "" },
-		OpGuardActive:  func(string) bool { return false },
-		StartProgram:   func(path string, _ bool, env []string) (string, []string, error) { return path, env, nil },
-		GuardSymlinks:  func(context.Context, []string, []string, string, string) error { return nil },
-		HookConfigured: func([]string) bool { return true },
-		HookEnvVar:     "PERSONA_LAUNCH_EXEC_HOOK",
-		HookApply: func(context.Context, string, string, string, string, []string, []string, string, string, string) (string, []string, []string, bool, error) {
-			hookCalled = true
-			return "", nil, nil, false, errors.New("hook must not run with a reporting token")
-		},
-		ProbeNoDaemon: func(context.Context, string, []string) bool {
-			probeCalled = true
-			return true
-		},
+	b := &fakeBoundary{hooked: true}
+	if _, _, _, err := l.Command(codexstart.LoginShell{}, b, codexstart.CheckCommandLine, nil); !refusedForHook(err) {
+		t.Fatalf("Command error = %v, want ReadonlyReportStartError(launch_hook_active)", err)
 	}
-	err := codexstart.RunStartFile(codexstart.StartFile{
-		Argv:                []string{"codex", "--version"},
-		ReadonlyReportToken: token,
-	}, true, ports)
-	var startErr *codexstart.ReadonlyReportStartError
-	if !errors.As(err, &startErr) || startErr.Reason() != "launch_hook_active" {
-		t.Fatalf("RunStartFile error = %v, want ReadonlyReportStartError(launch_hook_active)", err)
-	}
-	if hookCalled {
+	if b.called {
 		t.Fatal("external launch hook ran for a token-bearing start file")
 	}
-	if probeCalled {
+	if ran() {
 		t.Fatal("Codex probe ran for a token-bearing start file")
 	}
 }

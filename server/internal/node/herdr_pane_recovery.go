@@ -3,6 +3,7 @@ package node
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -11,7 +12,7 @@ import (
 )
 
 // #19711: a stale classic herdr server can answer while its pane state is stale, so starts fail with pane_not_found.
-// The resync + serialized cooldown-limited recycle is termhost/herdr.RecoverStartPane; this file keeps the Node start wrapper, secret-ticket/named-session/autostart-off (#19991) gates and localized refusal.
+// The resync + serialized cooldown-limited recycle is claimed from termhost/herdr.Starter; this file keeps the Node start wrapper, secret-ticket/named-session/autostart-off (#19991) gates and localized refusal.
 
 // herdrPaneNotFound unwraps the run-launcher / host.Mark / rpc layers to herdr's pane_not_found code.
 func herdrPaneNotFound(err error) bool {
@@ -31,15 +32,35 @@ func (n *Node) herdrClassicStartHost(ctx context.Context) (*herdrHost, bool) {
 	return h, true
 }
 
-// RecycleSocket exposes the classic client socket to the core recycle loop.
-func (h *herdrHost) RecycleSocket() string { return h.Client().Socket }
-
-// RecycleStop stops the classic server for the core recycle loop.
-func (h *herdrHost) RecycleStop(ctx context.Context) error { return h.Client().ServerStop(ctx) }
-
-// recoverHerdrStartPane performs the resync + one serialized server recycle after a pane_not_found start failure; the state machine is termhost/herdr.RecoverStartPane, this is the Node binding.
-func (n *Node) recoverHerdrStartPane(ctx context.Context, h *herdrHost) error {
-	return termherdr.RecoverStartPane(resumeBuildDeps{n: n}, ctx, &n.hstart, h, termherdr.RecycleCooldown)
+// recoverHerdrStartPane resyncs and recycles the server once after a pane_not_found start failure; nil means the start may be retried. Only one caller recycles (herdr.Starter), the others get its verdict.
+func (n *Node) recoverHerdrStartPane(ctx context.Context, h *herdrHost) (err error) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), termherdr.RecoveryWait)
+	defer cancel()
+	refresh := func(what string) { // best effort: the recycle is the fix
+		if err := n.refreshHostForPaneStrict(ctx, h, ""); err != nil {
+			n.logf("herdr pane recovery: %s inventory refresh failed: %v", what, err)
+		}
+	}
+	refresh("strict")
+	sock := h.Client().Socket
+	finish, err := n.hstart.Recycle(ctx, sock, termherdr.RecycleCooldown, n.logf)
+	if finish == nil {
+		return err
+	}
+	err = errors.New("herdr pane recovery aborted")
+	defer func() { finish(err) }()
+	if stopErr := h.Client().ServerStop(ctx); stopErr != nil {
+		err = fmt.Errorf("stop the degraded herdr server: %w", stopErr)
+		return err
+	}
+	n.logf("herdr pane recovery: stopped the degraded server on %s for #19711; restarting it", sock)
+	if startErr := n.startHerdr(ctx, h, "pane_not_found start recovery (#19711)"); startErr != nil {
+		err = fmt.Errorf("restart herdr after pane_not_found: %w", startErr)
+		return err
+	}
+	refresh("post-restart")
+	n.logf("herdr pane recovery: herdr server is back on %s; the start will be retried", sock)
+	return nil
 }
 
 // herdrDegradedRefusal builds the localized owner-facing refusal; the raw cause and recovery error stay in detail.

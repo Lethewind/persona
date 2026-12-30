@@ -138,6 +138,16 @@ func (l *Deliveries) OnceQueued(id string, send func() (QueueReceipt, error)) (Q
 	return l.once(id, nil, relayTTL, send)
 }
 
+// OnceQueuedFlag runs send at most once for id and answers a repeat with the first attempt's queued
+// flag, so a retry after a lost response keeps reporting the queue instead of a zero answer.
+func (l *Deliveries) OnceQueuedFlag(id string, send func() (bool, error)) (bool, error) {
+	q, err := l.once(id, nil, sentTTL, func() (QueueReceipt, error) {
+		queued, err := send()
+		return QueueReceipt{queued: queued}, err
+	})
+	return q.queued, err
+}
+
 func (l *Deliveries) once(id string, previous *Receipt, ttl time.Duration, send func() (QueueReceipt, error)) (QueueReceipt, error) {
 	if id == "" {
 		return send()

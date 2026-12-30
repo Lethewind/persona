@@ -410,7 +410,7 @@ func TestSessionSendSyntheticSegmentIDRecordsReceiptWithoutTaggingEcho(t *testin
 		if !segmentInputAcceptedRPC(t, n, sid, "segment-input:sess1") {
 			t.Fatal("assistant.segment.input returned accepted=false for synthetic session.send")
 		}
-		if _, hasEcho := n.echoes.record(sid, "segment-input:sess1"); hasEcho {
+		if _, hasEcho := n.echoes.Record(sid, "segment-input:sess1"); hasEcho {
 			t.Fatal("synthetic segment-input id polluted n.echoes")
 		}
 		count := 0
@@ -452,7 +452,7 @@ func TestSessionSendSyntheticSegmentIDRecordsReceiptWithoutTaggingEcho(t *testin
 		if !segmentInputAcceptedRPC(t, n, sid, "segment-input:work1") {
 			t.Fatal("assistant.segment.input returned accepted=false for non-assistant runtime synthetic session.send")
 		}
-		if _, hasEcho := n.echoes.record(sid, "segment-input:work1"); hasEcho {
+		if _, hasEcho := n.echoes.Record(sid, "segment-input:work1"); hasEcho {
 			t.Fatal("synthetic segment-input id polluted n.echoes on runtime session")
 		}
 		count := 0

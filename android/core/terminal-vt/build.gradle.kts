@@ -28,7 +28,7 @@ abstract class BuildHostTerminalVt @Inject constructor(private val execOperation
     @get:Input abstract val host: Property<String>
     @get:Input abstract val compiler: Property<String>
     @get:Input abstract val compilerVersion: Property<String>
-    @get:Input abstract val jobs: Property<String>
+    @get:Internal abstract val jobs: Property<String>
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
 
     @TaskAction fun build() {

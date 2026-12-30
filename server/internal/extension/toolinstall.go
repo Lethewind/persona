@@ -1205,14 +1205,15 @@ func downloadTool(ctx context.Context, name, u, file string, newHash func() hash
 
 // toolWriter counts a tool's download into the tools step, and cancels it when nothing comes for StallAfter.
 type toolWriter struct {
-	ctx    context.Context
-	name   string
-	w      io.Writer
-	n      int64
-	last   time.Time
-	timer  *time.Timer
-	mu     sync.Mutex
-	stalls bool
+	ctx     context.Context
+	name    string
+	w       io.Writer
+	n       int64
+	last    time.Time
+	timer   *time.Timer
+	mu      sync.Mutex
+	stalls  bool
+	stopped bool
 }
 
 func watchTool(ctx context.Context, name string, w io.Writer) (context.Context, *toolWriter, func() bool) {
@@ -1220,26 +1221,46 @@ func watchTool(ctx context.Context, name string, w io.Writer) (context.Context, 
 	tw := &toolWriter{ctx: ctx, name: name, w: w}
 	tw.timer = time.AfterFunc(StallAfter, func() {
 		tw.mu.Lock()
+		if tw.stopped {
+			tw.mu.Unlock()
+			return
+		}
 		tw.stalls = true
 		tw.mu.Unlock()
 		cancel()
 	})
 	return ctx, tw, func() bool {
-		tw.timer.Stop()
-		cancel()
 		tw.mu.Lock()
-		defer tw.mu.Unlock()
-		return tw.stalls
+		tw.stopped = true
+		tw.timer.Stop()
+		stalled := tw.stalls
+		tw.mu.Unlock()
+		cancel()
+		return stalled
 	}
 }
 
 func (tw *toolWriter) Write(b []byte) (int, error) {
 	n, err := tw.w.Write(b)
-	tw.timer.Reset(StallAfter)
+	tw.mu.Lock()
+	if tw.stopped {
+		tw.mu.Unlock()
+		return n, err
+	}
+	if !tw.stalls && n > 0 {
+		tw.timer.Reset(StallAfter)
+	}
 	tw.n += int64(n)
+	var emit bool
+	var bytes int64
 	if now := time.Now(); now.Sub(tw.last) >= 200*time.Millisecond {
 		tw.last = now
-		report(tw.ctx, StepTools, StepEvent{State: StepRunning, Tool: tw.name, ToolState: StepRunning, Bytes: tw.n})
+		emit = true
+		bytes = tw.n
+	}
+	tw.mu.Unlock()
+	if emit {
+		report(tw.ctx, StepTools, StepEvent{State: StepRunning, Tool: tw.name, ToolState: StepRunning, Bytes: bytes})
 	}
 	return n, err
 }

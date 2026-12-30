@@ -1,4 +1,5 @@
 import persona.buildlogic.addRobolectricShadows
+import persona.buildlogic.configureDeterministicLintPartialResults
 import persona.buildlogic.configureFilteredTestRuns
 import persona.buildlogic.configureRepositoryTests
 import persona.buildlogic.configureReturnValueChecks
@@ -13,6 +14,8 @@ configureRepositoryTests()
 configureFilteredTestRuns()
 // A dropped must-use result is a compile error (persona/buildlogic/ReturnValues.kt).
 configureReturnValueChecks()
+// Stabilize ThreadConstraint partial-result binaries so downstream lintAnalyzeDebug hits remote Build Cache (#50900).
+configureDeterministicLintPartialResults()
 
 val libs = extensions.getByType<VersionCatalogsExtension>().named("libs")
 android {

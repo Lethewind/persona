@@ -28,7 +28,7 @@ func cardEvent(actionValue map[string]any, operator, messageID string) []byte {
 		"event": map[string]any{
 			"operator": map[string]any{"open_id": operator},
 			"action":   map[string]any{"tag": "button", "value": actionValue},
-			"context":  map[string]any{"open_message_id": messageID, "open_chat_id": "oc_group_1"},
+			"context":  map[string]any{"open_message_id": messageID, "open_chat_id": "oc_dm"},
 		},
 	}
 	b, _ := json.Marshal(ev)

@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
@@ -23,21 +23,21 @@ const giveUp = 4
 // unsupported error / RPC refusal.
 var ErrNoStream = errors.New("unsupported: this herdr cannot stream a terminal (needs herdr terminal session observe)")
 
-// Manager owns the terminal watch/control/fit/output orchestration for one node connection. It owns no node kernel
-// state: the connection-scoped stream registry and output hub stay in the node, reached through Deps.
+// Manager runs the watch, control, fit and output loops of a node connection's Streams.
 type Manager struct {
-	d   Deps
-	out *OutputHub
+	streams *Streams
+	link    Link
+	site    Site
 }
 
-// NewManager builds the terminal Manager over the node port.
-func NewManager(d Deps) *Manager {
-	return &Manager{d: d, out: d.OutputHub()}
+// NewManager binds the connection's streams to its link and the computer around it.
+func NewManager(streams *Streams, link Link, site Site) *Manager {
+	return &Manager{streams: streams, link: link, site: site}
 }
 
 // CanObserve reports whether any host can stream a terminal (herdr: one with `terminal session observe`).
 func (m *Manager) CanObserve() bool {
-	for _, h := range m.d.HostsAll() {
+	for _, h := range m.link.hosts.All() {
 		if st, ok := h.(host.Streamer); ok && st.CanObserve() {
 			return true
 		}
@@ -47,7 +47,7 @@ func (m *Manager) CanObserve() bool {
 
 // CanFit reports whether some host could fit a terminal it cannot stream.
 func (m *Manager) CanFit() bool {
-	for _, h := range m.d.HostsAll() {
+	for _, h := range m.link.hosts.All() {
 		if f, ok := h.(host.Fitter); ok && f.CanFit() {
 			return true
 		}
@@ -55,36 +55,25 @@ func (m *Manager) CanFit() bool {
 	return false
 }
 
-// Watch starts streaming a session's terminal, or starts it over when it already streams. With ctl the phone takes
-// the terminal at its size instead of watching the pane's; an attach slot held by another client is attach_busy unless
-// ctl.Takeover. A terminal no host can stream is fitted when the app can drive it so; otherwise it stays unsupported.
-func (m *Manager) Watch(ctx context.Context, id string, ctl *ControlRequest, hint devicewire.TerminalPace, output *OutputWatch) (WatchOutcome, error) {
-	var pace devicewire.TerminalPace
-	if hint != "" {
-		pace = hint
-	}
-	return m.WatchWithOutput(ctx, id, ctl, pace, output)
-}
-
-// WatchWithOutput is Watch with an explicit pace and negotiated local output watch.
+// WatchWithOutput starts streaming a session's terminal, or starts it over when it already streams. With ctl the phone
+// takes the terminal at its size instead of watching the pane's; an attach slot held by another client is attach_busy
+// unless ctl.Takeover. A terminal no host can stream is fitted when the app can drive it so; otherwise it stays
+// unsupported. output, when negotiated, lets local sockets read along.
 func (m *Manager) WatchWithOutput(ctx context.Context, id string, ctl *ControlRequest, pace devicewire.TerminalPace, output *OutputWatch) (WatchOutcome, error) {
-	if m.d.IsAssistantSession(id) {
-		return WatchOutcome{}, fmt.Errorf("session %s has no terminal", id)
-	}
 	fit := ctl != nil && ctl.Fit() && ctl.Cols() > 0 && ctl.Rows() > 0
 	if !m.CanObserve() && !(fit && m.CanFit()) {
 		m.endFit(id)
 		return WatchOutcome{}, ErrNoStream
 	}
-	pane, err := m.d.TerminalPane(ctx, id)
+	pane, err := m.site.Pane(ctx, id)
 	if err != nil {
 		m.endFit(id)
 		return WatchOutcome{}, err
 	}
-	st, ref, err := m.d.StreamerAt(pane)
+	st, ref, err := capability[host.Streamer](m.link, pane)
 	if err != nil || !st.CanObserve() {
 		if fit {
-			if f, fref, ferr := m.d.FitterAt(pane); ferr == nil && f.CanFit() {
+			if f, fref, ferr := capability[host.Fitter](m.link, pane); ferr == nil && f.CanFit() {
 				return m.Fit(ctx, id, f, fref, *ctl)
 			}
 		}
@@ -92,7 +81,7 @@ func (m *Manager) WatchWithOutput(ctx context.Context, id string, ctl *ControlRe
 		return WatchOutcome{}, ErrNoStream
 	}
 	if ctl != nil && ctl.Cols() > 0 && ctl.Rows() > 0 {
-		if c, cref, cerr := m.d.ControllerAt(pane); cerr == nil && c.CanControl() {
+		if c, cref, cerr := capability[host.Controller](m.link, pane); cerr == nil && c.CanControl() {
 			return m.control(ctx, id, c, cref, *ctl, pace.Gap(), output)
 		}
 	}
@@ -102,10 +91,10 @@ func (m *Manager) WatchWithOutput(ctx context.Context, id string, ctl *ControlRe
 	}
 	// The stream outlives this request but not the connection: a resident node makes a new Node per hub
 	// connection, and one left running on the old one would observe (or hold the attach slot) for good (#5331).
-	sctx, cancel := context.WithCancel(m.d.ConnContext(ctx))
+	sctx, cancel := context.WithCancel(rpc.ConnContext(ctx))
 	s := NewStream(cancel, output)
 	s.SetPace(pace.Gap())
-	m.d.SetTermStream(id, s)
+	m.streams.Set(id, s)
 	go m.loop(sctx, id, s)
 	return WatchOutcome{cols: cols, rows: rows, control: false, localOutput: output != nil}, nil
 }
@@ -113,9 +102,9 @@ func (m *Manager) WatchWithOutput(ctx context.Context, id string, ctl *ControlRe
 // endFit lets go of the session's terminal when it is driven by a fit (the hub asks to watch it without driving it,
 // which only reads its screen): its size goes back (fitmgr.go).
 func (m *Manager) endFit(id string) {
-	s := m.d.TermStreamOf(id)
+	s := m.streams.Of(id)
 	if s != nil && s.IsFit() {
-		m.d.SetTermStream(id, nil)
+		m.streams.Unwatch(id)
 	}
 }
 
@@ -124,12 +113,12 @@ func (m *Manager) endFit(id string) {
 func (m *Manager) control(ctx context.Context, id string, ctlr host.Controller, pane host.PaneRef, p ControlRequest, gap time.Duration, output *OutputWatch) (WatchOutcome, error) {
 	var home Size
 	handedOver := false
-	if old := m.d.TermStreamOf(id); old != nil {
+	if old := m.streams.Of(id); old != nil {
 		prev, h, yes := old.takeHandover()
 		if yes { // the pane is at the last phone's size: keep the size from before, give nothing back in between
 			home, handedOver = h, true
 		}
-		m.d.SetTermStream(id, nil)
+		m.streams.Unwatch(id)
 		if prev != nil { // ours holds the slot until it is gone: taking it again too soon finds it busy
 			select {
 			case <-prev.Done():
@@ -140,9 +129,9 @@ func (m *Manager) control(ctx context.Context, id string, ctlr host.Controller, 
 	if home.Cols() <= 0 {
 		home = paneHome(ctx, ctlr, pane)
 	}
-	sctx, cancel := context.WithCancel(m.d.ConnContext(ctx)) // ends with the connection, as Watch's (#5331)
-	s := newLeasedStream(cancel, output, home, gap, m.d.LeaseDuration())
-	emitter := newEmitter(m.d, id, s)
+	sctx, cancel := context.WithCancel(rpc.ConnContext(ctx)) // ends with the connection, as Watch's (#5331)
+	s := newLeasedStream(cancel, output, home, gap, m.link.lease)
+	emitter := newEmitter(m, id, s)
 	var gate *FrameGate
 	gate = newFrameGate(sctx.Done(), func(f host.Frame) {
 		if s.IsLeaving() {
@@ -175,7 +164,7 @@ func (m *Manager) control(ctx context.Context, id string, ctlr host.Controller, 
 	if r, ok := c.(host.Redrawer); ok {
 		gate.setRefresh(func() { _ = r.Redraw() })
 	}
-	m.d.SetTermStream(id, s)
+	m.streams.Set(id, s)
 	go m.controlLoop(sctx, id, s, gate)
 	return WatchOutcome{cols: p.Cols(), rows: p.Rows(), control: true, localOutput: output != nil}, nil
 }
@@ -183,7 +172,8 @@ func (m *Manager) control(ctx context.Context, id string, ctlr host.Controller, 
 // emitter numbers frames for a single epoch. The gate serializes calls to emit, so both recipients see identical
 // sequence numbers, dimensions and data.
 type emitter struct {
-	d         Deps
+	link      Link
+	out       *OutputHub
 	watch     *OutputWatch
 	sessionID string
 	epoch     string
@@ -191,21 +181,9 @@ type emitter struct {
 	replay    int
 }
 
-func newEmitter(d Deps, id string, s *Stream) *emitter {
-	return &emitter{d: d, watch: s.Output(), sessionID: id, epoch: strconv.FormatInt(time.Now().UnixNano(), 36)}
+func newEmitter(m *Manager, id string, s *Stream) *emitter {
+	return &emitter{link: m.link, out: &m.streams.out, watch: s.Output(), sessionID: id, epoch: strconv.FormatInt(time.Now().UnixNano(), 36)}
 }
-
-// FrameEmitter is the per-epoch frame emitter exposed to the node package's white-box tests. It has no exported
-// fields, so it adds no exported-record surface.
-type FrameEmitter struct{ e *emitter }
-
-// NewEmitter builds an emitter for one session stream over the Manager's port.
-func (m *Manager) NewEmitter(id string, s *Stream) *FrameEmitter {
-	return &FrameEmitter{e: newEmitter(m.d, id, s)}
-}
-
-// Emit numbers and ships one frame to the hub and any local output viewer.
-func (f *FrameEmitter) Emit(frame host.Frame) { f.e.emit(frame) }
 
 func (e *emitter) emit(f host.Frame) {
 	e.seq++
@@ -214,22 +192,22 @@ func (e *emitter) emit(f host.Frame) {
 	} else {
 		e.replay += len(f.Data)
 	}
-	if !e.d.HasPeer() {
+	if e.link.peer == nil {
 		return
 	}
 	frame := devicewire.TerminalFrame{SessionID: wireids.SessionID(e.sessionID), Epoch: e.epoch, Seq: e.seq, Full: f.Full,
-		Cols: f.Width, Rows: f.Height, Data: e.d.ScrubB64(f.Data)}
-	raw, err := e.d.Marshal(frame)
+		Cols: f.Width, Rows: f.Height, Data: e.link.scrub.Base64(f.Data)}
+	raw, err := rpc.Marshal(frame)
 	if err != nil {
 		return
 	}
 	// Complete JSON scrubbing here, before sharing the immutable frame.
-	raw = e.d.ScrubFilter(raw)
+	raw = e.link.scrub.Filter(raw)
 	if e.watch != nil {
-		epoch, live := e.d.TransportEpoch()
-		e.d.OutputHub().Offer(e.watch, append(raw, '\n'), live, epoch)
+		epoch, live := e.link.epoch()
+		e.out.Offer(e.watch, append(raw, '\n'), live, epoch)
 	}
-	e.d.NotifyTerminalFrame(raw)
+	_ = e.link.peer.Notify(FrameEvent, rpc.Marshaled(raw))
 }
 
 // controlLoop holds the terminal until the hub lets it go (unwatch, or a watch that replaces it), the lease runs out
@@ -243,7 +221,7 @@ func (m *Manager) controlLoop(ctx context.Context, id string, s *Stream, gate *F
 	for why == nil {
 		select {
 		case <-ctx.Done():
-			m.out.RevokeWatch(s.Output())
+			m.streams.out.RevokeWatch(s.Output())
 			gate.Close()
 			s.letGo(c)
 			return
@@ -255,13 +233,13 @@ func (m *Manager) controlLoop(ctx context.Context, id string, s *Stream, gate *F
 			}
 		}
 	}
-	m.out.RevokeWatch(s.Output())
+	m.streams.out.RevokeWatch(s.Output())
 	gate.Close()
 	s.letGo(c)
-	mine := m.d.RemoveTermStreamIfCurrent(id, s)
+	mine := m.streams.removeIfCurrent(id, s)
 	s.CancelFunc()()
-	if mine && m.d.HasPeer() {
-		m.d.NotifyTerminalEnd(id, why.Error(), true, errors.Is(why, host.ErrTakenOver), false)
+	if mine {
+		m.link.ended(id, why.Error(), errors.Is(why, host.ErrTakenOver), false)
 	}
 }
 
@@ -286,19 +264,19 @@ func (m *Manager) OnEvent(event string, params json.RawMessage) {
 	}
 	switch event {
 	case "terminal.input":
-		if s := m.d.TermStreamOf(p.SessionID); s != nil {
+		if s := m.streams.Of(p.SessionID); s != nil {
 			if c := s.control(); c != nil && p.Text != "" {
 				_ = c.Input(p.Text)
 			}
 		}
 	case "terminal.resize":
-		if s := m.d.TermStreamOf(p.SessionID); s != nil {
+		if s := m.streams.Of(p.SessionID); s != nil {
 			if c := s.control(); c != nil && p.Cols > 0 && p.Rows > 0 {
 				_ = c.Resize(p.Cols, p.Rows)
 			}
 		}
 	case "terminal.scroll":
-		if s := m.d.TermStreamOf(p.SessionID); s != nil {
+		if s := m.streams.Of(p.SessionID); s != nil {
 			if c := s.control(); c != nil && p.Lines > 0 {
 				column, row := -1, -1 // an older hub: the middle of the screen
 				if p.Column != nil && p.Row != nil {
@@ -308,20 +286,20 @@ func (m *Manager) OnEvent(event string, params json.RawMessage) {
 			}
 		}
 	case "terminal.click":
-		if s := m.d.TermStreamOf(p.SessionID); s != nil {
+		if s := m.streams.Of(p.SessionID); s != nil {
 			if c := s.control(); c != nil && p.Column != nil && p.Row != nil && *p.Column >= 0 && *p.Row >= 0 {
 				_ = c.Click(*p.Column, *p.Row)
 			}
 		}
 	case "terminal.mouse":
-		if s := m.d.TermStreamOf(p.SessionID); s != nil && p.Column != nil && p.Row != nil {
+		if s := m.streams.Of(p.SessionID); s != nil && p.Column != nil && p.Row != nil {
 			if mm, ok := s.control().(host.Mouser); ok { // control() is nil with no terminal driven: the assertion fails
 				_ = mm.Mouse(host.MouseEvent{Action: p.Action, Button: p.Button, Column: *p.Column, Row: *p.Row, Modifiers: p.Modifiers})
 			}
 		}
 	case "terminal.keepalive":
 		for _, id := range p.SessionIDs {
-			if s := m.d.TermStreamOf(id); s != nil {
+			if s := m.streams.Of(id); s != nil {
 				s.control()
 			}
 		}
@@ -331,7 +309,7 @@ func (m *Manager) OnEvent(event string, params json.RawMessage) {
 // loop runs observes one after another until the hub unwatches, or the session's terminal cannot be streamed any
 // more (it stopped running): then a terminal.end tells the hub why.
 func (m *Manager) loop(ctx context.Context, id string, s *Stream) {
-	defer m.d.StopTermStream(s)
+	defer m.streams.stop(s)
 	fails := 0
 	var why error
 	for ctx.Err() == nil {
@@ -354,25 +332,25 @@ func (m *Manager) loop(ctx context.Context, id string, s *Stream) {
 		case <-time.After(time.Duration(fails*fails)*250*time.Millisecond + 100*time.Millisecond):
 		}
 	}
-	mine := m.d.RemoveTermStreamIfCurrent(id, s)
-	m.out.RevokeWatch(s.Output())
-	if mine && m.d.HasPeer() {
+	mine := m.streams.removeIfCurrent(id, s)
+	m.streams.out.RevokeWatch(s.Output())
+	if mine && m.link.peer != nil {
 		msg := "terminal stream ended"
 		if why != nil {
 			msg = why.Error()
 		}
-		m.d.NotifyTerminalEnd(id, msg, false, false, false)
+		_ = m.link.peer.Notify(endEvent, endedStream{SessionID: id, Error: msg})
 	}
 }
 
 // observeOnce streams one epoch: from a whole frame until the pane changes size, herdr ends it or the replay is full.
 // Returns how many frames went out.
 func (m *Manager) observeOnce(ctx context.Context, id string, s *Stream) (int, error) {
-	pane, err := m.d.TerminalPane(ctx, id)
+	pane, err := m.site.Pane(ctx, id)
 	if err != nil {
 		return 0, err
 	}
-	st, ref, err := m.d.StreamerAt(pane)
+	st, ref, err := capability[host.Streamer](m.link, pane)
 	if err != nil {
 		return 0, err
 	}
@@ -397,7 +375,7 @@ func (m *Manager) observeOnce(ctx context.Context, id string, s *Stream) (int, e
 			}
 		}
 	}()
-	emitter := newEmitter(m.d, id, s)
+	emitter := newEmitter(m, id, s)
 	gate := newFrameGate(octx.Done(), func(f host.Frame) {
 		emitter.emit(f)
 		if emitter.replay > replayLimit {

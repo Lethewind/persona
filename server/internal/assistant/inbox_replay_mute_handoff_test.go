@@ -169,7 +169,7 @@ func TestInboxReplayMatchingMuteSuppressesMainHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			// Drain the same idempotent manager path synchronously as well: the replay's background pass may still be queued.
-			h.Service.forwardLarkMentions(context.Background())
+			h.Service.forwardBotMentions(context.Background())
 
 			owner := replayMuteItemsByThread(h)[replayMuteOwnerThread]
 			if !owner.found || !owner.done || owner.doneBy != "read" || owner.tier != record.TierFYI || owner.handoffs != 0 {

@@ -228,6 +228,28 @@ class CoreOnlySmokeDiscoveryTests(unittest.TestCase):
             with self.assertRaises(smoke.Failed):
                 smoke.opt_in_ids(server)
 
+    def test_postgres_readiness_retries_transient_docker_exec_timeout(self):
+        from unittest.mock import MagicMock
+
+        calls = []
+
+        def fake_run(args, timeout, **kw):
+            calls.append((list(args), timeout))
+            if args[1] == "run":
+                return MagicMock(returncode=0, stdout="cid\n", stderr="")
+            if args[1] == "port":
+                return MagicMock(returncode=0, stdout="127.0.0.1:54321\n", stderr="")
+            if "pg_isready" in args and sum("pg_isready" in c[0] for c in calls) == 1:
+                raise smoke.TimedOut("docker exec test-pg")
+            return MagicMock(returncode=0, stdout="1\n", stderr="")
+
+        with patch.object(smoke, "run", side_effect=fake_run), patch.object(smoke.time, "sleep"):
+            url = smoke.postgres("test-pg")
+
+        self.assertEqual(url, "postgres://persona:smoke-only@127.0.0.1:54321/persona?sslmode=disable")
+        self.assertEqual(sum("pg_isready" in c[0] for c in calls), 2)
+        self.assertEqual(sum("psql" in c[0] for c in calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

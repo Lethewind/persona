@@ -211,6 +211,52 @@ func TestOwnerChannelAppTurnOutboundUserConfirm(t *testing.T) {
 		}
 	})
 
+	// 1b. Verified owner app turn that also contains an ordinary synchronous subagent tool_result
+	// (Role=user, Kind=tool_result, ToolUseID!="", Task!=nil, Wake=false) still allows cardless send.
+	t.Run("verified_owner_app_turn_with_ordinary_subagent_tool_result_still_allows_cardless_send", func(t *testing.T) {
+		svc, hub, st := seedTrustedService(t, permissions.OrchestrationAutonomous)
+		seedChannelTaskPlanConversations(t, hub, st)
+		svc.SetExtensions(&outwardExt{})
+		if err := st.PutSetting(ctx, settings.OutboundUserConfirmKey, false); err != nil {
+			t.Fatal(err)
+		}
+		noteOwnerAppTurn(t, svc, hub, "lark-owner", "app-msg-subagent", "Check status and send the summary")
+		hub.mu.Lock()
+		prev := hub.sessionItems
+		hub.sessionItems = func(device, sid string) (proto.TurnOriginPage, error) {
+			p, err := prev(device, sid)
+			if err != nil || sid != "lark-owner" || len(p.Items) == 0 {
+				return p, err
+			}
+			opening := p.Items[0]
+			subRes := proto.Item{
+				ID: "line2#0", Role: "user", Kind: proto.KindToolResult, ToolUseID: "toolu_sub_1",
+				Task: &proto.TaskNote{Kind: "agent", TaskID: "sub-1", ToolUseID: "toolu_sub_1", Status: "completed", SyncResult: true},
+				Text: "subagent summary",
+			}
+			p.Items = append(p.Items, subRes)
+			p.TurnOrigin = &proto.TurnOrigin{Complete: true, AllRoleProvenance: true, Opening: &opening, UserItems: []proto.Item{opening}}
+			return p, nil
+		}
+		hub.mu.Unlock()
+
+		var gotRes proto.Resolution
+		out, err := svc.AskPreparedCard(ctx, makeExtCard("lark-owner", "ix_ext_subagent", secretBody, nil), approval.Operation{
+			OwnerOnly:              true,
+			OutwardUserConfirmable: true,
+			Apply: func(_ context.Context, res proto.Resolution) (string, error) {
+				gotRes = res
+				return "Posted.", nil
+			},
+		})
+		if err != nil || out.Clarifying || out.Text != "Posted." || !autonomy.IsAutonomousAllowed(gotRes) {
+			t.Fatalf("subagent tool_result owner turn: out=%+v err=%v res=%+v", out, err, gotRes)
+		}
+		if hub.cardCount() != 0 {
+			t.Fatalf("expected 0 cards, got %d", hub.cardCount())
+		}
+	})
+
 	// 2. Even on an owner lark_agent / channel conversation with a verified owner app turn,
 	// sensitive non-outbound tools (repository_add, persona_settings, schedule_followup, watch_source)
 	// MUST still raise an approval card — the relaxation never leaks outside outward user-send cards.
@@ -484,5 +530,112 @@ func TestOwnerChannelAppTurnOutboundUserConfirm(t *testing.T) {
 			}
 			hub.mu.Unlock()
 		}, "Health send", "Health send", false)
+
+		// 3p. Verified owner opening followed by a non-user Wake item in TurnOrigin.UserItems fails closed.
+		assertExtAndMsgAsk(t, "mixed_non_user_wake_in_turn_origin", "lark-owner", func(t *testing.T, svc *assistant.Service, hub *autonomyTestHub, _ *autonomyMemStore) {
+			noteOwnerAppTurn(t, svc, hub, "lark-owner", "app-wake-1", "Send report")
+			hub.mu.Lock()
+			prev := hub.sessionItems
+			hub.sessionItems = func(device, sid string) (proto.TurnOriginPage, error) {
+				p, err := prev(device, sid)
+				if err != nil || sid != "lark-owner" || len(p.Items) == 0 {
+					return p, err
+				}
+				opening := p.Items[0]
+				wake := proto.Item{ID: "line2#0", Role: "system", Kind: proto.KindText, Wake: true, Text: "scheduled_task_fire"}
+				p.Items = append(p.Items, wake)
+				p.TurnOrigin = &proto.TurnOrigin{Complete: true, Opening: &opening, UserItems: []proto.Item{opening, wake}}
+				return p, nil
+			}
+			hub.mu.Unlock()
+		}, "Wake mixed send", "Wake mixed send", true)
+
+		// 3p2. Verified owner opening with a non-user background Task notice present in page.Items even when
+		// TurnOrigin.UserItems omits it (e.g. older node) still fails closed.
+		assertExtAndMsgAsk(t, "mixed_non_user_task_notice_in_page_with_turn_origin", "lark-owner", func(t *testing.T, svc *assistant.Service, hub *autonomyTestHub, _ *autonomyMemStore) {
+			noteOwnerAppTurn(t, svc, hub, "lark-owner", "app-task-notice-1", "Send report")
+			hub.mu.Lock()
+			prev := hub.sessionItems
+			hub.sessionItems = func(device, sid string) (proto.TurnOriginPage, error) {
+				p, err := prev(device, sid)
+				if err != nil || sid != "lark-owner" || len(p.Items) == 0 {
+					return p, err
+				}
+				opening := p.Items[0]
+				taskNotice := proto.Item{ID: "line2#0", Role: "system", Kind: proto.KindNotice, Task: &proto.TaskNote{Kind: "shell", Status: "completed"}, Text: "shell finished"}
+				p.Items = append(p.Items, taskNotice)
+				p.TurnOrigin = &proto.TurnOrigin{Complete: true, Opening: &opening, UserItems: []proto.Item{opening}}
+				return p, nil
+			}
+			hub.mu.Unlock()
+		}, "Task notice mixed send", "Task notice mixed send", true)
+
+		// 3p3. Capped TurnOrigin page from an older node lacking AllRoleProvenance fails closed.
+		assertExtAndMsgAsk(t, "capped_older_node_turn_origin_without_all_role_provenance", "lark-owner", func(t *testing.T, svc *assistant.Service, hub *autonomyTestHub, _ *autonomyMemStore) {
+			noteOwnerAppTurn(t, svc, hub, "lark-owner", "app-capped-old-node", "Send report")
+			hub.mu.Lock()
+			prev := hub.sessionItems
+			hub.sessionItems = func(device, sid string) (proto.TurnOriginPage, error) {
+				p, err := prev(device, sid)
+				if err != nil || sid != "lark-owner" || len(p.Items) == 0 {
+					return p, err
+				}
+				opening := p.Items[0]
+				items := make([]proto.Item, 2000)
+				items[0] = opening
+				for i := 1; i < len(items); i++ {
+					items[i] = proto.Item{ID: "asst#0", Role: "assistant", Kind: proto.KindText, Text: "step"}
+				}
+				p.Items = items
+				p.TurnOrigin = &proto.TurnOrigin{Complete: true, Opening: &opening, UserItems: []proto.Item{opening}}
+				return p, nil
+			}
+			hub.mu.Unlock()
+		}, "Capped old node send", "Capped old node send", true)
+
+		// 3p4. Queued background subagent report rewritten as a non-wake user tool_result (SyncResult=false)
+		// fails closed to an owner approval card.
+		assertExtAndMsgAsk(t, "queued_background_subagent_report_fails_closed", "lark-owner", func(t *testing.T, svc *assistant.Service, hub *autonomyTestHub, _ *autonomyMemStore) {
+			noteOwnerAppTurn(t, svc, hub, "lark-owner", "app-queued-bg-subagent", "Send report")
+			hub.mu.Lock()
+			prev := hub.sessionItems
+			hub.sessionItems = func(device, sid string) (proto.TurnOriginPage, error) {
+				p, err := prev(device, sid)
+				if err != nil || sid != "lark-owner" || len(p.Items) == 0 {
+					return p, err
+				}
+				opening := p.Items[0]
+				bgReport := proto.Item{
+					ID: "line2#0", Role: "user", Kind: proto.KindToolResult, ToolUseID: "toolu_bg_review",
+					Task: &proto.TaskNote{Kind: "agent", TaskID: "agent-review", ToolUseID: "toolu_bg_review", Status: "completed", Detail: "background findings"},
+					Text: "background findings",
+				}
+				p.Items = append(p.Items, bgReport)
+				p.TurnOrigin = &proto.TurnOrigin{Complete: true, AllRoleProvenance: true, Opening: &opening, UserItems: []proto.Item{opening, bgReport}}
+				return p, nil
+			}
+			hub.mu.Unlock()
+		}, "Queued background subagent send", "Queued background subagent send", true)
+
+		// 3q. Live unattended scheduled round active before the transcript read fails closed.
+		assertExtAndMsgAsk(t, "live_unattended_scheduled_round", "lark-owner", func(t *testing.T, svc *assistant.Service, hub *autonomyTestHub, _ *autonomyMemStore) {
+			noteOwnerAppTurn(t, svc, hub, "lark-owner", "app-sched-round", "Send report")
+			svc.ScheduleComponent().NoteRound("server", "lark-owner", "task-unattended-1", "basis-1", time.Now())
+		}, "Unattended round send", "Unattended round send", true)
+
+		// 3r. Concurrent unattended round starting mid-transcript-read fails closed on the post-fetch recheck.
+		assertExtAndMsgAsk(t, "concurrent_unattended_round_during_fetch", "lark-owner", func(t *testing.T, svc *assistant.Service, hub *autonomyTestHub, _ *autonomyMemStore) {
+			noteOwnerAppTurn(t, svc, hub, "lark-owner", "app-concurrent-round", "Send report")
+			hub.mu.Lock()
+			prev := hub.sessionItems
+			hub.sessionItems = func(device, sid string) (proto.TurnOriginPage, error) {
+				p, err := prev(device, sid)
+				if sid == "lark-owner" {
+					svc.ScheduleComponent().NoteRound("server", "lark-owner", "task-concurrent-1", "basis-1", time.Now())
+				}
+				return p, err
+			}
+			hub.mu.Unlock()
+		}, "Concurrent unattended send", "Concurrent unattended send", true)
 	})
 }

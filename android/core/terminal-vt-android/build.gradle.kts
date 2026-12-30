@@ -58,7 +58,7 @@ abstract class BuildAndroidTerminalVt @Inject constructor(private val execOperat
 
     @get:Input abstract val abis: ListProperty<String>
     @get:Input abstract val host: Property<String>
-    @get:Input abstract val jobs: Property<String>
+    @get:Internal abstract val jobs: Property<String>
     @get:Internal abstract val workspace: DirectoryProperty
     @get:Internal abstract val ndk: DirectoryProperty
     @get:OutputDirectory abstract val jniDirectory: DirectoryProperty

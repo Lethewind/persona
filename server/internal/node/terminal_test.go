@@ -99,7 +99,7 @@ func TestTerminalWatchStreamsFramesAndStartsOver(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	n.terminalUnwatch("s1")
+	n.terms.Unwatch("s1")
 	mu.Lock()
 	defer mu.Unlock()
 	if len(got) < 4 {
@@ -182,9 +182,9 @@ func controlNode(t *testing.T, bin string) (*Node, *rpc.Peer, func() []termEvent
 	go func() { _ = hub.Serve(ctx, n2hR) }()
 	go func() { _ = n.peer.Serve(ctx, h2nR) }()
 	t.Cleanup(func() {
-		if s := n.termStreamOf("s1"); s != nil {
+		if s := n.terms.Of("s1"); s != nil {
 			if c := s.Driver(); c != nil {
-				n.terminalUnwatch("s1")
+				n.terms.Unwatch("s1")
 				select { // the fake writes its log until it goes
 				case <-c.Done():
 				case <-time.After(5 * time.Second):
@@ -244,7 +244,7 @@ func TestTerminalControlTypesResizesAndLetsGo(t *testing.T) {
 		strings.Contains(l, "bogus") {
 		t.Fatalf("herdr got %q", l)
 	}
-	n.terminalUnwatch("s1")
+	n.terms.Unwatch("s1")
 	waitFor(t, "the release", func() bool { return strings.Contains(readLog(log), "released") })
 	for _, e := range events() {
 		if e.Event == "terminal.end" {

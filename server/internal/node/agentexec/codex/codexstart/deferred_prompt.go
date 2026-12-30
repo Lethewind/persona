@@ -217,48 +217,41 @@ func DeliverDeferredPrompt(ctx context.Context, pane, prompt string, p FirstInpu
 
 // DeliverDeferredStart delivers an oversized initial prompt into an already
 // open Codex composer and waits for the complete first message to appear in a
-// fresh rollout, sharing wait.MaxWait from startedAt.
+// fresh rollout, sharing the wait's limit from startedAt.
 func DeliverDeferredStart(
 	ctx context.Context,
 	pane, cwd, prompt string,
 	startedAt, began time.Time,
 	input FirstInputPorts,
-	wait ThreadWaitPorts,
+	wait Wait,
 ) (id string, sent bool, err error) {
-	now := wait.Now
-	if now == nil {
-		now = time.Now
-	}
-	budget := wait.MaxWait
+	budget := wait.limit
 	if budget <= 0 {
 		budget = DefaultStartWait
 	}
 	if !startedAt.IsZero() {
-		if elapsed := now().Sub(startedAt); elapsed > 0 {
+		if elapsed := time.Since(startedAt); elapsed > 0 {
 			budget -= elapsed
 		}
 	}
 	if budget < time.Second {
 		budget = time.Second
 	}
-	deadline := now().Add(budget)
+	deadline := time.Now().Add(budget)
 	if input.ConfirmTimeout <= 0 {
 		input.ConfirmTimeout = DeferredConfirmTimeout(prompt, budget, input.DialogPause)
-	}
-	if input.Now == nil {
-		input.Now = now
 	}
 	sent, err = DeliverDeferredPrompt(ctx, pane, prompt, input)
 	if err != nil {
 		return "", sent, err
 	}
-	remaining := deadline.Sub(now())
-	floor := max(wait.Poll, time.Second)
+	remaining := time.Until(deadline)
+	floor := max(wait.poll, time.Second)
 	if remaining < floor {
 		remaining = floor
 	}
-	wait.MaxWait = remaining
-	id, err = WaitThread(ctx, pane, cwd, prompt, began, wait)
+	wait.limit = remaining
+	id, err = wait.Thread(ctx, cwd, prompt, began)
 	return id, sent, err
 }
 

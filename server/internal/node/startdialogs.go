@@ -7,8 +7,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
@@ -68,13 +66,6 @@ var claudeStartDialogs = []startDialog{
 	{Name: startDialogAutoMode, Keys: autoModeDefaultKeys, Started: true, Shows: autoModeDefaultShown},
 	{Name: startDialogAutoCompact, Keys: autoCompactOfferKeys, Started: true},
 	{Name: startDialogExternalImports, Keys: externalImportsKeys, Started: true, Shows: externalImportsShown, OnlyDeclineExternalImports: true},
-}
-
-// codexStartDialogs are Codex's: its folder trust dialog and its update offer, skipped (codex_start.go,
-// codex_waiting.go).
-var codexStartDialogs = []startDialog{
-	{Name: "codex_folder_trust", Keys: codexstart.TrustKeys, ChangesUserSettings: true, Started: true},
-	{Name: "codex_skip_update", Keys: codexask.SkipUpdateKeys},
 }
 
 // matchStartDialog returns the first dialog the startup policy can answer and the keys to send.

@@ -128,10 +128,65 @@ func TestRefusedReviewLeavesTheRoundStart(t *testing.T) {
 
 // TestRelinkAfterRestartKeepsTheRoundStart: a parent linked again after a restart, before anything read the record,
 // stays linked: it keeps the start the record has for its round, and its round 2 end, closed before the restart, is
-// judged once the child aborts.
+// judged once the child aborts. A real unlink followed by a relink is a new link: work before it is never judged.
 func TestRelinkAfterRestartKeepsTheRoundStart(t *testing.T) {
 	restore := assistant.SetSuperviseTimings(10*time.Millisecond, 50*time.Millisecond, 50*time.Millisecond)
 	t.Cleanup(restore)
+
+	t.Run("relink_keeps_the_round_start", func(t *testing.T) {
+		relinkAfterRestartRoundStart(t, false)
+	})
+	t.Run("unlink_then_relink", func(t *testing.T) {
+		relinkAfterRestartRoundStart(t, true)
+	})
+}
+
+// persistedRoundLink reads the round-bases document straight from the database, without asking the live service to
+// load it: that read is the persisted start recovery must use after a restart.
+func persistedRoundLink(t *testing.T, database *db.DB, todoID, machineID, sessionID string) (end string, at time.Time, ok bool) {
+	t.Helper()
+	var rounds map[string]struct {
+		Links []struct {
+			Machine string    `json:"machine"`
+			Session string    `json:"session"`
+			End     string    `json:"end"`
+			At      time.Time `json:"at"`
+		} `json:"links"`
+	}
+	exists, err := database.Setting(t.Context(), roundbind.RoundBasesKey, &rounds)
+	if err != nil {
+		t.Fatalf("read %s: %v", roundbind.RoundBasesKey, err)
+	}
+	if !exists {
+		return "", time.Time{}, false
+	}
+	for _, link := range rounds[todoID].Links {
+		if link.Machine == machineID && link.Session == sessionID {
+			return link.End, link.At, true
+		}
+	}
+	return "", time.Time{}, false
+}
+
+// activeTodoAgentLinkedAt returns the linked_at of the todo's active link to the session.
+func activeTodoAgentLinkedAt(t *testing.T, database *db.DB, todoID, machineID, sessionID string) time.Time {
+	t.Helper()
+	rows, err := database.ListAllTodoAgents(t.Context())
+	if err != nil {
+		t.Fatalf("ListAllTodoAgents: %v", err)
+	}
+	for _, row := range rows {
+		if row.TodoID == todoID && row.MachineID == machineID && row.SessionID == sessionID &&
+			row.ReleasedAt == nil && row.DismissedAt == nil {
+			return row.LinkedAt
+		}
+	}
+	t.Fatalf("no active link %s/%s on %s", machineID, sessionID, todoID)
+	return time.Time{}
+}
+
+func relinkAfterRestartRoundStart(t *testing.T, unlinkFirst bool) {
+	t.Helper()
 
 	s, hub, database, todoID, parentID := setupRRTaskWithDB(t, true)
 	ctx := t.Context()
@@ -151,6 +206,7 @@ func TestRelinkAfterRestartKeepsTheRoundStart(t *testing.T) {
 	})
 	resumed := *readStaleTodo(t, s, todoID).Supervision.ResumedAt
 	callsBefore := hub.judgeCalls.Load()
+	receiptsBefore := len(readTodoReceipts(t, database, todoID))
 
 	t2 := resumed.Add(10 * time.Millisecond)
 	hub.setItems(parentID, closedCodexItems(t2, "r5adv2-p2", "Round 2 parent done before restart and relink.")...)
@@ -164,14 +220,43 @@ func TestRelinkAfterRestartKeepsTheRoundStart(t *testing.T) {
 	hub.setSessions("box", cWork, pHist)
 	rr5NodeSessions(s, "box", cWork, pHist)
 
+	baseEndBefore, baseAtBefore, baseOK := persistedRoundLink(t, database, todoID, "box", parentID)
+	linkedBefore := activeTodoAgentLinkedAt(t, database, todoID, "box", parentID)
+	t.Logf("before restart: round link end=%q at=%v ok=%v todo_agents.linked_at=%v",
+		baseEndBefore, baseAtBefore, baseOK, linkedBefore)
+	if !baseOK || baseEndBefore != "r5adv2-p1" {
+		t.Fatalf("persisted round start before restart = %q (%v), want r5adv2-p1", baseEndBefore, baseAtBefore)
+	}
+
 	s.Close()
 	s = rr5Restart(t, hub, database, true)
 	waitSettleUntil(t, "clock past parent end", 3*time.Second, func() bool {
 		return time.Now().UTC().After(t2.Add(5 * time.Millisecond))
 	})
 
+	if unlinkFirst {
+		if code, body := resumeHTTPJSON(t, s, http.MethodDelete, "/api/v1/todos/"+todoID+"/agents/box/"+parentID, nil); code != http.StatusOK {
+			t.Fatalf("unlink parent after restart: %d %s", code, body)
+		}
+	}
 	if code, body := resumeHTTPJSON(t, s, http.MethodPut, "/api/v1/todos/"+todoID+"/agents/box/"+parentID, nil); code != http.StatusOK {
 		t.Fatalf("relink parent after restart: %d %s", code, body)
+	}
+
+	baseEndAfter, baseAtAfter, baseOKAfter := persistedRoundLink(t, database, todoID, "box", parentID)
+	linkedAfter := activeTodoAgentLinkedAt(t, database, todoID, "box", parentID)
+	t.Logf("after relink: round link end=%q at=%v ok=%v todo_agents.linked_at=%v",
+		baseEndAfter, baseAtAfter, baseOKAfter, linkedAfter)
+	if !unlinkFirst {
+		if !baseOKAfter || baseEndAfter != "r5adv2-p1" {
+			t.Fatalf("relink rewrote the round start end to %q (%v), want the persisted r5adv2-p1", baseEndAfter, baseAtAfter)
+		}
+		if !baseAtAfter.After(baseAtBefore) {
+			t.Fatalf("round link at did not advance: before=%v after=%v", baseAtBefore, baseAtAfter)
+		}
+		if !linkedAfter.After(linkedBefore) {
+			t.Fatalf("agent linked_at did not advance: before=%v after=%v", linkedBefore, linkedAfter)
+		}
 	}
 
 	t3 := time.Now().UTC().Add(time.Second)
@@ -186,9 +271,20 @@ func TestRelinkAfterRestartKeepsTheRoundStart(t *testing.T) {
 	})
 	cur := readStaleTodo(t, s, todoID)
 	judged := hub.judgeCalls.Load() - callsBefore
+	receipts := len(readTodoReceipts(t, database, todoID)) - receiptsBefore
+	if unlinkFirst {
+		if judged != 0 || receipts != 0 || cur.Supervision.State == "pending_review" || cur.DoneAt != nil {
+			t.Fatalf("real unlink then relink judged or released pre-link work: judged=%d newReceipts=%d state=%q resumed=%v done=%v",
+				judged, receipts, cur.Supervision.State, cur.Supervision.ResumedAt != nil, cur.DoneAt != nil)
+		}
+		return
+	}
 	if !ok || judged != 1 || cur.Supervision.ResumedAt != nil || cur.Supervision.State != "pending_review" {
 		t.Fatalf("relink after hub restart dropped persisted RoundBases start and left round unjudged forever: judged=%d state=%q resumed=%v receipts=%+v acceptErr=%v",
 			judged, cur.Supervision.State, cur.Supervision.ResumedAt != nil, readTodoReceipts(t, database, todoID), acceptTask(t, s, todoID))
+	}
+	if receipts != 1 {
+		t.Fatalf("expected exactly one new receipt, got %d", receipts)
 	}
 	if !strings.Contains(lastJudgeBody(hub), "Round 2 parent done before restart and relink") {
 		t.Fatalf("judge did not see parent round 2 reply: %s", lastJudgeBody(hub))

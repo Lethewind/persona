@@ -1,4 +1,5 @@
 import BeautifulUI
+import PersonaChat
 import PersonaKit
 import PersonaModuleAPI
 import PersonaWire

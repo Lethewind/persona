@@ -7,17 +7,20 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { parseAPIError } from "../../lib/api-errors";
-import { turnErrorFix } from "../../lib/readiness";
+import { turnErrorFix as fixWith } from "../../lib/readiness";
+import * as help from "../../lib/turn-error-help";
 import { recoveryExhausted } from "../../lib/model-fallback";
 import { usageLimitClock } from "../../lib/usage-limit";
 import type { ChatLine } from "../../lib/turns";
 import type { Item } from "../../lib/types";
+import { turnErrorHelp } from "../after-paint";
 import { APIErrorDetails, ChatLineView, ErrorBanner, errorKey } from "./Lines";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-beforeAll(async () => { await APIErrorDetails.preload(); });
+beforeAll(async () => { await Promise.all([APIErrorDetails.preload(), turnErrorHelp.load()]); });
 
+const turnErrorFix = (code: string, launcher?: string) => fixWith(code, launcher, help);
 type ErrorLine = Extract<ChatLine, { kind: "apiError" }>;
 function line(text: string): ErrorLine {
   const item = { id: "e1", seq: 1, role: "assistant", kind: "text", text } as Item;

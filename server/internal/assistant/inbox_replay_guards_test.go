@@ -131,7 +131,7 @@ func TestInboxReplayClosedSelectionNeverHandsOffOrStartsAgent(t *testing.T) {
 			})
 			h.Service.inbox.handing.Lock()
 			h.Service.inbox.handing.Unlock()
-			h.Service.forwardLarkMentions(ctx, item.ID, readyID)
+			h.Service.forwardBotMentions(ctx, item.ID, readyID)
 			h.Service.inbox.Hold()
 			after, err := json.Marshal(item)
 			h.Service.inbox.Release()

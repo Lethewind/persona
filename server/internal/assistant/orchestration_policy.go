@@ -248,6 +248,9 @@ func (s *Service) ownerChannelAppOutboundCaller(ctx context.Context, machine, se
 			o, ok := s.origins().Of(ctx, session)
 			return ok && o.Noted() && autonomy.OwnerChannelTaskPlanEligible(o.NotedBy(), o.Kind(), o.Visitor(), o.VisitorTree(), s.visitor(ctx, canon, session), o.OnMachine(canon, s.sameMachine), s.sessionSpacePolicyBlocked(ctx, canon, session))
 		},
+		func(uctx context.Context) bool {
+			return s.isBackgroundRound(session) || s.schedule().LiveUnattended(uctx, machine, session)
+		},
 		func(tctx context.Context) (proto.TurnOriginPage, error) {
 			var page proto.TurnOriginPage
 			return page, s.call(tctx, machine, DeviceSessionItems, map[string]any{"session_id": session, "turns": 1, "lazy_images": true}, &page)
@@ -339,13 +342,7 @@ func (s *Service) autonomyCaptureHooks() autonomy.CaptureHooks {
 			}
 			return autonomy.DigestWatch(w)
 		},
-		func(ctx context.Context, taskID string) (json.RawMessage, string, error) {
-			return s.schedule().SnapshotTask(ctx, taskID)
-		},
-		func(ctx context.Context, preferredID, title string) (string, string, error) {
-			return s.schedule().ResolveTaskDigest(ctx, preferredID, title)
-		},
-		s.logf,
+		s.schedule().SnapshotTask, s.schedule().ResolveTaskDigest, s.logf,
 	)
 }
 

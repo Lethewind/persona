@@ -189,12 +189,12 @@ func claudeReplyFast(line []byte) (ts time.Time, id, model string, t tokenuse.To
 		return ts, string(idRaw), string(modelRaw), tokenuse.NewTokens(), false, false, true
 	}
 	t = tokenuse.NewTokens()
-	t.Input = usage.InputTokens
-	t.Output = usage.OutputTokens
-	t.CacheRead = usage.CacheReadInputTokens
-	t.CacheWrite = usage.CacheCreationInputTokens
+	t.Input = max(usage.InputTokens, 0)
+	t.Output = max(usage.OutputTokens, 0)
+	t.CacheRead = max(usage.CacheReadInputTokens, 0)
+	t.CacheWrite = max(usage.CacheCreationInputTokens, 0)
 	if hasCC {
-		t.CacheWrite1h = cc1h
+		t.CacheWrite1h = max(cc1h, 0)
 	}
 	fast = string(speedRaw) == "fast"
 	ok = t.Input > 0 || t.Output > 0 || t.CacheRead > 0 || t.CacheWrite > 0

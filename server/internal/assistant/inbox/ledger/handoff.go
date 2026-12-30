@@ -254,6 +254,7 @@ func (b *Book) ReviewGeneration(id string) (uint64, bool) {
 type HandoffStart struct {
 	ref     Ref
 	promise *record.OwnerPromise
+	source  string
 	message string
 }
 
@@ -268,7 +269,7 @@ func (b *Book) HandoffStart(id string) (HandoffStart, error) {
 	if it.Promised() && !it.Open() {
 		return HandoffStart{}, record.ErrSuggestionStale
 	}
-	s := HandoffStart{ref: b.ref(it), message: it.Last}
+	s := HandoffStart{ref: b.ref(it), source: it.Source, message: it.Last}
 	if it.Promised() {
 		promise := inboxread.Clone(*it.Connector.OwnerPromise)
 		s.promise = &promise
@@ -281,6 +282,9 @@ func (s HandoffStart) Promise() *record.OwnerPromise { return s.promise }
 
 // Ref names the item the start was taken for.
 func (s HandoffStart) Ref() Ref { return s.ref }
+
+// Source is where the item came from.
+func (s HandoffStart) Source() string { return s.source }
 
 // Message is what the item's newest message was called.
 func (s HandoffStart) Message() string { return s.message }

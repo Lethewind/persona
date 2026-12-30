@@ -19,6 +19,8 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -359,13 +361,23 @@ func TestClaudeResumeArgv(t *testing.T) {
 		t.Fatalf("argv %q", argv)
 	}
 	// A Codex's resume says it is Codex; a compatible CLI and pi have no name in herdr: nothing in front.
-	for _, tc := range []struct{ kind, launcher, want string }{
-		{"codex", "cx", dquote(n.bin) + " codex-start --herdr-resume --launcher cx resume " + startID},
-		{traexAgent, "tx", "tx resume " + startID},
-		{piAgent, "pi", "HERDR_AGENT=pi pi --approve --session " + startID},
+	// Codex in a read-only mode reports through its grant again; a visitor's Pi stays behind the visitor's parent, as its
+	// first start did.
+	pi := "pi --approve --session " + startID
+	for _, tc := range []struct {
+		spec agentLaunch
+		want string
+	}{
+		{agentLaunch{Agent: "codex", Launcher: "cx"}, dquote(n.bin) + " codex-start --herdr-resume --launcher cx resume " + startID},
+		{agentLaunch{Agent: "codex", Launcher: "cx", Mode: proto.ModePlan}, dquote(n.bin) + " codex-start --herdr-resume " + readonlyreport.HerdrRestoreFlag + " --launcher cx resume " + startID},
+		{agentLaunch{Agent: "codex", Launcher: "cx", DispatchReadonly: true}, dquote(n.bin) + " codex-start --herdr-resume " + readonlyreport.HerdrRestoreFlag + " --launcher cx resume " + startID},
+		{agentLaunch{Agent: "codex", Launcher: "cx", Mode: proto.ModePlan, Visitor: true}, dquote(n.bin) + " codex-start --herdr-resume --launcher cx resume " + startID},
+		{agentLaunch{Agent: traexAgent, Launcher: "tx"}, "tx resume " + startID},
+		{agentLaunch{Agent: piAgent, Launcher: "pi"}, "HERDR_AGENT=pi " + pi},
+		{agentLaunch{Agent: piAgent, Launcher: "pi", Visitor: true}, "HERDR_AGENT=pi " + nodekit.VisitorTyped(n.bin, startID, pi, "pi", dquote)},
 	} {
-		if argv, ok := n.agentResumeArgv(agentLaunch{Agent: tc.kind, Launcher: tc.launcher}, startID); !ok || argv[1] != inAgentEnv(n.dir, tc.want, dquote) {
-			t.Errorf("%s: argv %q, want eval %q", tc.kind, argv, tc.want)
+		if argv, ok := n.agentResumeArgv(tc.spec, startID); !ok || argv[1] != inAgentEnv(n.dir, tc.want, dquote) {
+			t.Errorf("%+v: argv %q, want eval %q", tc.spec, argv, tc.want)
 		}
 	}
 }
@@ -392,9 +404,9 @@ func TestPersonaClaudeIsNotResumedBare(t *testing.T) {
 	n.resumeOnSessionStart("w1:p2", startID) // the same session: already said
 	n.resumeOnSessionStart("w1:p9", sidB)    // a pane Persona did not start
 	waitWithin(t, time.Second, "the unchanged resume state", func() bool {
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		return n.launches["w1:p2"].ID == startID && n.launches["w1:p9"].ID == ""
+		started, _ := n.launches.Of("w1:p2")
+		_, other := n.launches.Of("w1:p9")
+		return started.ID == startID && !other
 	})
 	assertTrace(t, f.trace(), nil)
 
@@ -482,9 +494,8 @@ func TestResumeCommandOnAHerdrThatDropsIt(t *testing.T) {
 	if got := strings.Count(logs.String(), "0.9.1"); got != 1 { // lines naming this herdr, in whatever words
 		t.Fatalf("warned %d times, want once for the server:\n%s", got, logs.String())
 	}
-	n.mu.Lock()
-	server := n.launches["w1:p2"].Server
-	n.mu.Unlock()
+	held, _ := n.launches.Of("w1:p2")
+	server := held.Server
 	if server == "" || server != launch.Client().ServerID() {
 		t.Fatalf("not settled against this server: %q", server)
 	}

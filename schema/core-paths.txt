@@ -76,6 +76,7 @@ headless android/core/terminal-vt-android
 headless apple/Packages/PersonaWire
 headless apple/Packages/PersonaAgentSwitch
 headless apple/Packages/PersonaAppCore
+headless apple/Packages/PersonaChat
 headless apple/Packages/PersonaClientInfo
 headless apple/Packages/PersonaCore
 headless apple/Packages/PersonaTerminalVT

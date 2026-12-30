@@ -183,7 +183,7 @@ func TestDispatchRecommendationDynamicSlotsAndPass2Pruning(t *testing.T) {
 
 func TestFallbackSlowCandidateBackoffConcurrentLocalChecks(t *testing.T) {
 	svc, hub, devs, st := newQueuePlacementServiceAdm(t, map[string]any{
-		"enabled":               true,
+		"enabled":                true,
 		"slow_candidate_backoff": map[string]any{"enabled": true},
 	}, nil)
 	drainStarts(hub)

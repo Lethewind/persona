@@ -4,9 +4,10 @@
 // unmounted exchange's reserved slot does not jump when it comes in.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { segments, type Segment } from "../../lib/turns";
 import type { Item } from "../../lib/types";
+import { preloadAfterPaint } from "../after-paint";
 import { ENGINE_DIVIDER_HEIGHT, MODEL_DIVIDER_HEIGHT, NOTIFY_USER_CARD_HEIGHT, PROMOTED_RELAY_SOURCE_HEIGHT, ROLE_ACTIVITY_SOURCE_HEIGHT, SegmentView, segmentHeight, TOOL_VIEW_HEIGHT } from "./SegmentView";
 import type { UserMessage } from "../../lib/turns";
 
@@ -15,6 +16,8 @@ import type { UserMessage } from "../../lib/turns";
 let host: HTMLDivElement;
 let root: Root;
 
+// the engine switch line comes in a chunk of its own
+beforeAll(async () => { await preloadAfterPaint(); });
 beforeEach(() => {
   host = document.createElement("div");
   document.body.append(host);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { hasLoop, isLoopDraft, loopHint } from "./loop-command";
+import { hasLoop, isLoopDraft } from "./loop-command";
+import { loopHint } from "./loop-hint";
 
 describe("/loop in the composer", () => {
   it("knows a /loop draft from other words", () => {

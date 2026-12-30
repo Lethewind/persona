@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"context"
 	"encoding/json"
 	"errors"
@@ -53,16 +55,9 @@ func (f *runtimeUnseenFixture) call(method string) runtimeUnseenAnswer {
 	return runtimeUnseenAnswer{method: method, res: res, err: err, handled: handled}
 }
 
-func (f *runtimeUnseenFixture) mutateEcho(t *testing.T, change func(*echoRecord)) {
+func (f *runtimeUnseenFixture) mutateEcho(t *testing.T, change func(*transcriptindex.EchoRecord)) {
 	t.Helper()
-	f.n.echoes.mu.Lock()
-	defer f.n.echoes.mu.Unlock()
-	for _, r := range f.n.echoes.recs[f.id] {
-		if r.ClientMsgID == "m1" {
-			change(r)
-			return
-		}
-	}
+	f.n.echoes.MutateRecordForTest(f.id, "m1", change)
 	t.Fatal("no echo record for m1")
 }
 
@@ -81,7 +76,7 @@ func (f *runtimeUnseenFixture) ambiguous(t *testing.T) {
 		t.Fatalf("ordinary send = %+v, want an ambiguous reply", answer)
 	}
 	base := f.n.echoBase(f.id)
-	f.mutateEcho(t, func(r *echoRecord) {
+	f.mutateEcho(t, func(r *transcriptindex.EchoRecord) {
 		r.In, r.AfterSeq, r.History = base.in, base.seq, base.history
 	})
 	turnEnd := strings.Replace(echoTurnEndLine(time.Now()), "older", "a1", 1)
@@ -100,8 +95,8 @@ func (f *runtimeUnseenFixture) ambiguous(t *testing.T) {
 func TestRuntimeHandleSendUnseen(t *testing.T) {
 	t.Run("seen answers without forwarding", func(t *testing.T) {
 		f := newRuntimeUnseenFixture(t)
-		f.n.echoes.expect(echoRecord{SessionID: f.id, ClientMsgID: "m1", Text: "hello", SentAt: time.Now(),
-			Line: "1#0", In: echoInTranscript})
+		f.n.echoes.Expect(transcriptindex.EchoRecord{SessionID: f.id, ClientMsgID: "m1", Text: "hello", SentAt: time.Now(),
+			Line: "1#0", In: transcriptindex.EchoInTranscript})
 		answer := f.call(proto.MethodSessionSendUnseen)
 		res, ok := answer.res.(map[string]any)
 		if !answer.handled || answer.err != nil || !ok || res["ok"] != true {
@@ -176,7 +171,7 @@ func TestRuntimeHandleSendUnseen(t *testing.T) {
 			_, canRetry := f.n.execution().Deliveries().Completed("m1")
 			return !canRetry
 		})
-		f.mutateEcho(t, func(r *echoRecord) { r.SentAt = r.SentAt.Add(-time.Second) })
+		f.mutateEcho(t, func(r *transcriptindex.EchoRecord) { r.SentAt = r.SentAt.Add(-time.Second) })
 		unlock()
 		got := <-answer
 		if !got.handled || rpcCode(got.err) != proto.CodeEchoUnconfirmed {

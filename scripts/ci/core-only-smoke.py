@@ -541,16 +541,24 @@ def postgres(name):
     if r.returncode != 0:
         raise Failed("postgres container: " + r.stderr.strip())
     deadline = time.monotonic() + 90
-    while run([DOCKER, "exec", name, "pg_isready", "-U", "persona", "-d", "persona"], 10).returncode != 0:
-        if time.monotonic() > deadline:
-            raise TimedOut("Postgres readiness")
-        time.sleep(1)
+
+    def probe_ready(args):
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimedOut("Postgres readiness")
+            try:
+                if run(args, min(30, max(5, remaining))).returncode == 0:
+                    return
+            except TimedOut:
+                if time.monotonic() >= deadline:
+                    raise TimedOut("Postgres readiness")
+            time.sleep(1)
+
+    probe_ready([DOCKER, "exec", name, "pg_isready", "-U", "persona", "-d", "persona"])
     # pg_isready answers during the image's first-start init too: wait until the final server takes TCP connections.
-    port = run([DOCKER, "port", name, "5432/tcp"], 10).stdout.strip().splitlines()[0].rsplit(":", 1)[1]
-    while run([DOCKER, "exec", name, "psql", "-h", "127.0.0.1", "-U", "persona", "-d", "persona", "-c", "select 1"], 10).returncode != 0:
-        if time.monotonic() > deadline:
-            raise TimedOut("Postgres readiness")
-        time.sleep(1)
+    port = run([DOCKER, "port", name, "5432/tcp"], 30).stdout.strip().splitlines()[0].rsplit(":", 1)[1]
+    probe_ready([DOCKER, "exec", name, "psql", "-h", "127.0.0.1", "-U", "persona", "-d", "persona", "-c", "select 1"])
     return f"postgres://persona:smoke-only@127.0.0.1:{port}/persona?sslmode=disable"
 
 

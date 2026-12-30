@@ -1187,7 +1187,7 @@ func TestUltracodeHoldLeavesStartEchoEmpty(t *testing.T) {
 		t.Fatalf("the start failed: %v", err)
 	}
 	n.firstWait.Wait()
-	rec, ok := n.echoes.record(startedID(f), "ultra-echo-held")
+	rec, ok := n.echoes.Record(startedID(f), "ultra-echo-held")
 	if !ok {
 		t.Fatal("start echo record missing after the ultracode hold")
 	}

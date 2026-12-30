@@ -30,14 +30,14 @@ func larkBotHandoffHub(t *testing.T) (*inboxHub, *record.InboxItem) {
 
 func TestLarkBotMentionHandoffReusesMainAndDoesNotNeedUser(t *testing.T) {
 	h, it := larkBotHandoffHub(t)
-	h.Service.forwardLarkMentions(context.Background())
-	h.Service.forwardLarkMentions(context.Background())
+	h.Service.forwardBotMentions(context.Background())
+	h.Service.forwardBotMentions(context.Background())
 	sent := toMain(h.f)
 	if len(sent) != 1 || !strings.Contains(sent[0], it.Context) || !strings.Contains(sent[0], "Do not send a Lark message yourself") {
 		t.Fatalf("main handoff = %v", sent)
 	}
 	h.Service.inbox.Hold()
-	if it.Tier != record.TierFYI || len(it.Handoffs) != 1 || it.Suggestion != nil || it.Agent != nil {
+	if it.Tier != record.TierFYI || len(it.Handoffs) != 1 || it.Handoffs[0].Op != namedClientID("lark bot handoff\n"+it.ID+"\n"+it.Last) || it.Suggestion != nil || it.Agent != nil {
 		t.Fatalf("handoff created a request or second agent: %+v", it)
 	}
 	h.Service.inbox.Release()
@@ -52,12 +52,12 @@ func TestLarkBotMentionHandoffReusesMainAndDoesNotNeedUser(t *testing.T) {
 func TestLarkBotMentionFailedHandoffRetriesTheSameOperation(t *testing.T) {
 	h, it := larkBotHandoffHub(t)
 	h.f.failSendOnce = map[string]error{"server/m1": errors.New("temporarily unavailable")}
-	h.Service.forwardLarkMentions(context.Background())
+	h.Service.forwardBotMentions(context.Background())
 	if len(it.Handoffs) != 0 {
 		t.Fatal("failed delivery was recorded as delivered")
 	}
 	h.f.failSendOnce = nil
-	h.Service.forwardLarkMentions(context.Background())
+	h.Service.forwardBotMentions(context.Background())
 	if len(it.Handoffs) != 1 {
 		t.Fatal("failed handoff did not recover")
 	}
@@ -76,7 +76,7 @@ func TestLarkBotHandoffIgnoresOrdinaryAndAlreadyFiledItems(t *testing.T) {
 				now := time.Now()
 				it.DoneAt = &now
 			}
-			h.Service.forwardLarkMentions(context.Background())
+			h.Service.forwardBotMentions(context.Background())
 			if len(toMain(h.f)) != 0 {
 				t.Fatal("an ordinary or filed item was handed off automatically")
 			}
@@ -131,7 +131,7 @@ func TestLarkBotHandoffConcurrentReplayWaitsForGlobalSnapshot(t *testing.T) {
 	defer release()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	h.Service.handoffLarkMentions(ctx)
+	h.Service.handoffBotMentions(ctx)
 	select {
 	case <-blocked.entered:
 	case <-time.After(3 * time.Second):

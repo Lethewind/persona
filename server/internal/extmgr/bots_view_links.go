@@ -112,9 +112,9 @@ func (h *Manager) decorateFeishuDMCard(ctx context.Context, set FeishuBotSetting
 	return out
 }
 
-// decorateFeishuDMCardResponse attaches a short-lived read-only view token to any raw card inside
-// a card callback response returned to the paired owner's private DM.
+// Stamp replacement buttons in every chat. Only the owner's DM gets view tokens.
 func (h *Manager) decorateFeishuDMCardResponse(ctx context.Context, set FeishuBotSettings, chatID string, raw json.RawMessage) json.RawMessage {
+	raw = json.RawMessage(h.markCard(string(raw)))
 	if !isOwnerDM(set, chatID) || len(raw) == 0 || h.cfg == nil {
 		return raw
 	}

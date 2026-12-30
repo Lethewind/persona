@@ -6,7 +6,7 @@
 // is a stand-in that keeps its props and draws its header (ui/model-panel has its own tests).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
 import { NEW_CONVERSATION, pickedEffort, pickedLauncher, pickedModel, pickedServiceTier, pickEffort, pickLauncher, pickModel, pickServiceTier } from "../../lib/assistant-chat";
@@ -41,6 +41,9 @@ vi.mock("../../ui/atoms", async (orig) => ({ ...(await orig<typeof import("../..
 
 const { AssistantModelPill, assistantPickerKey, useAssistantTurnFix } = await import("./ModelPill");
 const { ErrorBanner } = await import("./Lines");
+const { turnErrorHelp } = await import("../after-paint");
+// what a page asks for right after its first render
+beforeAll(async () => { await turnErrorHelp.load(); });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

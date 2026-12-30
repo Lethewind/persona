@@ -128,7 +128,7 @@ func (b *Book) Update(ctx context.Context, v channel.View, c Change) error {
 	defer b.mu.Unlock()
 	b.loadPrefsLocked(ctx)
 	p := b.prefsOfLocked(v.ID)
-	if v.ID != channel.Feishu {
+	if v.Source != channel.SourceBuiltin || v.Kind != channel.KindIM {
 		if err := p.apply(v, c); err != nil {
 			return err
 		}

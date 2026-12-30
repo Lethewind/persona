@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"encoding/json"
 	"testing"
 	"time"
@@ -25,7 +27,7 @@ func TestModelRetryUsesDurableScheduler(t *testing.T) {
 func TestModelRetryRestoredReceipt(t *testing.T) {
 	n := &Node{}
 	id, msg := "session", "model-retry:session:1:1"
-	n.restoreEchoes([]echoRecord{{SessionID: id, ClientMsgID: msg, Line: "user-1", SentAt: time.Now(), In: echoInTranscript}})
+	n.restoreEchoes([]transcriptindex.EchoRecord{{SessionID: id, ClientMsgID: msg, Line: "user-1", SentAt: time.Now(), In: transcriptindex.EchoInTranscript}})
 	sent := 0
 	for i := 0; i < 3; i++ {
 		if err := n.sendEchoed(id, msg, "Continue", 0, echoAfter{}, func() error { sent++; return nil }); err != nil {

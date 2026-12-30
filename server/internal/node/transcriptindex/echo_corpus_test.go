@@ -1,4 +1,4 @@
-package node
+package transcriptindex
 
 // Ties every message in a corpus of real transcripts (never committed) to its own line, as a send of its raw text
 // would be, and counts the misses:
@@ -60,12 +60,12 @@ func TestEchoCorpus(t *testing.T) {
 				continue
 			}
 			messages++
-			var l echoLog
+			var l EchoLog
 			for i := range items { // an old corpus: the send is now, and so is its line
 				items[i].TS = time.Time{}
 			}
-			l.expect(echoRecord{SessionID: "s", ClientMsgID: "x", Text: sent, Images: images, SentAt: time.Now(), AfterSeq: seq - 1})
-			found := l.match("s", echoInTranscript, items)
+			l.Expect(EchoRecord{SessionID: "s", ClientMsgID: "x", Text: sent, Images: images, SentAt: time.Now(), AfterSeq: seq - 1})
+			found := l.Match("s", EchoInTranscript, items)
 			switch {
 			case len(found) == 1 && found[0].Line == echomatch.LineKey(items[0].ID):
 				tied++

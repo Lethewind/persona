@@ -1,5 +1,9 @@
 # larkx changelog
 
+## 0.32.1 - 2026-12-30
+
+- Update existing cached Feishu messages in place when bots or users edit them (including `POST` rich text, `markdown`, `parts`, `media`, `mentions`, and `type`) across live pushes and history sync, marking `_dirty` so Persona refreshes views without re-triggering new-message hooks, `/agent`, unread increments, or archive duplicates.
+
 ## 0.32.0 - 2026-12-30
 
 - Add opt-in group wake for structured mentions of the paired Feishu bot. `bot_mention_wake` defaults to `false`. When enabled, the connector can invite the bot or request approval under the group's rules.

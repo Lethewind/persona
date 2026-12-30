@@ -43,7 +43,6 @@ func TestPrependSendFactNoteIdempotentAndBounded(t *testing.T) {
 }
 
 func TestExtractInboxTargetScopeCoversMentionGroupDMAndBot(t *testing.T) {
-	msgTarget := func(thread string) string { return strings.TrimPrefix(thread, "chat:") }
 	larkFeed := func(thread string) (string, bool) {
 		if strings.HasPrefix(thread, "lark:") {
 			return strings.TrimPrefix(thread, "lark:"), true
@@ -52,48 +51,78 @@ func TestExtractInboxTargetScopeCoversMentionGroupDMAndBot(t *testing.T) {
 	}
 
 	// Non-IM items fail closed.
-	if _, _, _, _, _, ok := ExtractInboxTargetScope(true, "mail", "mail", false, "", 0, false, false, "", "", false, "", nil, "lark", msgTarget, larkFeed); ok {
+	if _, _, _, _, _, ok := ExtractInboxTargetScope(true, "mail", "mail", false, "", 0, false, false, "", "", false, "", nil, "lark", "", false, larkFeed); ok {
 		t.Fatal("non-IM item must fail closed")
 	}
 
 	// Lark group with explicit account ID.
-	acct, kind, conn, tgt, thr, ok := ExtractInboxTargetScope(false, "lark", "group", true, "feed_1", 7, true, true, "topic", "om_root", false, "", nil, "lark", msgTarget, larkFeed)
+	acct, kind, conn, tgt, thr, ok := ExtractInboxTargetScope(false, "lark", "group", true, "feed_1", 7, true, true, "topic", "om_root", false, "", nil, "lark", "", false, larkFeed)
 	if !ok || acct != "7" || kind != connectorwire.TargetKindGroup || conn != "lark" || tgt != "feed_1" || thr != "om_root" {
 		t.Fatalf("lark group scope = (%q,%q,%q,%q,%q,%v)", acct, kind, conn, tgt, thr, ok)
 	}
 
 	// P0-1 #4: Legacy Lark row with AccountID==0 maps to primary account "1" (never "default").
-	acct, kind, conn, tgt, thr, ok = ExtractInboxTargetScope(false, "lark", "dm", true, "feed_legacy", 0, false, false, "", "", false, "", nil, "lark", msgTarget, larkFeed)
+	acct, kind, conn, tgt, thr, ok = ExtractInboxTargetScope(false, "lark", "dm", true, "feed_legacy", 0, false, false, "", "", false, "", nil, "lark", "", false, larkFeed)
 	if !ok || acct != "1" || kind != connectorwire.TargetKindUserP2P || conn != "lark" || tgt != "feed_legacy" || thr != "" {
 		t.Fatalf("legacy lark account 0 scope = (%q,%q,%q,%q,%q,%v), want acct=1", acct, kind, conn, tgt, thr, ok)
 	}
 
 	// Connector mention item maps to TargetKindGroup (not dropped!).
-	acct, kind, conn, tgt, thr, ok = ExtractInboxTargetScope(false, "larkcli", "mention", false, "", 0, false, false, "", "", true, "chat:oc_mention", nil, "lark", msgTarget, larkFeed)
+	acct, kind, conn, tgt, thr, ok = ExtractInboxTargetScope(false, "larkcli", "mention", false, "", 0, false, false, "", "", true, "chat:oc_mention", nil, "lark", "oc_mention", true, larkFeed)
 	if !ok || acct != "default" || kind != connectorwire.TargetKindGroup || conn != "larkcli" || tgt != "oc_mention" || thr != "" {
 		t.Fatalf("larkcli mention scope = (%q,%q,%q,%q,%q,%v)", acct, kind, conn, tgt, thr, ok)
 	}
 
 	// P1-4: Connector thread extracts structured topic segment from connThread (never localized ReplyTo prose).
-	acct, kind, conn, tgt, thr, ok = ExtractInboxTargetScope(false, "larkcli", "group", false, "", 0, false, false, "", "", true, "chat:oc_topic:thread:omt_42:handoff:om_99", nil, "lark", func(s string) string {
-		s = strings.TrimPrefix(s, "chat:")
-		c, _, _ := strings.Cut(s, ":")
-		return c
-	}, larkFeed)
+	acct, kind, conn, tgt, thr, ok = ExtractInboxTargetScope(false, "larkcli", "group", false, "", 0, false, false, "", "", true, "chat:oc_topic:thread:omt_42:handoff:om_99", nil, "lark", "oc_topic", true, larkFeed)
 	if !ok || acct != "default" || kind != connectorwire.TargetKindGroup || conn != "larkcli" || tgt != "oc_topic" || thr != "omt_42" {
 		t.Fatalf("larkcli thread scope = (%q,%q,%q,%q,%q,%v), want thr=omt_42", acct, kind, conn, tgt, thr, ok)
 	}
 
 	// Bot item maps to TargetKindBotP2P.
-	_, kind, _, _, _, ok = ExtractInboxTargetScope(false, "lark", "bot", true, "feed_bot", 1, false, false, "", "", false, "", nil, "lark", msgTarget, larkFeed)
+	_, kind, _, _, _, ok = ExtractInboxTargetScope(false, "lark", "bot", true, "feed_bot", 1, false, false, "", "", false, "", nil, "lark", "", false, larkFeed)
 	if !ok || kind != connectorwire.TargetKindBotP2P {
 		t.Fatalf("bot item scope kind=%q ok=%v, want bot_p2p", kind, ok)
 	}
 
 	// Unknown connector tag fallback.
-	_, kind, conn, tgt, _, ok = ExtractInboxTargetScope(false, "slack", "dm", false, "", 0, false, false, "", "", true, "opaque", []connector.Tag{{Key: connector.TagChat, Value: "D123"}}, "lark", msgTarget, larkFeed)
+	_, kind, conn, tgt, _, ok = ExtractInboxTargetScope(false, "slack", "dm", false, "", 0, false, false, "", "", true, "opaque", []connector.Tag{{Key: connector.TagChat, Value: "D123"}}, "lark", "", false, larkFeed)
 	if !ok || kind != connectorwire.TargetKindUserP2P || conn != "slack" || tgt != "D123" {
 		t.Fatalf("connector tag fallback = (%q,%q,%q,%v)", kind, conn, tgt, ok)
+	}
+
+	// A source rule that owns the thread format but cannot verify a target fails closed: no raw-thread fallback.
+	_, _, _, brokenTarget, _, ok := ExtractInboxTargetScope(false, "larkcli", "mention", false, "", 0, false, false, "", "", true, "larkcli:chat:oc_broken", nil, "lark", "", true, larkFeed)
+	if ok || brokenTarget != "" {
+		t.Fatalf("an unverified ruled thread must not yield a target: target=%q ok=%v", brokenTarget, ok)
+	}
+
+	// A different source reusing the same Lark-shaped thread has no rule target; the core must not derive the Lark
+	// chat id from the prefix. Its generic thread coordinate is source-owned, and reply eligibility is tested separately.
+	_, _, conn, otherTarget, _, ok := ExtractInboxTargetScope(false, "other", "mention", false, "", 0, false, false, "", "", true, "larkcli:chat:oc_mention", nil, "lark", "", false, larkFeed)
+	if !ok || conn != "other" || otherTarget == "oc_mention" {
+		t.Fatalf("unruled source must not parse a Lark chat id: conn=%q target=%q ok=%v", conn, otherTarget, ok)
+	}
+}
+
+func TestExtractInboxOutboundSpecRejectsUnruledSource(t *testing.T) {
+	thread := "larkcli:chat:oc_mention"
+	// The registered Lark rule verifies the target: the connector can answer.
+	channel, target, replyTo, inThread, account, outThread, ok := ExtractInboxOutboundSpec(
+		false, "larkcli", false, "", 0, "", false, "", "", true, true, thread, "om_1", "oc_mention")
+	if !ok || channel != "larkcli" || target != "oc_mention" || replyTo != "om_1" || inThread || account != "" || outThread != thread {
+		t.Fatalf("ruled connector spec = (%q,%q,%q,%v,%q,%q,%v)", channel, target, replyTo, inThread, account, outThread, ok)
+	}
+	// Another source reusing the same thread format has no verified target and gains no reply route.
+	if _, _, _, _, _, _, ok = ExtractInboxOutboundSpec(
+		false, "other", false, "", 0, "", false, "", "", true, true, thread, "om_1", ""); ok {
+		t.Fatal("an unruled source with a look-alike Lark thread gained a reply route")
+	}
+	// The legacy Lark gateway keeps its own feed branch.
+	channel, target, _, _, _, _, ok = ExtractInboxOutboundSpec(
+		false, "lark", true, "feed_1", 1, "om_root", true, "topic", "", false, false, "", "", "")
+	if !ok || channel != "lark" || target != "feed_1" {
+		t.Fatalf("legacy lark gateway spec = (%q,%q,%v)", channel, target, ok)
 	}
 }
 

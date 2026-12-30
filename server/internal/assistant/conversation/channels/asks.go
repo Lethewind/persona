@@ -28,9 +28,14 @@ func (s askSlots) StateLoaded() bool              { return s.b.stLoaded }
 func (s askSlots) Asks() []*channel.Ask           { return s.b.st.Asks }
 func (s askSlots) SetAsks(a []*channel.Ask)       { s.b.st.Asks = a }
 func (s askSlots) NoteEndedLocked(a *channel.Ask) { s.b.marks.NoteEnded(a, s.b.now()) }
-func (s askSlots) Owned() bool                    { return s.from != nil }
+func (s askSlots) OwnerGeneration() int64 {
+	if s.from != nil {
+		return s.from.Tenure.Generation
+	}
+	return 0
+}
 func (s askSlots) SaveStateLocked(ctx context.Context) error {
-	if !s.Owned() || !s.b.stLoaded {
+	if s.from == nil || !s.b.stLoaded {
 		return s.b.saveStateLocked()
 	}
 	return s.saveAsOwner(ctx, map[string]any{StateKey: s.b.st})
@@ -69,6 +74,10 @@ type askFlow struct {
 	channelpace.AskSender
 }
 
+func (f askFlow) AskInChannel(ctx context.Context, id string, ix proto.Interaction) {
+	f.b.Ask(ctx, f.AskSender, id, ix)
+}
+
 type pressBook struct {
 	askSlots
 	channelpace.Presser
@@ -89,7 +98,7 @@ func (b *Book) Answer(ctx context.Context, p channelpace.AskPort, r channelpace.
 			c := d.checkpoint
 			c.SingleUse = true
 			var kept map[string]any
-			if slots.Owned() { // the owner's answer is kept with its receipt, or neither
+			if slots.from != nil { // the owner's answer is kept with its receipt, or neither
 				kept = map[string]any{StateKey: b.st}
 			}
 			return d.checkpointAt(ctx, r.Generation(), c, kept, slots.from)
@@ -100,7 +109,19 @@ func (b *Book) Answer(ctx context.Context, p channelpace.AskPort, r channelpace.
 
 // Ask asks card ix in channel id (channelpace.AskInChannel).
 func (b *Book) Ask(ctx context.Context, p channelpace.AskSender, id string, ix proto.Interaction) {
-	channelpace.AskInChannel(ctx, askFlow{askSlots{b: b}, p}, id, ix)
+	slots := askSlots{b: b, from: botport.ChannelHold(id, 0)}
+	if slots.from != nil {
+		st, ok := b.host.ChannelStore().(capabilitywire.TenureReader)
+		if !ok {
+			return
+		}
+		held, err := st.CapabilityTenure(ctx, slots.from.Capability)
+		if err != nil || held.Owner != slots.from.Tenure.Owner || held.Extension != slots.from.Tenure.Extension {
+			return
+		}
+		slots.from.Tenure = held
+	}
+	channelpace.AskInChannel(ctx, askFlow{slots, p}, id, ix)
 }
 
 // Press takes the owner's press of a button (channelpace.Press). It counts when it comes from the channel's owner now; what

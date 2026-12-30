@@ -24,8 +24,8 @@ SWITCH = 'PERSONA_LEAN_DEV_BUILD'
 # What the iPhone app depends on in every build, in project.yml's order, and what only the whole build adds. A package
 # that gives the app more than one product is listed once per product, as package/product.
 ALWAYS = ['LiveCommunicationKit.framework', 'PersonaWire', 'PersonaWire/PersonaExtensionWire', 'PersonaClientInfo',
-          'PersonaAppCore', 'PersonaSettings', 'PersonaWidgets', 'PersonaNotify', 'MarkdownUI', 'BeautifulUI', 'PersonaSSH',
-          'PersonaKit', 'PersonaCore', 'PersonaTerminalVT', 'MarqueeGlow', 'SentrySDK/Sentry', 'PersonaScreenKit',
+          'PersonaAppCore', 'PersonaSettings', 'PersonaChat', 'PersonaWidgets', 'PersonaNotify', 'MarkdownUI', 'BeautifulUI',
+          'PersonaSSH', 'PersonaKit', 'PersonaCore', 'PersonaTerminalVT', 'MarqueeGlow', 'SentrySDK/Sentry', 'PersonaScreenKit',
           'PersonaInputKit', 'PersonaModuleAPI', 'PersonaNavigationSchedules', 'PersonaIntegrations', 'PersonaAgentSwitch',
           'TasksKernel/TasksKernel', 'TasksKernel/PersonalTodos', 'TasksKernel/TaskWorkspace']
 WHOLE_ONLY = ['PersonaWatch', 'PersonaShare']
@@ -106,6 +106,7 @@ class LeanDevBuildTests(unittest.TestCase):
                                   'PersonaWidgets', 'PersonaWatchWidgets', 'PersonaVisionWidgets', 'PersonaTests'},
             'PersonaAppCore': {'Persona', 'PersonaVision', 'PersonaTests'},
             'PersonaSettings': {'Persona', 'PersonaVision'},
+            'PersonaChat': {'Persona', 'PersonaVision'},
         }
         for switches in ({}, {SWITCH: 'YES'}, {'PERSONA_CORE_ONLY': 'YES'}, {SWITCH: 'YES', 'PERSONA_CORE_ONLY': 'YES'}):
             with self.subTest(switches=switches):
@@ -422,6 +423,11 @@ class LeanBuildNoteTests(unittest.TestCase):
         self.assertEqual(self.note(), '')
         self.write('apple/Packages/PersonaSettings/Sources/PersonaSettings/ExtensionChartGeometry.swift', 'new\n')
         self.commit('settings geometry')
+        self.assertEqual(self.note(), '')
+
+    def test_chat_package_changes_are_covered_by_the_lean_build(self):
+        self.write('apple/Packages/PersonaChat/Sources/PersonaChat/ComposerBannerCoordinator.swift', 'new\n')
+        self.commit('composer priority')
         self.assertEqual(self.note(), '')
 
     def test_a_client_info_package_change_names_the_whole_build(self):

@@ -330,7 +330,7 @@ func (n *Node) finishedAgentPaneLocked(v panes.View, h host.Host, p host.Agent, 
 	if _, kept := n.keptStarts[p.PaneID]; kept || v.Wait(p.PaneID) != nil || v.Starting(p.PaneID) {
 		return finishedPane{}, false
 	}
-	if n.terms[panePrefix+p.PaneID] != nil || (!otherLive && validID(id) && n.terms[id] != nil) {
+	if n.terms.Of(panePrefix+p.PaneID) != nil || (!otherLive && validID(id) && n.terms.Of(id) != nil) {
 		return finishedPane{}, false // someone has it open
 	}
 	if !otherLive && validID(id) {
@@ -344,7 +344,7 @@ func (n *Node) finishedAgentPaneLocked(v panes.View, h host.Host, p host.Agent, 
 // worktreeShellLocked: p is the first shell of an Agent's worktree (markWorktreeShell), with no Agent in it, not
 // bound to a session and nobody watching it. n.mu held.
 func (n *Node) worktreeShellLocked(v panes.View, p host.Agent, marks bool, inUse map[string]bool) bool {
-	if p.Agent != "" || inUse[p.PaneID] || v.Session(p.PaneID) != "" || n.terms[panePrefix+p.PaneID] != nil {
+	if p.Agent != "" || inUse[p.PaneID] || v.Session(p.PaneID) != "" || n.terms.Of(panePrefix+p.PaneID) != nil {
 		return false
 	}
 	if _, kept := n.keptStarts[p.PaneID]; kept || v.Wait(p.PaneID) != nil || v.Starting(p.PaneID) {

@@ -11,25 +11,19 @@ import (
 
 // Tool classifies built-in Lark tools and resolves extension tools to their source. Result filtering
 // uses the same classification as the pre-dispatch veto so no connector-specific spelling bypasses either boundary.
-func (c *Component) Tool(name string) (source, kind string, generic, known bool) {
+func (c *Component) Tool(name string) (source, kind string, generic, visibilityArgs, known bool) {
 	switch name {
 	case "lark_messages":
-		return "lark", "messages", false, true
+		return "lark", "messages", false, true, true
 	case "lark_search":
-		return "lark", "search", false, true
+		return "lark", "search", false, true, true
 	case "lark_chats":
-		return "lark", "chats", false, true
-	case "larkcli_messages":
-		return "larkcli", "messages", false, true
-	case "larkcli_search":
-		return "larkcli", "search", false, true
-	case "larkcli_chats":
-		return "larkcli", "chats", false, true
+		return "lark", "chats", false, true, true
 	default:
 		var ok bool
-		source, ok = c.host.ToolSource(name)
+		source, visibilityArgs, ok = c.host.ToolSource(name)
 		if !ok || source == "" {
-			return "", "", false, false
+			return "", "", false, false, false
 		}
 		switch {
 		case strings.HasSuffix(name, "_search"):
@@ -37,7 +31,7 @@ func (c *Component) Tool(name string) (source, kind string, generic, known bool)
 		case strings.HasSuffix(name, "_chats"):
 			kind = "chats"
 		}
-		return source, kind, true, true
+		return source, kind, true, visibilityArgs, true
 	}
 }
 
@@ -51,7 +45,7 @@ func (c *Component) ToolRefusal(ctx context.Context, machine, session, origin, n
 	if !c.host.IsInboxModelCall(ctx, machine, session, origin) {
 		return proto.ToolResult{}, false
 	}
-	source, kind, generic, known := c.Tool(name)
+	source, kind, generic, visibilityArgs, known := c.Tool(name)
 	if !known {
 		return proto.ToolResult{}, false
 	}
@@ -92,7 +86,7 @@ func (c *Component) ToolRefusal(ctx context.Context, machine, session, origin, n
 			return denied()
 		}
 	}
-	if generic {
+	if generic && !visibilityArgs {
 		// Arbitrary connector ids are supported by visibility.sources. A provider without the positive capability
 		// cannot prove that its response omitted an excluded body, whatever its tool is named.
 		if !providerChecks {

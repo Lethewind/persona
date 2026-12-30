@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"encoding/json"
 	"errors"
 	"strings"
@@ -315,13 +317,13 @@ func TestRuntimeForRoutesSendUnseenAndModes(t *testing.T) {
 			t.Fatalf("runtime session.modes calls = %d, want 1", got)
 		}
 
-		n.echoes.expect(echoRecord{
+		n.echoes.Expect(transcriptindex.EchoRecord{
 			SessionID:   unseenID,
 			ClientMsgID: "m-seen",
 			Text:        "hello",
 			SentAt:      time.Now(),
 			Line:        "1#0",
-			In:          echoInRuntime,
+			In:          transcriptindex.EchoInRuntime,
 		})
 		if _, err := nodeCall(t, n, proto.MethodSessionSendUnseen, map[string]any{
 			"session_id": unseenID, "text": "hello", "client_msg_id": "m-seen",

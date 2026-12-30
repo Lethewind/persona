@@ -426,7 +426,7 @@ func (s *Service) inboxCoordinationContext(ctx context.Context, itemID, language
 	var tk approvaldurable.TargetKey
 	var extPath []assistantwire.ExternalRef
 	if item, ok := s.inbox.ItemCopy(itemID); ok {
-		tk, extPath = record.TargetKeyOf(&item), slices.Clone(item.ExternalPath)
+		tk, extPath = s.inbox.TargetKey(&item), slices.Clone(item.ExternalPath)
 	}
 	if !tk.Valid() {
 		return ""

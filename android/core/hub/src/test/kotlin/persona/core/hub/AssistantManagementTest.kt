@@ -14,10 +14,14 @@ import persona.core.contracts.api.ConversationTagFilters
 import persona.core.contracts.api.AssistantSkills
 import persona.core.contracts.api.DefaultRepositoryProviders
 import persona.core.contracts.api.DirectionClearAnswer
+import persona.core.contracts.api.DirectionClearPhase
 import persona.core.contracts.api.DirectionClearReceipt
 import persona.core.contracts.api.DirectionClearRefusal
+import persona.core.contracts.api.DirectionClearRefusalCode
 import persona.core.contracts.api.DirectionClearRequest
 import persona.core.contracts.api.DirectionClearTurn
+import persona.core.contracts.api.DirectionClearTurnReason
+import persona.core.contracts.api.DirectionClearTurnStatus
 import persona.core.contracts.api.DirectionNotesConflictException
 import persona.core.contracts.api.GovernanceUnsupportedException
 import persona.core.contracts.api.MemoryEdit
@@ -1162,7 +1166,7 @@ class AssistantManagementTest {
                     DirectionClearReceipt(
                         operationId = "op-1",
                         epoch = 5,
-                        phase = "accepted",
+                        phase = DirectionClearPhase.Accepted,
                         history = "hist-2",
                         clearFloorAt = "2026-12-30T10:00:00Z",
                         clearFloorSeq = 12,
@@ -1187,13 +1191,19 @@ class AssistantManagementTest {
                 session,
                 DirectionClearRequest(machineId = "mac-1", operationId = "op-2", expectedEpoch = 4, confirmationToken = "tok-1"),
             )
-            assertEquals(DirectionClearAnswer.Receipt(202, DirectionClearReceipt(operationId = "op-2", epoch = 4, phase = "preparing")), inProgress)
+            assertEquals(
+                DirectionClearAnswer.Receipt(
+                    202,
+                    DirectionClearReceipt(operationId = "op-2", epoch = 4, phase = DirectionClearPhase.Preparing),
+                ),
+                inProgress,
+            )
             val body202 = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
             assertEquals("tok-1", body202.getValue("confirmation_token").jsonPrimitive.content)
 
-            // 409 confirmation_required refusal preserves state and confirmation_token.
+            // 409 confirmation_required refusal preserves typed code, state, and confirmation_token.
             server.enqueue(MockResponse().setResponseCode(409).setBody(
-                """{"operation_id":"op-3","epoch":4,"code":"segment_confirmation_required","message":"Active turn must be confirmed","confirmation_token":"tok-abc","state":{"status":"working","turn_id":"turn-1234567890ab","expires_at":"2026-12-30T10:05:00Z"}}""",
+                """{"operation_id":"op-3","epoch":4,"code":"segment_confirmation_required","message":"Active turn must be confirmed","confirmation_token":"tok-abc","state":{"status":"working","turn_id":"turn-1234567890ab","expires_at":"2026-12-30T10:05:00Z","reason":"segment_turn_changed"}}""",
             ))
             val refused = api.clearDirection(session, DirectionClearRequest(machineId = "mac-1", operationId = "op-3", expectedEpoch = 4))
             assertEquals(
@@ -1201,13 +1211,51 @@ class AssistantManagementTest {
                     DirectionClearRefusal(
                         operationId = "op-3",
                         epoch = 4,
-                        code = "segment_confirmation_required",
+                        code = DirectionClearRefusalCode.ConfirmationRequired,
                         message = "Active turn must be confirmed",
-                        state = DirectionClearTurn(status = "working", turnId = "turn-1234567890ab", expiresAt = "2026-12-30T10:05:00Z"),
+                        state = DirectionClearTurn(
+                            status = DirectionClearTurnStatus.Working,
+                            turnId = "turn-1234567890ab",
+                            expiresAt = "2026-12-30T10:05:00Z",
+                            reason = DirectionClearTurnReason.TurnChanged,
+                        ),
                         confirmationToken = "tok-abc",
                     ),
                 ),
                 refused,
+            )
+            server.takeRequest()
+
+            // Unknown phase and refusal code from a newer hub decode to explicit Unknown variants.
+            server.enqueue(MockResponse().setResponseCode(202).setBody("""{"operation_id":"op-3b","epoch":4,"phase":"draining"}"""))
+            val futurePhase = api.clearDirection(session, DirectionClearRequest(machineId = "mac-1", operationId = "op-3b", expectedEpoch = 4))
+            assertEquals(
+                DirectionClearAnswer.Receipt(
+                    202,
+                    DirectionClearReceipt(operationId = "op-3b", epoch = 4, phase = DirectionClearPhase.Unknown("draining")),
+                ),
+                futurePhase,
+            )
+            server.takeRequest()
+
+            server.enqueue(MockResponse().setResponseCode(409).setBody(
+                """{"operation_id":"op-3c","epoch":4,"code":"segment_clear_future","message":"Future refusal","state":{"status":"warming","reason":"future_reason"}}""",
+            ))
+            val futureRefusal = api.clearDirection(session, DirectionClearRequest(machineId = "mac-1", operationId = "op-3c", expectedEpoch = 4))
+            assertEquals(
+                DirectionClearAnswer.Refused(
+                    DirectionClearRefusal(
+                        operationId = "op-3c",
+                        epoch = 4,
+                        code = DirectionClearRefusalCode.Unknown("segment_clear_future"),
+                        message = "Future refusal",
+                        state = DirectionClearTurn(
+                            status = DirectionClearTurnStatus.Unknown("warming"),
+                            reason = DirectionClearTurnReason.Unknown("future_reason"),
+                        ),
+                    ),
+                ),
+                futureRefusal,
             )
             server.takeRequest()
 
@@ -1226,7 +1274,7 @@ class AssistantManagementTest {
                     api.clearDirection(session, DirectionClearRequest(machineId = "mac-1", operationId = "op-5", expectedEpoch = 4))
                 }.exceptionOrNull() is CancellationException,
             )
-            assertEquals(5, server.requestCount)
+            assertEquals(7, server.requestCount)
         }
     }
 }

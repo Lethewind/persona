@@ -154,6 +154,7 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 		v.Unknown = v.Unknown || child.Unknown || child.Unparsed && LarkCLIRe.MatchString(cmd)
 		v.Dynamic = v.Dynamic || child.Dynamic
 		v.CliWrite = v.CliWrite || child.CliWrite
+		v.SuspectOutbound = v.SuspectOutbound || child.SuspectOutbound
 		v.Unread = append(v.Unread, child.Unread...)
 		v.NonCallMentionsGateOrCLI = v.NonCallMentionsGateOrCLI || child.NonCallMentionsGateOrCLI
 		v.ExecutableEnv = v.ExecutableEnv || child.ExecutableEnv
@@ -263,6 +264,149 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 		v.Other, v.Unparsed, v.Unknown = true, true, v.Unknown || GateNamed(gates, cmd) || LarkCLIRe.MatchString(cmd) || ShellCommandUnknown(cmd, true, depth)
 		if TextMentionsGateOrCLI(gates, cmd) {
 			v.NonCallMentionsGateOrCLI = true
+		}
+		if depth < 16 {
+			if tree, _ := syntax.NewParser().Parse(strings.NewReader(cmd), ""); tree != nil {
+				syntax.Walk(tree, func(node syntax.Node) bool {
+					if v.Deny != "" {
+						return false
+					}
+					call, ok := node.(*syntax.CallExpr)
+					if !ok || len(call.Args) == 0 {
+						return true
+					}
+					words := make([]string, len(call.Args))
+					dynamic := make([]bool, len(call.Args))
+					expandsToMany := false
+					for i, arg := range call.Args {
+						words[i], dynamic[i] = ExecutionWord(arg)
+						if WordExpandsToMany(arg) {
+							expandsToMany = true
+						}
+					}
+					if !dynamic[0] {
+						words[0] = strings.TrimPrefix(words[0], "=")
+					}
+					rawWords := words
+					words, parsed := UnwrapCommand(words)
+					if !parsed || len(words) == 0 {
+						if GateNamedFields(gates, words) {
+							v.Unknown = true
+							v.NonCallMentionsGateOrCLI = true
+						}
+						if !parsed {
+							if GateNamedFields(gates, rawWords) && rawWordsHaveSuspectOutbound(rawWords) {
+								v.SuspectOutbound = true
+							}
+							if allArgs, envCmd, hasSplit, ok := extractEnvSplitArgs(rawWords); hasSplit {
+								if !ok {
+									v.Unknown = true
+								} else {
+									child := ClassifyLarkAt(envCmd, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
+									merge(child)
+									if envSplitArgsHaveSuspectOutbound(gates, allArgs) {
+										v.SuspectOutbound = true
+									}
+									if len(child.Calls) > 0 || child.SuspectOutbound || child.CliWrite {
+										v.Unknown = true
+									}
+								}
+							}
+						}
+						return true
+					}
+					if (words[0] == "bash" || words[0] == "sh") && len(words) > 1 && GateOf(gates, words[1]) >= 0 {
+						words = words[1:]
+					}
+					scripts, _, opaque := extractShellScripts(words)
+					if words[0] == "eval" && len(words) > 1 {
+						scripts = append(scripts, strings.Join(words[1:], " "))
+					}
+					if len(scripts) > 0 {
+						if opaque {
+							v.Unknown = true
+						}
+						for _, script := range scripts {
+							child := ClassifyLarkAt(script, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
+							merge(child)
+							if len(child.Calls) > 0 || child.SuspectOutbound || child.CliWrite {
+								v.Unknown = true
+							}
+						}
+						return true
+					}
+					if CodeBuiltinRuns(words[0], words) && (GateNamed(gates, cmd) || GateNamedFields(gates, words)) {
+						v.Unknown = true
+						scripts := extractEmulateScripts(words)
+						if len(scripts) == 0 {
+							if rawWordsHaveSuspectOutbound(words) {
+								v.SuspectOutbound = true
+							}
+						} else {
+							for _, script := range scripts {
+								sub := ClassifyLarkAt(script, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
+								v.SuspectOutbound = v.SuspectOutbound || sub.SuspectOutbound || LarkCallsHaveUserMessageSend(sub.Calls)
+								v.CliWrite = v.CliWrite || sub.CliWrite
+								if sub.Unparsed && rawWordsHaveSuspectOutbound(words) {
+									v.SuspectOutbound = true
+								}
+							}
+						}
+						return true
+					}
+					if words[0] == "trap" && (GateNamed(gates, strings.Join(words[1:], " ")) || GateNamedFields(gates, words) || LarkCLIRe.MatchString(strings.Join(words[1:], " "))) {
+						v.Unknown = true
+						if scripts, queryOnly := extractTrapScripts(words); !queryOnly {
+							if len(scripts) == 0 {
+								if rawWordsHaveSuspectOutbound(words) {
+									v.SuspectOutbound = true
+								}
+							} else {
+								for _, script := range scripts {
+									sub := ClassifyLarkAt(script, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
+									v.SuspectOutbound = v.SuspectOutbound || sub.SuspectOutbound || LarkCallsHaveUserMessageSend(sub.Calls)
+									v.CliWrite = v.CliWrite || sub.CliWrite
+									if sub.Unparsed && rawWordsHaveSuspectOutbound(words) {
+										v.SuspectOutbound = true
+									}
+								}
+							}
+						}
+						return true
+					}
+					if gateIdx := GateOf(gates, words[0]); gateIdx >= 0 {
+						g := gates[gateIdx]
+						args := words[1:]
+						if expandsToMany || slices.Contains(dynamic, true) {
+							v.Unknown = true
+							v.Unread = append(v.Unread, gateIdx)
+							v.NonCallMentionsGateOrCLI = true
+							if len(args) >= 2 && gateRawRouteSuspectsOutbound(effectiveGateRawMethod(args), args[1]) {
+								v.SuspectOutbound = true
+							}
+							return true
+						}
+						c, deny, ok := ParseGateCall(g, args, nil, nil, cwd, nil)
+						if deny != "" {
+							v.Deny = deny
+							return false
+						}
+						if !ok {
+							v.Unknown = true
+							v.Unread = append(v.Unread, gateIdx)
+							v.NonCallMentionsGateOrCLI = true
+							if len(args) >= 2 && gateRawRouteSuspectsOutbound(effectiveGateRawMethod(args), args[1]) {
+								v.SuspectOutbound = true
+							}
+							return true
+						}
+						c.Gate = gateIdx
+						v.Calls = append(v.Calls, c)
+						return true
+					}
+					return true
+				})
+			}
 		}
 		return v
 	}
@@ -448,6 +592,7 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 		// UnwrapCommand, ShellScriptIndex, GateOf and IsLarkCLI must all read the resolved name, not its `=` spelling,
 		// or a shell, wrapper or gate behind it stays ordinary and its carried write reaches the gate without a card.
 		words = append([]string{strings.TrimPrefix(words[0], "=")}, words[1:]...)
+		rawWords := words
 		var parsed bool
 		words, parsed = UnwrapCommand(words)
 		if !parsed {
@@ -459,6 +604,19 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 			}
 			for _, word := range words {
 				v.Unknown = v.Unknown || strings.ContainsAny(word, "$`*?[]{}")
+			}
+			if GateNamedFields(gates, rawWords) && rawWordsHaveSuspectOutbound(rawWords) {
+				v.SuspectOutbound = true
+			}
+			if allArgs, envCmd, hasSplit, ok := extractEnvSplitArgs(rawWords); hasSplit {
+				if !ok {
+					v.Unknown = true
+				} else {
+					merge(ClassifyLarkAt(envCmd, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts))
+					if envSplitArgsHaveSuspectOutbound(gates, allArgs) {
+						v.SuspectOutbound = true
+					}
+				}
 			}
 			continue
 		}
@@ -478,20 +636,25 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 		if gate < 0 {
 			gate = GateOf(gates, name)
 		}
+		shellScripts, shellScriptSpans, shellScriptsOpaque := extractShellScripts(words)
 		nonCallSegment := true
 		switch {
-		case ShellScriptIndex(words) >= 0:
+		case len(shellScripts) > 0:
 			nonCallSegment = false
 			v.Other = true
-			idx := ShellScriptIndex(words)
+			if shellScriptsOpaque {
+				v.Unknown = true
+			}
 			prefixLen := len(s.Words) - len(words)
 			if prefixLen > 0 && SegmentMentionsGateOrCLI(gates, "", "", s.Words[:prefixLen]) ||
 				TextMentionsGateOrCLI(gates, s.Redirect) ||
-				SegmentMentionsGateOrCLI(gates, "", "", words[:idx]) ||
-				idx+1 < len(words) && SegmentMentionsGateOrCLI(gates, "", "", words[idx+1:]) {
+				segmentNonScriptWordsMentionGateOrCLI(gates, words, shellScriptSpans) {
 				v.NonCallMentionsGateOrCLI = true
 			}
-			merge(LarkCarriedBodies(ClassifyLarkAt(words[idx], gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts), s, prefixLen+idx, prefixLen+idx+1))
+			for i, script := range shellScripts {
+				span := shellScriptSpans[i]
+				merge(LarkCarriedBodies(ClassifyLarkAt(script, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts), s, prefixLen+span[0], prefixLen+span[1]))
+			}
 		case name == "eval":
 			nonCallSegment = false
 			v.Other = true
@@ -503,11 +666,42 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 			merge(LarkCarriedBodies(ClassifyLarkAt(strings.Join(words[1:], " "), gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts), s, prefixLen+1, len(s.Words)))
 		case CodeBuiltinRuns(name, words) && (GateNamed(gates, s.Text) || GateNamedFields(gates, words)):
 			v.Other, v.Unknown = true, true
+			scripts := extractEmulateScripts(words)
+			if len(scripts) == 0 {
+				if rawWordsHaveSuspectOutbound(words) {
+					v.SuspectOutbound = true
+				}
+			} else {
+				for _, script := range scripts {
+					sub := ClassifyLarkAt(script, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
+					v.SuspectOutbound = v.SuspectOutbound || sub.SuspectOutbound || LarkCallsHaveUserMessageSend(sub.Calls)
+					v.CliWrite = v.CliWrite || sub.CliWrite
+					if sub.Unparsed && rawWordsHaveSuspectOutbound(words) {
+						v.SuspectOutbound = true
+					}
+				}
+			}
 		case name == "trap" && (GateNamed(gates, strings.Join(words[1:], " ")) || GateNamedFields(gates, words) || LarkCLIRe.MatchString(strings.Join(words[1:], " "))):
 			// The action runs later, but it is code this command carries: its gated call must be confirmed now.
 			// GateNamedFields also sees a gate name packed inside a wrapper's quoted action (`sh -c "ex POST …"`),
 			// which GateNamed stops at the wrapper word.
 			v.Other, v.Unknown = true, true
+			if scripts, queryOnly := extractTrapScripts(words); !queryOnly {
+				if len(scripts) == 0 {
+					if rawWordsHaveSuspectOutbound(words) {
+						v.SuspectOutbound = true
+					}
+				} else {
+					for _, script := range scripts {
+						sub := ClassifyLarkAt(script, gates, cwd, risk, extraPATH, depth+1, remote, relax, dlOpts)
+						v.SuspectOutbound = v.SuspectOutbound || sub.SuspectOutbound || LarkCallsHaveUserMessageSend(sub.Calls)
+						v.CliWrite = v.CliWrite || sub.CliWrite
+						if sub.Unparsed && rawWordsHaveSuspectOutbound(words) {
+							v.SuspectOutbound = true
+						}
+					}
+				}
+			}
 		case IsLarkCLI(name):
 			// As for gated calls (ParseGateCall): literal assignments earlier in the command resolve; what stays a
 			// variable may be a flag value of a read, never a command word, an api route or anything of a write.
@@ -573,6 +767,9 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 				v.Other, v.Unknown = true, true
 				v.Unread = append(v.Unread, gate)
 				v.NonCallMentionsGateOrCLI = true
+				if len(words) > 2 && gateRawRouteSuspectsOutbound(effectiveGateRawMethod(words[1:]), words[2]) {
+					v.SuspectOutbound = true
+				}
 				continue
 			}
 			args := words[1:]
@@ -589,7 +786,7 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 				v.Other, v.Unknown = true, true
 				v.Unread = append(v.Unread, gate)
 				v.NonCallMentionsGateOrCLI = true
-				if len(args) >= 2 && gateRawRouteSuspectsOutbound(args[0], args[1]) {
+				if len(args) >= 2 && gateRawRouteSuspectsOutbound(effectiveGateRawMethod(args), args[1]) {
 					// The strict parser rejected the route (traversal, encoded separator or bad encoding), but its
 					// best-effort form is a send/reply/comment/mail shape. Full access must not auto-approve it.
 					v.SuspectOutbound = true
@@ -734,6 +931,75 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 	return v
 }
 
+func envSplitArgsHaveSuspectOutbound(gates []proto.CommandGate, allArgs []string) bool {
+	for k := 0; k+2 < len(allArgs); k++ {
+		if GateOf(gates, allArgs[k]) >= 0 && gateRawRouteSuspectsOutbound(effectiveGateRawMethod(allArgs[k+1:]), allArgs[k+2]) {
+			return true
+		}
+	}
+	return false
+}
+
+func rawWordsHaveSuspectOutbound(words []string) bool {
+	joined := strings.ToLower(strings.Join(words, " "))
+	hasWriteSignal := gateLiteralWriteMethod.MatchString(joined)
+	if !hasWriteSignal {
+		for _, w := range words {
+			for _, field := range strings.FieldsFunc(w, func(r rune) bool {
+				return r == ' ' || r == '\t' || r == '\n' || strings.ContainsRune("'\"`;&|()", r)
+			}) {
+				if field == "-d" || field == "--data" || strings.HasPrefix(field, "--data=") ||
+					field == "--data-raw" || strings.HasPrefix(field, "--data-raw=") ||
+					field == "--data-urlencode" || strings.HasPrefix(field, "--data-urlencode=") ||
+					field == "--json" || strings.HasPrefix(field, "--json=") ||
+					field == "-F" || field == "--form" || strings.HasPrefix(field, "--form=") ||
+					field == "--form-string" || strings.HasPrefix(field, "--form-string=") ||
+					field == "--upload" || strings.HasPrefix(field, "--upload=") ||
+					strings.HasPrefix(field, "-X") && strings.ContainsAny(field, "$`") {
+					hasWriteSignal = true
+					break
+				}
+			}
+			if hasWriteSignal {
+				break
+			}
+		}
+	}
+	if !hasWriteSignal {
+		return false
+	}
+	if LarkLooseOutboundKeyword.MatchString(joined) {
+		return true
+	}
+	for _, w := range words {
+		for _, field := range strings.FieldsFunc(w, func(r rune) bool {
+			return r == ' ' || r == '\t' || r == '\n' || strings.ContainsRune("='\"`;&|()", r)
+		}) {
+			if gateRawRouteSuspectsOutbound("POST", field) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func segmentNonScriptWordsMentionGateOrCLI(gates []proto.CommandGate, words []string, spans [][2]int) bool {
+	var nonScript []string
+	for i, w := range words {
+		inSpan := false
+		for _, sp := range spans {
+			if i >= sp[0] && i < sp[1] {
+				inSpan = true
+				break
+			}
+		}
+		if !inSpan {
+			nonScript = append(nonScript, w)
+		}
+	}
+	return len(nonScript) > 0 && SegmentMentionsGateOrCLI(gates, "", "", nonScript)
+}
+
 func LarkCommandChangesDir(name string) bool {
 	switch name {
 	case "cd", "pushd", "popd", "builtin", "source", ".", "eval":
@@ -762,18 +1028,78 @@ func CodeBuiltinRuns(name string, words []string) bool {
 	if name != "emulate" {
 		return false
 	}
+	return len(extractEmulateScripts(words)) > 0
+}
+
+func extractEmulateScripts(words []string) []string {
+	if len(words) == 0 || words[0] != "emulate" {
+		return nil
+	}
 	for i := 1; i < len(words); i++ {
 		// A `--` only ends emulate's own options: the shell name and its -c still follow it (zsh's
 		// `emulate -- zsh -c CODE` runs CODE), so keep scanning rather than treating it as a stop.
-		if words[i] == "--" {
+		w := words[i]
+		if w == "--" {
 			continue
 		}
-		if words[i] == "-c" || strings.HasPrefix(words[i], "-") && !strings.HasPrefix(words[i], "--") &&
-			strings.Contains(words[i][1:], "c") {
-			return i+1 < len(words)
+		if w == "-c" {
+			if i+1 < len(words) {
+				return []string{words[i+1]}
+			}
+			return nil
+		}
+		if strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") {
+			if cIdx := strings.IndexByte(w[1:], 'c'); cIdx >= 0 {
+				var scripts []string
+				if tail := w[2+cIdx:]; tail != "" {
+					scripts = append(scripts, tail)
+				}
+				if i+1 < len(words) {
+					scripts = append(scripts, words[i+1])
+				}
+				return scripts
+			}
 		}
 	}
-	return false
+	return nil
+}
+
+func extractTrapScripts(words []string) (scripts []string, queryOnly bool) {
+	if len(words) <= 1 {
+		return nil, true
+	}
+	i := 1
+	for i < len(words) {
+		w := words[i]
+		if w == "--" {
+			i++
+			break
+		}
+		if !strings.HasPrefix(w, "-") || w == "-" {
+			break
+		}
+		if strings.HasPrefix(w, "--") {
+			return nil, false
+		}
+		for j := 1; j < len(w); j++ {
+			if w[j] != 'l' && w[j] != 'p' {
+				return nil, false
+			}
+			queryOnly = true
+		}
+		i++
+	}
+	if queryOnly {
+		return nil, true
+	}
+	if i >= len(words) {
+		return nil, false
+	}
+	action := words[i]
+	if action == "" || action == "-" {
+		return nil, false
+	}
+	return []string{action}, false
 }
 
 // LarkClassifiedReadSubstitution is a command substitution made solely of calls already proven to be reads. Its
@@ -1673,7 +1999,7 @@ func ParseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 		return LarkCall{}, "", false
 	}
 	c := LarkCall{Method: method, Path: execpolicy.GateRelativePath(route, g.PathPrefix), Query: query}
-	queryFlagSeen, queryFragment, get, hasData := false, false, false, false
+	queryFlagSeen, queryFragment, get, hasData, hasUpload := false, false, false, false, false
 	accountHeader := GateAgentAccountHeader(g)
 	accountHeaderValue := ""
 	rest, restAt := args[2:], 2 // rest[i] is args[restAt+i]
@@ -1707,7 +2033,11 @@ func ParseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 		}
 		switch name {
 		case "-X", "--request":
-			c.Method = strings.ToUpper(val) // curl takes the last -X
+			upper := strings.ToUpper(val)
+			if strings.ContainsAny(val, "$`") || !HttpMethod.MatchString(upper) {
+				return LarkCall{}, "", false
+			}
+			c.Method = upper // curl takes the last -X
 		case "-G", "--get":
 			get = true
 		case "-H", "--header":
@@ -1720,7 +2050,7 @@ func ParseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 				accountHeaderValue = strings.TrimSpace(headerValue)
 			}
 		case "--upload":
-			c.Body, bodyArg = "上传文件 "+val, -1
+			c.Body, bodyArg, hasUpload = "上传文件 "+val, -1, true
 		case "--url-query":
 			if GateCurlQueryExpansionUnknown(val) {
 				c.QueryUnknown = true
@@ -1801,6 +2131,10 @@ func ParseGateCall(g proto.CommandGate, args []string, vars map[string]string, e
 		// go, while larkCheck refuses to create a confirmation grant for a different request.
 		c.QueryUnknown = true
 		c.DataInQuery = true
+	}
+	if (hasUpload || hasData && !get) && (c.Method == "GET" || c.Method == "HEAD") {
+		// Without -G/--get, curl promotes GET/HEAD with body-data/-upload flags to POST.
+		c.Method = "POST"
 	}
 	if _, agent := GateAgentToken(g); agent {
 		account := ""

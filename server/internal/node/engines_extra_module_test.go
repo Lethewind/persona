@@ -284,7 +284,7 @@ func TestEnginesExtraRuntimeSwitch(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
 		termContexts[id] = ctx
-		n.setTermStream(id, newTestStream(cancel, nil))
+		n.terms.Set(id, newTestStream(cancel, nil))
 	}
 	n.eng.mu.Lock()
 	n.resetSignals()
@@ -306,7 +306,7 @@ func TestEnginesExtraRuntimeSwitch(t *testing.T) {
 	}
 	n.mu.Lock()
 	for id, pane := range corePanes {
-		if n.panes.View().Agent(id).PaneID != pane || n.terms[id] == nil || termContexts[id].Err() != nil {
+		if n.panes.View().Agent(id).PaneID != pane || n.terms.Of(id) == nil || termContexts[id].Err() != nil {
 			t.Errorf("off: lost %s session or stream", id)
 		}
 	}
@@ -315,7 +315,7 @@ func TestEnginesExtraRuntimeSwitch(t *testing.T) {
 	}
 	n.mu.Unlock()
 	for _, id := range []string{"tern", panePrefix + "rex:block:old"} {
-		if n.termStreamOf(id) != nil || termContexts[id].Err() != context.Canceled {
+		if n.terms.Of(id) != nil || termContexts[id].Err() != context.Canceled {
 			t.Errorf("off: %s terminal stream survived", id)
 		}
 	}
@@ -331,7 +331,7 @@ func TestEnginesExtraRuntimeSwitch(t *testing.T) {
 	if n.hosts.Get(host.HerdrCore) != core || core.starts.Load() != 1 || core.open.Load() != 1 {
 		t.Error("core host or its watcher changed")
 	}
-	if n.termStreamOf("core") == nil || termContexts["core"].Err() != nil {
+	if n.terms.Of("core") == nil || termContexts["core"].Err() != nil {
 		t.Error("the core terminal stream was stopped")
 	}
 }
@@ -540,7 +540,7 @@ func TestEnginesExtraTerminalEndReleasesEngineLocks(t *testing.T) {
 	n.sessionListingPending.Store(true)
 	n.eng.name = proto.EngineTern
 	n.hosts = host.NewRegistry(&bareHost{kind: host.Tern})
-	n.setTermStream(panePrefix+"tern:11", newTestStream(func() {}, nil))
+	n.terms.Set(panePrefix+"tern:11", newTestStream(func() {}, nil))
 	seedHostAnswer(n, host.Herdr, 1, nil, nil)
 	seedHostAnswer(n, host.Tern, 1, nil, nil)
 	token := bindReadonlyReport(t, n, "tern:11", sidA)
@@ -575,7 +575,7 @@ func TestEnginesExtraTerminalEndReleasesEngineLocks(t *testing.T) {
 			return false
 		}
 		defer n.mu.Unlock()
-		return n.terms[panePrefix+"tern:11"] == nil
+		return n.terms.Of(panePrefix+"tern:11") == nil
 	})
 	if n.readonlyReports.Get().Has(token) {
 		t.Fatal("the removed host's pane kept its grant")

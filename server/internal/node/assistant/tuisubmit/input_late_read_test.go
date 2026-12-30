@@ -476,3 +476,31 @@ func TestTUIOrderIsKeptWhenANewerSendCannotBeChecked(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoveryReadCutoffAfterClockStep(t *testing.T) {
+	for _, mode := range []string{"waiting", "queued", "after restart", "older waiting"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newInputFixture(t)
+			now := time.Now()
+			if mode == "older waiting" {
+				f.timed("B", now.Add(time.Hour), time.Time{})
+				f.queue(f.timed("A", now, time.Time{}), false)
+				f.read("A")
+				f.want(f.recover(true), "read A, unconfirmed B")
+				return
+			}
+			f.queue(f.timed("A", now.Add(time.Hour), time.Time{}), false)
+			f.read("A")
+			var launch string
+			if mode == "after restart" {
+				f.want(f.recover(true), "read A")
+				launch = "replacement"
+			}
+			b := f.timedFor(launch, "B", now, time.Time{})
+			if mode == "queued" {
+				f.queue(b, false)
+			}
+			f.want(f.recover(true), "replay B, read A")
+		})
+	}
+}

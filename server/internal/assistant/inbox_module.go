@@ -2,7 +2,6 @@ package assistant
 
 import (
 	"context"
-	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentref"
@@ -40,17 +39,19 @@ func newInboxModule(s *Service) inboxModule {
 // (Load, Configure, Adopt, Forgotten and the rest of the ledger's flows), and what follows a save.
 type inboxHost struct{ s *Service }
 
-func (h inboxHost) Store() Store                       { return h.s.store() }
-func (h inboxHost) Now() time.Time                     { return time.Now() }
-func (h inboxHost) Lang() i18n.Lang                    { return h.s.lang(context.Background()) }
-func (h inboxHost) Logf(format string, args ...any)    { h.s.logf(format, args...) }
-func (h inboxHost) SameMachine(a, b string) bool       { return h.s.sameMachine(a, b) }
-func (h inboxHost) SourceName(source string) string    { return h.s.inbox.sourceName(source) }
-func (h inboxHost) MessageTarget(thread string) string { return outboundvoice.MessageTarget(thread) }
-func (h inboxHost) Handoffs(ctx context.Context)       { h.s.refreshInboxMainHandoff(ctx) }
-func (h inboxHost) ItemsLoaded(ctx context.Context)    { h.s.inbox.SyncRuleVisibility(ctx) } // extension-created rules are judged by a live snapshot from the start, not an empty one
-func (h inboxHost) Account() int                       { return h.s.inbox.larkDefault() }
-func (h inboxHost) Forgotten(id string)                { h.s.inbox.forgotten(id) }
+func (h inboxHost) Store() Store                    { return h.s.store() }
+func (h inboxHost) Now() time.Time                  { return time.Now() }
+func (h inboxHost) Lang() i18n.Lang                 { return h.s.lang(context.Background()) }
+func (h inboxHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
+func (h inboxHost) SameMachine(a, b string) bool    { return h.s.sameMachine(a, b) }
+func (h inboxHost) SourceName(source string) string { return h.s.inbox.sourceName(source) }
+func (h inboxHost) MessageTarget(source, thread string) (string, bool) {
+	return h.s.inbox.sources.MessageTarget(source, thread)
+}
+func (h inboxHost) Handoffs(ctx context.Context)    { h.s.refreshInboxMainHandoff(ctx) }
+func (h inboxHost) ItemsLoaded(ctx context.Context) { h.s.inbox.SyncRuleVisibility(ctx) } // extension-created rules are judged by a live snapshot from the start, not an empty one
+func (h inboxHost) Account() int                    { return h.s.inbox.larkDefault() }
+func (h inboxHost) Forgotten(id string)             { h.s.inbox.forgotten(id) }
 func (h inboxHost) RuleVisibility(ctx context.Context, hasExt bool) (inboxcontext.RuleVisSnapshot, bool) {
 	return resolveExtRuleVis(ctx, h.s, hasExt)
 }

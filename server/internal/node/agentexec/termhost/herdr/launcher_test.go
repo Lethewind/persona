@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
@@ -85,62 +86,68 @@ func TestServerEnvWithSessionAndNotes(t *testing.T) {
 	}
 }
 
-type stubStartDeps struct {
-	probe    func(ctx context.Context, sock string) (bool, bool)
-	find     func(ctx context.Context, bin string) string
-	launch   func(ctx context.Context, bin, sock string) (<-chan error, error)
-	wait     func(ctx context.Context, sock string, exited <-chan error) error
-	launches int
-}
-
-func (d *stubStartDeps) Logf(string, ...any)            {}
-func (d *stubStartDeps) MkdirAll(string) error          { return nil }
-func (d *stubStartDeps) LockDir(string) (func(), error) { return func() {}, nil }
-func (d *stubStartDeps) SessionNote(s string) string    { return SessionNote(s) }
-func (d *stubStartDeps) Probe(ctx context.Context, sock string) (bool, bool) {
-	return d.probe(ctx, sock)
-}
-func (d *stubStartDeps) FindBinary(ctx context.Context, bin string) string {
-	return d.find(ctx, bin)
-}
-func (d *stubStartDeps) Launch(ctx context.Context, bin, sock string) (<-chan error, error) {
-	d.launches++
-	return d.launch(ctx, bin, sock)
-}
-func (d *stubStartDeps) WaitReady(ctx context.Context, sock string, exited <-chan error) error {
-	return d.wait(ctx, sock, exited)
+// dialAnswers makes the probe of every socket fail with err, or answer when err is nil.
+func dialAnswers(t *testing.T, err *error) {
+	t.Helper()
+	old := DialFn
+	t.Cleanup(func() { DialFn = old })
+	DialFn = func(context.Context, string) (net.Conn, error) {
+		if *err != nil {
+			return nil, *err
+		}
+		near, far := net.Pipe()
+		_ = far.Close()
+		return near, nil
+	}
 }
 
 func TestStartServerBranches(t *testing.T) {
+	quiet := func(string, ...any) {}
 	t.Run("busy probe returns ErrBusy without launching", func(t *testing.T) {
 		var s Starter
-		d := &stubStartDeps{
-			probe: func(context.Context, string) (bool, bool) { return false, false },
-		}
-		if err := StartServer(d, context.Background(), &s, "/tmp/h.sock", "herdr", "", "test"); !errors.Is(err, ErrBusy) || d.launches != 0 {
-			t.Fatalf("err=%v launches=%d, want ErrBusy and 0 launches", err, d.launches)
+		probe := error(context.DeadlineExceeded)
+		dialAnswers(t, &probe)
+		if start, err := s.Begin(context.Background(), filepath.Join(t.TempDir(), "h.sock"), "test", quiet); !errors.Is(err, ErrBusy) || start != nil {
+			t.Fatalf("start=%v err=%v, want ErrBusy and no claim to launch", start, err)
 		}
 	})
-	t.Run("missing binary returns ErrNotInstalled", func(t *testing.T) {
+	t.Run("a server that answers is left alone", func(t *testing.T) {
 		var s Starter
-		d := &stubStartDeps{
-			probe: func(context.Context, string) (bool, bool) { return false, true },
-			find:  func(context.Context, string) string { return "" },
+		var probe error
+		dialAnswers(t, &probe)
+		if start, err := s.Begin(context.Background(), filepath.Join(t.TempDir(), "h.sock"), "test", quiet); err != nil || start != nil {
+			t.Fatalf("start=%v err=%v, want nothing to do", start, err)
 		}
-		if err := StartServer(d, context.Background(), &s, "/tmp/h.sock", "herdr", "", "test"); !errors.Is(err, ErrNotInstalled) || d.launches != 0 {
-			t.Fatalf("err=%v launches=%d, want ErrNotInstalled and 0 launches", err, d.launches)
+	})
+	t.Run("a start given up lets the next one begin", func(t *testing.T) { // no herdr installed, or its launch failed
+		var s Starter
+		probe := error(syscall.ENOENT)
+		dialAnswers(t, &probe)
+		for range 2 {
+			start, err := s.Begin(context.Background(), filepath.Join(t.TempDir(), "h.sock"), "test", quiet)
+			if err != nil || start == nil {
+				t.Fatalf("start=%v err=%v, want the claim", start, err)
+			}
+			start.Release()
+		}
+		if got := s.StartedSocket(); got != "" {
+			t.Fatalf("recorded %q as started", got)
 		}
 	})
 	t.Run("successful start records self-started socket", func(t *testing.T) {
 		var s Starter
-		d := &stubStartDeps{
-			probe:  func(context.Context, string) (bool, bool) { return false, true },
-			find:   func(context.Context, string) string { return "/opt/bin/herdr" },
-			launch: func(context.Context, string, string) (<-chan error, error) { return nil, nil },
-			wait:   func(context.Context, string, <-chan error) error { return nil },
+		probe := error(syscall.ENOENT)
+		dialAnswers(t, &probe)
+		sock := filepath.Join(t.TempDir(), "h.sock")
+		start, err := s.Begin(context.Background(), sock, "test", quiet)
+		if err != nil || start == nil {
+			t.Fatalf("start=%v err=%v, want the claim", start, err)
 		}
-		if err := StartServer(d, context.Background(), &s, "/tmp/h.sock", "herdr", "", "test"); err != nil || d.launches != 1 || s.StartedSocket() != "/tmp/h.sock" {
-			t.Fatalf("err=%v launches=%d started=%q", err, d.launches, s.StartedSocket())
+		probe = nil // launched, and answers
+		err = start.Await(context.Background(), nil, quiet)
+		start.Release()
+		if err != nil || s.StartedSocket() != sock {
+			t.Fatalf("err=%v started=%q", err, s.StartedSocket())
 		}
 	})
 }

@@ -381,6 +381,7 @@ class HubChatTransport internal constructor(
                             add("fold_classes" to foldClasses.map { it.raw }.sorted().joinToString(","))
                         foldClasses == null && query.foldBackground -> add("fold_background" to "1")
                     }
+                    if (query.includeBeforeClear) add("include_before_clear" to "1")
                     query.beforeSeq?.let { add("before_seq" to it.toString()) }
                 }
             }

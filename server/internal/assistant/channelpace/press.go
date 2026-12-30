@@ -61,6 +61,12 @@ func Press(ctx context.Context, p PressPort, in assistantwire.ChannelPress) wire
 	if j := slices.IndexFunc(p.Asks(), func(a *channel.Ask) bool { return a.Channel == in.Channel && names(a.ID, a.CreatedAt) }); j >= 0 {
 		a = p.Asks()[j]
 	}
+	// A current process can still deliver a click from an earlier card. Never
+	// reconstruct an authority-bearing button from the question alone.
+	if in.OwnerGeneration != 0 && p.OwnerGeneration() != 0 && (a == nil || a.MessageID == "" || a.MessageID != string(in.MessageID) || a.OwnerGeneration != in.OwnerGeneration) {
+		p.Unlock()
+		return over
+	}
 	step := 0
 	if a != nil {
 		step = a.Step
@@ -108,7 +114,7 @@ func Press(ctx context.Context, p PressPort, in assistantwire.ChannelPress) wire
 			undo := takeBack(a)
 			a.Answers, a.Step, a.At = answers, step+1, p.Now()
 			next := prepareNextAskLocked(l, a)
-			if err := p.SaveStateLocked(ctx); err != nil && p.Owned() {
+			if err := p.SaveStateLocked(ctx); err != nil && p.OwnerGeneration() != 0 {
 				undo()
 				p.Unlock()
 				return tryAgain

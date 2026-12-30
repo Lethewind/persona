@@ -126,8 +126,8 @@ func (b *inboxBook) assemble(host inboxHost) {
 	b.Book = ledger.New(host, host, host, &b.hardBrakes, new(taskapp.MainHandoffTitleState), host, host)
 	b.Book.SetThreadTargets(host)
 	b.externalWake = make(chan struct{}, 1)
-	b.sources = source.NewDesk(b.Book, sourceHost{b})
-	b.links = inboxlink.NewLinker(b.Book)
+	b.sources = source.NewDesk(b.Book, sourceHost{b}, source.ExtensionRules(func() any { return host.s.ext }))
+	b.links = inboxlink.NewLinker(b.Book, b.sources.Rules)
 	b.sorter = assist.NewSorter(b.Book, b.sources, &b.pace)
 }
 

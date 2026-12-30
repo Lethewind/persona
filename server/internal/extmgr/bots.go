@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/capabilitywire"
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/extmgr/botguard"
 	"github.com/nwverse/persona/server/internal/extmgr/botlink"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -351,7 +352,22 @@ func (h *Manager) loadBotSettings(ctx context.Context) error {
 }
 
 func (h *Manager) saveBotSettingsLocked() error {
-	return h.putBotSettingsLocked(func(ctx context.Context) error { return h.store.PutSetting(ctx, botSettingsKey, h.bots.set) })
+	return h.putBotSettingsLocked(func(ctx context.Context) error {
+		if err := h.store.PutSetting(ctx, botSettingsKey, h.bots.set); err != nil {
+			return err
+		}
+		if owner := h.bots.owner; owner.Owner == capabilitywire.OwnerExtension && h.extensions != nil {
+			id := string(owner.Extension)
+			if hp := h.extensions.runtimeAt(id); hp != nil && hp.proc != nil {
+				if run := hp.proc.Run(); run != "" {
+					if err := botguard.Publish(ctx, h.store, botSettingsKey, botport.ChannelHold(channel.Feishu, owner.Generation), hp.started.Record, run); err != nil {
+						h.logf("bots: update policy: %v", err)
+					}
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func (h *Manager) putBotSettingsLocked(put func(context.Context) error) error {
@@ -441,7 +457,7 @@ func (h *Manager) publishTargetLocked() {
 // botTargetLocked is the target that the settings, the saved owner, the role and the credentials give; b.mu is held.
 func (h *Manager) botTargetLocked() botlink.Target {
 	b := &h.bots
-	if !b.loaded || !b.set.Enabled || b.base == nil || b.base.Err() != nil || h.isMember() || b.owner.Owner == capabilitywire.OwnerExtension {
+	if !b.loaded || !b.set.Enabled || b.base == nil || b.base.Err() != nil || h.isMember() || b.owner.Owner != capabilitywire.OwnerBuiltin {
 		return botlink.TargetOf(nil, false)
 	}
 	appID, secret, domain, _, err := h.botCredentialsLocked()

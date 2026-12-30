@@ -27,7 +27,6 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
-	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -282,7 +281,7 @@ func TestLiveWindowsHerdrStart(t *testing.T) {
 			}
 			settings, hooks := n.claudeStartSettings(ctx, "gw8107", "claude", cwd)
 			spec := claudeLaunch{Launcher: "gw8107", Settings: settings, Hooks: hooks, Display: n.liveRepliesPlugin(hooks), Plugins: n.claudeLoadsPlugins(ctx)}
-			line := termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, spec, "--session-id "+id, shellQuote)
+			line := n.claudeCommandLine(spec, "--session-id "+id, shellQuote)
 			shells := n.startPaneShells(ctx, launch, created)
 			t.Logf("pane shells: %q", shells)
 			if !powerShellPane(shells...) {

@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codextakeover"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexwrapper"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orca"
@@ -1065,7 +1066,7 @@ func (n *Node) resumeOtherWith(ctx context.Context, id string, st sessionState, 
 	}
 	argv = codexTaskArgs(codexExecutionArgs(argv, n.codexOwnEffort(ctx, argv, codexPaneEnv(launch), st.Cwd, modelExecution{Model: st.Model, Effort: st.ModelEffort})), codexKeptTaskInstructions(st))
 	if src, ok := n.codexSource(id); ok {
-		argv = codexHomeArgv(argv, src.home, canonicalCodexHome(n.codexHome(), n.home))
+		argv = codextakeover.HomeArgv(argv, src.home, canonicalCodexHome(n.codexHome(), n.home))
 	}
 	if err := n.restoreArchivedCodex(ctx, id); err != nil {
 		return err
@@ -1198,7 +1199,7 @@ func (n *Node) resumeCodex(ctx context.Context, launch host.Launcher, id string,
 		}
 		if text, err := n.readPane(wait, pane, "visible", screen.DialogLines); err == nil {
 			if codexstart.SignInScreen(text) {
-				return codexNotLoggedIn()
+				return codexstart.NotSignedIn()
 			}
 			if reason := startupErrorLine(text, "Error: Failed to resume session", "Failed to resume session"); reason != "" {
 				return refusal(codexResumeRefused, reason, nil)

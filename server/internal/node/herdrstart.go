@@ -36,11 +36,6 @@ func herdrAlive(ctx context.Context, sock string) bool {
 	return running
 }
 
-// waitHerdr waits with the core readiness bound and the node's probe seam.
-func waitHerdr(ctx context.Context, sock string, exited <-chan error) error {
-	return herdr.WaitForProbe(ctx, sock, exited, herdrAlive)
-}
-
 // herdrBinary resolves the herdr command: PATH hit, else the login shell's.
 func herdrBinary(ctx context.Context, bin string) string {
 	return herdr.Binary(ctx, bin, herdrBinaryDeps{})
@@ -49,8 +44,6 @@ func herdrBinary(ctx context.Context, bin string) string {
 func herdrMissingDetail(err, startErr error) string {
 	return herdr.MissingDetail(err, startErr)
 }
-
-func sessionNote(session string) string { return herdr.SessionNote(session) }
 
 // ensureHerdr starts herdr when the engine is enabled, the default host has a client and autostart is on.
 func (n *Node) ensureHerdr(ctx context.Context, why string) error {
@@ -79,10 +72,26 @@ func (n *Node) startHerdrServer(ctx context.Context) (map[string]any, error) {
 	return map[string]any{"running": herdrAlive(ctx, h.Client().Socket)}, nil
 }
 
-// startHerdr runs the probe-then-lock-then-launch state machine in herdr.StartServer.
+// startHerdr starts the server unless it answers already; herdr.Starter lets one start through at a time.
 func (n *Node) startHerdr(ctx context.Context, h *herdrHost, why string) error {
 	c := h.Client()
-	return herdr.StartServer(resumeBuildDeps{n: n}, ctx, &n.hstart, c.Socket, c.Bin, c.Session, why)
+	start, err := n.hstart.Begin(ctx, c.Socket, why, n.logf)
+	if start == nil {
+		return err
+	}
+	defer start.Release()
+	bin := findHerdr(ctx, c.Bin)
+	if bin == "" {
+		n.logf("herdr: not running and not installed, not started (%s)", why)
+		return errHerdrNotInstalled
+	}
+	start.Launching(bin, c.Session, why, n.logf)
+	exited, err := launchHerdr(ctx, bin, c.Socket)
+	if err != nil {
+		n.logf("herdr: could not start: %v", err)
+		return err
+	}
+	return start.Await(ctx, exited, n.logf)
 }
 
 // herdrAtStart starts herdr once the node serves, after a reboot, waiting for the hub's autostart word.

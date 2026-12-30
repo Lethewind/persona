@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/extensions/lark/larkauth"
 	"strings"
 	"testing"
 	"time"
@@ -36,18 +37,27 @@ type fakeIdentity struct {
 	groups    map[string]bool
 }
 
-func (f *fakeIdentity) OwnerOpenID() string             { return f.owner }
-func (f *fakeIdentity) OwnerChatID() string             { return f.ownerChat }
-func (f *fakeIdentity) GroupAllowed(chatID string) bool { return f.groups[chatID] }
+func (f *fakeIdentity) read(context.Context, string) (policy, error) {
+	p := policy{Owner: f.owner, Chat: f.ownerChat, Groups: map[string]bool{}, Visitors: f.groups}
+	if p.Chat == "" {
+		p.Chat = "oc_dm"
+	}
+	for id, on := range f.groups {
+		if on {
+			p.Groups[id] = true
+		}
+	}
+	return p, nil
+}
 
 func newTestService(h *fakeHost, id *fakeIdentity) *Service {
 	return newService(config{
-		appID:          testAppID,
-		domain:         "https://open.feishu.cn",
-		contribution:   "feishu",
-		platform:       &fakePlatform{bot: testBotOpenID},
-		host:           h,
-		identity:       id,
+		appID:        testAppID,
+		domain:       "https://open.feishu.cn",
+		contribution: "feishu",
+		platform:     &fakePlatform{bot: testBotOpenID},
+		host:         h,
+		identity:     id.read, records: newFakeRecords(),
 		receiveTimeout: time.Second,
 		logf:           func(string, ...any) {},
 	})
@@ -57,14 +67,14 @@ type fakePlatform struct {
 	bot string
 }
 
-func (f *fakePlatform) Endpoint(context.Context) (larkEndpoint, error) {
-	return larkEndpoint{}, nil
+func (f *fakePlatform) Endpoint(context.Context) (larkauth.Endpoint, error) {
+	return larkauth.Endpoint{}, nil
 }
 func (f *fakePlatform) TenantToken(context.Context) (string, int64, error) {
 	return "t", 3600, nil
 }
-func (f *fakePlatform) BotInfo(context.Context) (larkBotInfo, error) {
-	return larkBotInfo{OpenID: f.bot, AppName: "Test Bot"}, nil
+func (f *fakePlatform) BotInfo(context.Context) (larkauth.BotInfo, error) {
+	return larkauth.BotInfo{OpenID: f.bot, AppName: "Test Bot"}, nil
 }
 
 func messageEnvelope(body string) []byte {
@@ -257,7 +267,7 @@ func TestHostTimeoutBounded(t *testing.T) {
 		contribution:   "feishu",
 		platform:       &fakePlatform{bot: testBotOpenID},
 		host:           &blockingHost{},
-		identity:       &fakeIdentity{owner: testOwnerOpenID},
+		identity:       (&fakeIdentity{owner: testOwnerOpenID}).read,
 		receiveTimeout: 20 * time.Millisecond,
 		logf:           func(string, ...any) {},
 	})
@@ -374,7 +384,7 @@ func TestClassificationProperty(t *testing.T) {
 			`","content":"` + strings.ReplaceAll(content, `"`, `\"`) + `"` + mentions + `}}`
 
 		h := &fakeHost{}
-		id := &fakeIdentity{owner: testOwnerOpenID, groups: map[string]bool{"oc_x": enabled}}
+		id := &fakeIdentity{owner: testOwnerOpenID, ownerChat: "oc_x", groups: map[string]bool{"oc_x": enabled}}
 		s := newTestService(h, id)
 		_, err := s.handlePayload(context.Background(), messageEnvelope(body))
 		if err != nil {
@@ -405,4 +415,16 @@ func TestClassificationProperty(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestGuestLeadingMentionAndGroupReply(t *testing.T) {
+	h := &fakeHost{}
+	s := newTestService(h, &fakeIdentity{owner: testOwnerOpenID, groups: map[string]bool{"oc_group_1": true}})
+	body := strings.Replace(guestGroupMention, `"message_id":`, `"root_id":"root","message_id":`, 1)
+	if _, err := s.handlePayload(t.Context(), messageEnvelope(body)); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.calls) != 1 || h.calls[0].Message.TopicRoot != "root" || strings.HasPrefix(h.calls[0].Message.Text, "@") {
+		t.Fatalf("guest routing: %+v", h.calls)
+	}
 }

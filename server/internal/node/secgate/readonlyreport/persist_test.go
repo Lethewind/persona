@@ -446,19 +446,21 @@ func TestHerdrRestoreHelpersAndGrace(t *testing.T) {
 	var boundPane, boundSess string
 	reply := HandleHerdrReissue(testSess1, "", true, NewReissueTarget(testPane, false, "", peerBinary),
 		func() (string, error) { return tok, nil },
-		func(token, pane, session string, grace time.Duration) {
+		func(token, pane, session string, grace time.Duration) bool {
 			boundPane, boundSess = pane, session
 			if grace != ReissueGrace {
 				t.Fatalf("grace = %v, want %v", grace, ReissueGrace)
 			}
-		})
+			return true
+		},
+		func(token string) { t.Fatalf("successful reissue revoked token %q", token) })
 	if reply["token"] != tok || reply["bin"] != peerBinary || boundPane != testPane || boundSess != testSess1 {
 		t.Fatalf("HandleHerdrReissue = %v (%q, %q)", reply, boundPane, boundSess)
 	}
-	if bad := HandleHerdrReissue(testSess1, testPane, true, NewReissueTarget(testPane, true, "", peerBinary), nil, nil); bad["error"] == nil {
+	if bad := HandleHerdrReissue(testSess1, testPane, true, NewReissueTarget(testPane, true, "", peerBinary), nil, nil, nil); bad["error"] == nil {
 		t.Fatal("visitor session allowed reissue")
 	}
-	if bad := HandleHerdrReissue(testSess1, testPane, true, NewReissueTarget(testPane, false, "not_read_only", peerBinary), nil, nil); bad["error"] == nil {
+	if bad := HandleHerdrReissue(testSess1, testPane, true, NewReissueTarget(testPane, false, "not_read_only", peerBinary), nil, nil, nil); bad["error"] == nil {
 		t.Fatal("non-readonly session allowed reissue")
 	}
 
@@ -485,6 +487,29 @@ func TestHerdrRestoreHelpersAndGrace(t *testing.T) {
 	now = now.Add(31 * time.Second)
 	if _, st := reg.Check(gTok2, boundOnly); st != StatusDead {
 		t.Fatalf("after grace status = %s, want dead", st)
+	}
+}
+
+// When the pane book refuses the bind (another session owns the pane), the handler must not hand the
+// fresh unbound token to the Herdr restore: it revokes it and answers with an error and no token.
+func TestHandleHerdrReissueRejectedBindRevokesToken(t *testing.T) {
+	const issued = "issued-token"
+	var boundToken, revokedToken string
+	reply := HandleHerdrReissue(testSess1, testPane, true, NewReissueTarget(testPane, false, "", peerBinary),
+		func() (string, error) { return issued, nil },
+		func(token, _, _ string, _ time.Duration) bool {
+			boundToken = token
+			return false
+		},
+		func(token string) { revokedToken = token })
+	if reply["error"] == "" {
+		t.Fatalf("rejected bind returned success: %v", reply)
+	}
+	if _, hasToken := reply["token"]; hasToken {
+		t.Fatalf("error response leaked the unbound token: %v", reply)
+	}
+	if boundToken != issued || revokedToken != issued {
+		t.Fatalf("bind=%q revoke=%q, want both %q", boundToken, revokedToken, issued)
 	}
 }
 

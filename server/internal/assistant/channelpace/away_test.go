@@ -46,13 +46,21 @@ type askChat struct {
 	texts     []string        // what it was sent without buttons
 }
 
-func (c *askChat) LoadState(context.Context)                {}
-func (c *askChat) StateLoaded() bool                        { return true }
-func (c *askChat) Asks() []*channel.Ask                     { return c.asks }
-func (c *askChat) SetAsks(asks []*channel.Ask)              { c.asks = asks }
-func (c *askChat) NoteEndedLocked(a *channel.Ask)           { c.NoteEnded(a, c.now) }
-func (c *askChat) SaveStateLocked(context.Context) error    { return c.unkept }
-func (c *askChat) Owned() bool                              { return c.owned }
+func (c *askChat) AskInChannel(ctx context.Context, id string, ix proto.Interaction) {
+	channelpace.AskInChannel(ctx, c, id, ix)
+}
+func (c *askChat) LoadState(context.Context)             {}
+func (c *askChat) StateLoaded() bool                     { return true }
+func (c *askChat) Asks() []*channel.Ask                  { return c.asks }
+func (c *askChat) SetAsks(asks []*channel.Ask)           { c.asks = asks }
+func (c *askChat) NoteEndedLocked(a *channel.Ask)        { c.NoteEnded(a, c.now) }
+func (c *askChat) SaveStateLocked(context.Context) error { return c.unkept }
+func (c *askChat) OwnerGeneration() int64 {
+	if c.owned {
+		return 1
+	}
+	return 0
+}
 func (c *askChat) BindingCurrent(channelpace.Binding) bool  { return true }
 func (c *askChat) EndedAsks(id string) []*channel.Ask       { return c.Ledger.EndedAsks(id, c.now) }
 func (c *askChat) Now() time.Time                           { return c.now }

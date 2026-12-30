@@ -148,7 +148,7 @@ func (n *Node) collectRuntimeUserInputs(ctx context.Context, serial int, gen uin
 			if allowMutate != nil && !allowMutate() {
 				return items
 			}
-			return n.echoes.tagReadOnlyOwned(echoKey, serial, gen, echoInRuntime, items)
+			return n.echoes.TagReadOnlyOwned(echoKey, serial, gen, transcriptindex.EchoInRuntime, items)
 		},
 		func(items []proto.Item) []proto.Item {
 			out, _ := n.echoedRuntimeItemsOwned(echoKey, serial, gen, items, allowMutate)

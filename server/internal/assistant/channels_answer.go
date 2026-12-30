@@ -209,9 +209,9 @@ func (s *Service) askAgain(ctx context.Context, t *channelbook.Turn, rd channel.
 	}
 	locale := s.hello(ctx).Locale
 	name := r.Channel
-	if r.Channel == channel.Feishu {
+	if v, _ := s.messageChannel(ctx, r.Channel); v.Source == channel.SourceBuiltin {
 		name = i18n.T(i18n.Lang(locale), "assistant-channels_runs.feishu")
-	} else if v, ok := s.pluginChannel(ctx, r.Channel); ok && v.Name != "" {
+	} else if v.Source == channel.SourcePlugin && v.Name != "" {
 		name = v.Name
 	}
 	text := prompts.RenderChannelAnswerAgain(prompts.ChannelAnswerAgain{Name: name, Language: answerLanguage(locale), Mixed: rd.Mixed, Requests: rd.Requests})

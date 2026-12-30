@@ -33,9 +33,7 @@ type HandlerHost interface {
 	// Interaction ended: wording and the three terminal effects.
 	BackgroundLang() i18n.Lang
 	ResolutionHow(l i18n.Lang, ix proto.Interaction, r proto.Resolution) string
-	EndedLark(ix proto.Interaction, how string, inChat bool)
-	EndedChannel(ix proto.Interaction, how string, inChat bool)
-	AwayChannel(ix proto.Interaction)
+	EndedChannel(ix proto.Interaction, how string, inChat, away bool)
 	BoardChanged()
 }
 
@@ -56,7 +54,7 @@ func CatchUpFlow(ctx context.Context, h HandlerHost) {
 		quiet = QuietFromReport(h.TodoReport(ctx))
 	}
 	CatchUpDispatch(ctx, missed, gone, quiet, h.Reannounce, func(ix proto.Interaction) {
-		h.EndedChannel(ix, EndedHow(h.BackgroundLang(), ix, nil, nil), false) // how it was answered is not known here
+		h.EndedChannel(ix, EndedHow(h.BackgroundLang(), ix, nil, nil), false, false) // how it was answered is not known here
 	})
 	h.AsksCatchUp(ctx, pending)
 }
@@ -78,16 +76,11 @@ func ReconnectedFollowups(ctx context.Context, h HandlerHost, keys [][2]string) 
 }
 
 // EndedDispatch selects the closed-card wording and in-chat flag, then runs
-// the Lark card, channel mirror and board effects in their original order.
+// the channel and board effects in their original order.
 func EndedDispatch(h HandlerHost, ix proto.Interaction, resolution *proto.Resolution) {
 	language := h.BackgroundLang()
 	how := EndedHow(language, ix, resolution, h.ResolutionHow)
 	inChat := InChatResolution(resolution)
-	h.EndedLark(ix, how, inChat)
-	if resolution != nil && resolution.Dismiss && resolution.Reason == proto.DismissedUnreadable {
-		h.AwayChannel(ix) // the question may come back
-	} else {
-		h.EndedChannel(ix, how, inChat)
-	}
+	h.EndedChannel(ix, how, inChat, resolution != nil && resolution.Dismiss && resolution.Reason == proto.DismissedUnreadable)
 	h.BoardChanged()
 }

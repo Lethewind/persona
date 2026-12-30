@@ -98,7 +98,7 @@ func (d ReplyDestination) InThread() bool        { return d.inThread }
 // reply/thread context from an inbox item. Non-IM and structured items (mail,
 // documents, moments, non-Lark connectors, read-only items) return ok=false so
 // no external connector prepare calls happen for them.
-func ReplyDestinationOf(it *InboxItem) (ReplyDestination, bool) {
+func ReplyDestinationOf(it *InboxItem, target string) (ReplyDestination, bool) {
 	if it == nil {
 		return ReplyDestination{}, false
 	}
@@ -114,7 +114,7 @@ func ReplyDestinationOf(it *InboxItem) (ReplyDestination, bool) {
 	ch, tgt, rto, inThread, acct, thr, ok := inboxreconcile.ExtractInboxOutboundSpec(
 		it.Mail != nil || it.Doc != nil || it.Moment != nil, it.Source,
 		it.Lark != nil, larkFeed, larkAcc, larkReplyTo, larkTopic, larkThreadKind, MigratedThread(it),
-		it.Connector != nil, connCanReply, connThread, it.Last, outboundvoice.MessageTarget,
+		it.Connector != nil, connCanReply, connThread, it.Last, target,
 	)
 	if !ok {
 		return ReplyDestination{}, false

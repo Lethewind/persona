@@ -913,4 +913,8 @@ type TaskNote struct {
 	OutputFile string `json:"output_file,omitempty"`
 	// Detail: a Monitor's event, a subagent's result, or a command's whole text when the title is only its first line.
 	Detail string `json:"detail,omitempty"`
+	// SyncResult marks a direct synchronous tool_result completion emitted by the transcript parser for a
+	// foreground subagent tool call (never set on async launch receipts, queued background-agent peer/notification
+	// deliveries, or older-node items). Callers checking owner-turn provenance fail closed when this is false.
+	SyncResult bool `json:"sync_result,omitempty"`
 }

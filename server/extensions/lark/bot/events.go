@@ -86,7 +86,14 @@ func (s *Service) handlePayload(ctx context.Context, payload []byte) ([]byte, er
 		return nil, nil // images, files, merged forwards and other types are not text triggers yet
 	}
 
-	ownerID := s.cfg.identity.OwnerOpenID()
+	who, err := s.cfg.identity(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	ownerID := who.Owner
+	if ownerID == "" {
+		return nil, nil
+	}
 	botID, err := s.botOpenID(ctx)
 	if err != nil {
 		return nil, err
@@ -95,21 +102,33 @@ func (s *Service) handlePayload(ctx context.Context, payload []byte) ([]byte, er
 
 	switch m.ChatType {
 	case "p2p":
-		if sender != ownerID {
+		if sender != ownerID || m.ChatID != who.Chat {
 			return nil, nil // another person's private chat: no owner authority, no guest path for the bot DM
 		}
 	case "group":
-		if !mentionsBot(m.Mentions, botID) {
-			return nil, nil // a group message counts only when it really mentions this bot
+		mustMention, enabled := who.Groups[m.ChatID]
+		if sender != ownerID {
+			mustMention, enabled = true, who.Visitors[m.ChatID]
 		}
-		if !s.cfg.identity.GroupAllowed(m.ChatID) {
-			return nil, nil // the host's group policy projection says this chat is not enabled
+		if !enabled || mustMention && !mentionsBot(m.Mentions, botID) {
+			return nil, nil
 		}
 	default:
 		return nil, nil
 	}
 
 	text, err := extractText(m.MessageType, m.Content, m.Mentions)
+	if m.ChatType == "group" {
+		text = strings.TrimSpace(text)
+		for _, mention := range m.Mentions {
+			if name := strings.TrimSpace(mention.Name); name != "" && strings.HasPrefix(text, "@"+name) {
+				rest := strings.TrimPrefix(text, "@"+name)
+				if rest == "" || strings.TrimSpace(rest) != rest {
+					text = strings.TrimSpace(rest)
+				}
+			}
+		}
+	}
 	if err != nil || strings.TrimSpace(text) == "" {
 		return nil, nil
 	}
@@ -135,6 +154,9 @@ func (s *Service) handlePayload(ctx context.Context, payload []byte) ([]byte, er
 			Trigger:   "mention",
 			RequestID: m.MessageID,
 		}
+		if err := s.keepVisitor(ctx, who, msg); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := s.receive(ctx, msg); err != nil {
@@ -153,6 +175,9 @@ func routeChat(chatType, threadID, rootID, messageID string) (kind, topicID, top
 			topicRoot = rootID
 		}
 		return "topic", threadID, topicRoot
+	}
+	if rootID != "" {
+		return "group", "", rootID
 	}
 	return "group", "", messageID
 }

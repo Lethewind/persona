@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -19,6 +20,9 @@ func TestTerminalOutputUsesPrivateReadOnlyNodeSocket(t *testing.T) {
 	shortHome(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if got := (&standby{}).answer(sockRequest{Kind: termhost.OutputOpenKind}); got.(map[string]any)["away"] != true {
+		t.Fatalf("standby response = %+v", got)
+	}
 	n := &Node{machineID: "canonical", peer: rpc.New("n", io.Discard)}
 	u := outputLease(n, localOutputSecret(3))
 	installLocalOutputWatch(ctx, n, u.WatchID)
@@ -43,11 +47,11 @@ func TestTerminalOutputUsesPrivateReadOnlyNodeSocket(t *testing.T) {
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 	local := &outputTestSocket{Conn: conn, dec: json.NewDecoder(conn)}
 	write := json.NewEncoder(conn)
-	if err := write.Encode(sockRequest{Kind: terminalOutputOpen, Input: json.RawMessage(`{"nonce":"` + u.Nonce + `"}`)}); err != nil {
+	if err := write.Encode(sockRequest{Kind: termhost.OutputOpenKind, Input: json.RawMessage(`{"nonce":"` + u.Nonce + `"}`)}); err != nil {
 		t.Fatal(err)
 	}
 	local.pending(t)
-	if !n.applyTerminalOutput(ctx, u, true) {
+	if !applyTerminalOutput(ctx, n, u, true) {
 		t.Fatal("grant refused")
 	}
 	local.admitted(t, u)
@@ -55,7 +59,7 @@ func TestTerminalOutputUsesPrivateReadOnlyNodeSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	local.closed(t)
-	if n.applyTerminalOutput(ctx, u, false) {
+	if applyTerminalOutput(ctx, n, u, false) {
 		t.Fatal("a closed socket's lease renewed")
 	}
 
@@ -69,7 +73,7 @@ func TestTerminalOutputUsesPrivateReadOnlyNodeSocket(t *testing.T) {
 	defer unprotected.Close()
 	_ = unprotected.SetDeadline(time.Now().Add(5 * time.Second))
 	nonce := localOutputSecret(4)
-	if err := json.NewEncoder(unprotected).Encode(sockRequest{Kind: terminalOutputOpen,
+	if err := json.NewEncoder(unprotected).Encode(sockRequest{Kind: termhost.OutputOpenKind,
 		Input: json.RawMessage(`{"nonce":"` + nonce + `"}`)}); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +140,7 @@ func TestTerminalOutputUsesTheAcceptingSocketGeneration(t *testing.T) {
 			fresh := connect()
 			open := func(c net.Conn) terminalOutputOpenReply {
 				t.Helper()
-				if err := json.NewEncoder(c).Encode(sockRequest{Kind: terminalOutputOpen,
+				if err := json.NewEncoder(c).Encode(sockRequest{Kind: termhost.OutputOpenKind,
 					Input: json.RawMessage(`{"nonce":"` + u.Nonce + `"}`)}); err != nil {
 					t.Fatal(err)
 				}

@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -19,13 +21,13 @@ func TestEchoInterjectionWithImageAndFollowingMessage(t *testing.T) {
 			for _, coalesced := range []bool{false, true} {
 				t.Run(fmt.Sprintf("queued=%v/image=%v/coalesced=%v", queued, photo, coalesced), func(t *testing.T) {
 					at := time.Now()
-					var log echoLog
+					var log transcriptindex.EchoLog
 					images := 0
 					if photo {
 						images = 1
 					}
-					log.expect(echoRecord{SessionID: "s", ClientMsgID: "picture-send", Text: "Sketch", Images: images, SentAt: at})
-					log.expect(echoRecord{SessionID: "s", ClientMsgID: "followup-send", Text: "Blue", SentAt: at.Add(time.Second)})
+					log.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "picture-send", Text: "Sketch", Images: images, SentAt: at})
+					log.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "followup-send", Text: "Blue", SentAt: at.Add(time.Second)})
 					blocks := []map[string]any{{"type": "text", "text": "<persona-context>snapshot</persona-context>"}, nodeassistant.InterjectNote(false)}
 					if photo {
 						blocks = append(blocks, map[string]any{"type": "image", "source": map[string]string{"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}})
@@ -51,17 +53,17 @@ func TestEchoInterjectionWithImageAndFollowingMessage(t *testing.T) {
 					}
 					raw, _ := json.Marshal(entry)
 					items := echoItems(t, string(raw), userLine("followup", at.Add(time.Second), "Blue"))
-					found := log.match("s", echoInTranscript, items)
+					found := log.Match("s", transcriptindex.EchoInTranscript, items)
 					if len(found) != 2 || found[0].Line != "picture" || found[1].Line != "followup" {
 						t.Fatalf("interjection and follow-up must each reconcile in send order: %+v", found)
 					}
-					tagged := log.tag("s", echoInTranscript, items)
+					tagged := log.Tag("s", transcriptindex.EchoInTranscript, items)
 					for _, it := range tagged {
 						if it.Seq == 1 && (it.Kind == proto.KindText || it.Kind == proto.KindImage) && it.ClientMsgID != "picture-send" {
 							t.Errorf("picture item %s has no authoritative send ID", it.ID)
 						}
 					}
-					if _, waiting := log.waitingFrom("s", echoInTranscript); waiting {
+					if _, waiting := log.WaitingFrom("s", transcriptindex.EchoInTranscript); waiting {
 						t.Fatal("delivered interjection still waiting for its transcript echo")
 					}
 				})

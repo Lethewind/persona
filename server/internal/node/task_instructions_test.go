@@ -223,7 +223,7 @@ func TestTaskInstructionsClaudeStartKeepsFirstMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.firstWait.Wait()
-	if rec, ok := n.echoes.record(startID, "rules-echo"); !ok || rec.Text != "fix the build" {
+	if rec, ok := n.echoes.Record(startID, "rules-echo"); !ok || rec.Text != "fix the build" {
 		t.Fatalf("dedicated instructions entered echo: %+v", rec)
 	}
 	raw, readErr := os.ReadFile(n.transcriptPath(startID))
@@ -298,7 +298,7 @@ func TestTaskInstructionsBareResumeRefusesBeforeCreatingATerminal(t *testing.T) 
 	}
 	startPane(t, f, screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi"))
 	_, err = request(t, n, "session.start", map[string]any{"resume_session_id": startID, "workspace_id": "w1", "launcher": "fallback", "client_msg_id": "resume-echo", "prompt": "Continue"})
-	if rec, ok := n.echoes.record(startID, "resume-echo"); err != nil || !ok || rec.Text != "Continue\n\nKeep the scope" {
+	if rec, ok := n.echoes.Record(startID, "resume-echo"); err != nil || !ok || rec.Text != "Continue\n\nKeep the scope" {
 		t.Fatalf("resume echo=%+v err=%v", rec, err)
 	}
 }

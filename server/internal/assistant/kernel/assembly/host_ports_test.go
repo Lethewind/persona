@@ -1039,6 +1039,7 @@ func TestAllNonFrozenConstructorsFailFast(t *testing.T) {
 			IsGuest:                       func(context.Context, string, string) bool { return false },
 			IsPageRoutineConversation:     func(context.Context, string, string) bool { return false },
 			KnownSpace:                    func(context.Context, string) (string, error) { return "", nil },
+			SourceRequiresChosenSender:    func(string) bool { return false },
 			SavedLeaders:                  func(context.Context) ([]string, bool) { return nil, true },
 			MainOn:                        func(context.Context, string, string) bool { return false },
 			OwnerTurnTexts:                func(context.Context, string, string) ([]string, bool) { return nil, false },
@@ -1072,6 +1073,7 @@ func TestAllNonFrozenConstructorsFailFast(t *testing.T) {
 			{"TrackTitle", func(p *ExternalSourcesPorts) { p.TrackTitle = nil }},
 			{"WaitPreparedCard", func(p *ExternalSourcesPorts) { p.WaitPreparedCard = nil }},
 			{"WatchesChanged", func(p *ExternalSourcesPorts) { p.WatchesChanged = nil }},
+			{"SourceRequiresChosenSender", func(p *ExternalSourcesPorts) { p.SourceRequiresChosenSender = nil }},
 		}, func(p ExternalSourcesPorts) { NewExternalSources(nonNilBase, nonNilRequest, p) })
 		if NewExternalSources(nonNilBase, nonNilRequest, full) == nil {
 			t.Fatal("NewExternalSources returned nil")

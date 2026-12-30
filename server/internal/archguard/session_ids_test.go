@@ -264,7 +264,7 @@ var nodeIDMints = map[string]string{
 	"Node.prepareCodexEffort": "a Codex thread the node starts for a new Codex Agent: session.start (agents.start_params; KeepStart), panes.agent and " +
 		"session.clear (carry), and an engine switch to Codex (codexCLI.startLeg's)",
 	"seedCodexAppWithSettings": "a thread Codex's app starts for a new Agent in it: session.start with its launcher (agents.start_params; a visitor's start runs on none)",
-	"desktopStartDeps.NewID":   "a session Claude's desktop app starts: session.start with its launcher (agents.start_params; a visitor's start runs on none)",
+	"Node.newDesktopSession":   "a session Claude's desktop app starts: session.start with its launcher (agents.start_params; a visitor's start runs on none)",
 	"orcaLocal.NewID":          "a session the Orca engine starts: session.start in it (agents.start_params; KeepStart; a visitor's start runs in no runtime engine)",
 	"orcaBridgeLocal.StartID":  "an Orca chat's session for a start that names no usable id: session.start in that engine (agents.start_params; KeepStart)",
 	"Node.forkWith": "a branch or side chat of a Claude Code session: session.fork (the hub: carry, which asks agents.forks and reports the " +
@@ -285,6 +285,7 @@ var nodeIDMints = map[string]string{
 	"Node.ccPluginSetSettings":     "a message to Claude Code's channel plugin",
 	"Node.ensureCodexRemote":       "a remote Codex connection's generation",
 	"Node.prepareClaudeTakeover":   "a takeover's token (the takeover resumes the session's own id)",
+	"Node.prepareCodexTakeover":    "a takeover's token (the takeover resumes the session's own id)",
 	"Node.runtimeAsk":              "a runtime's question's key",
 	"Node.sendCodexDesktop":        "a message's client id",
 	"Node.sourceClaudeSettingsFor": "a settings file's name",

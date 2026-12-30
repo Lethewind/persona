@@ -74,7 +74,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 		}
 		s.finished(card)
 	}
-	codexq.PublishAdded(got.Added, got.Quiet, s.fleet.codexTurn.Take, s.pendingIx, s.record, func(ix proto.Interaction) { s.tellApps(ix) }, s.show, func(ix proto.Interaction) { go s.larkModule().AskBack(ix) }, s.announce)
+	codexq.PublishAdded(got.Added, got.Quiet, s.fleet.codexTurn.Take, s.pendingIx, s.record, func(ix proto.Interaction) { s.tellApps(ix) }, s.show, func(ix proto.Interaction) { go s.channelInteractionBack(ix) }, s.announce)
 }
 
 // endDepartedCodexQuestions ends machine's native Codex questions whose session is over (codexq.Departed), every machine's for "". One whose answer is at the node stays for that attempt's result, and is asked about again after it.

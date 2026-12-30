@@ -24,7 +24,7 @@ type readBoundary struct {
 
 func (c *Component) readBoundary(ctx context.Context, name string, args json.RawMessage) (readBoundary, bool) {
 	binding, chat, allowed, marked := connector.DelegatedReadOf(ctx, name)
-	source, kind, _, known := c.Tool(name)
+	source, kind, _, _, known := c.Tool(name)
 	var b readBoundary
 	if !marked || !chat || !known || binding != "connector:"+source || !c.host.ToolPreflight(name) {
 		return b, false

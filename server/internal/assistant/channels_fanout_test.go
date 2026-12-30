@@ -94,7 +94,7 @@ func TestChannelInteractionAsksTheOtherChannelsPastAHungOne(t *testing.T) {
 		}
 		ix := proto.Interaction{ID: "ix_1", Kind: proto.IxPermission, MachineID: "server", SessionID: "s1", Cwd: "/work/project",
 			ToolName: "Bash", Summary: "Run the tests"}
-		got := fanOutPastHungChannel(t, f, func() { s.channelInteraction(ix) })
+		got := fanOutPastHungChannel(t, f, func() { channelpace.InteractionFanout(t.Context(), channelPorts{s}, ix) })
 		if got["ref"] != "ask:ix_1" || got["kind"] != channel.OutAsk {
 			t.Fatalf("unexpected ask: %v", got)
 		}

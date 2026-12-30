@@ -1,18 +1,14 @@
 // Bounded self-recovery for a stale classic herdr server that answers
 // pane_not_found on a fresh start (#19711). The node's start wrapper owns the
-// pane_not_found gate, the secret-ticket and named-session exemptions and the
-// localized refusal; this core owns the resync + one serialized, cooldown-rate
-// limited server recycle and the bounded wait for the restarted socket. The
-// Node supplies the inventory refresh, server stop/restart and probe seams
-// through RecoveryDeps and the Starter state machine already in this package.
-// Faithful move; ordering and timings unchanged.
+// pane_not_found gate, the secret-ticket and named-session exemptions, the
+// localized refusal and the resync around a recycle; the Starter decides who
+// recycles the server, and lets everyone else wait for that verdict.
 
 package herdr
 
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 )
 
@@ -28,76 +24,39 @@ const recycleRestartWait = 15 * time.Second
 // recyclePollInterval is the liveness poll interval while waiting.
 const recyclePollInterval = 100 * time.Millisecond
 
-// RecoveryHost is the classic herdr server surface recovery recycles.
-type RecoveryHost interface {
-	RecycleSocket() string
-	RecycleStop(ctx context.Context) error
-}
+// RecoveryWait bounds a whole recovery. It is detached from the caller's
+// cancellation: a hub that gave up waiting must not leave herdr half-recycled.
+const RecoveryWait = 30 * time.Second
 
-// RecoveryDeps supplies the node-owned inventory, start and probe seams.
-type RecoveryDeps interface {
-	Logf(format string, args ...any)
-	// StrictRefresh resyncs the node inventory from a fresh host snapshot.
-	StrictRefresh(ctx context.Context, h RecoveryHost) error
-	// StartServer starts the classic server for h after a stop.
-	StartServer(ctx context.Context, h RecoveryHost, why string) error
-	// Alive reports whether the socket answers (the node's replaceable dial seam).
-	Alive(ctx context.Context, sock string) bool
-}
-
-// RecoverStartPane performs the resync + one serialized server recycle after a
-// pane_not_found start failure. It returns nil when the start may be retried
-// (recycle done, or a cooldown recycle already in flight/done); a non-nil error
-// means recovery could not recycle and the caller surfaces the refusal.
-func RecoverStartPane(d RecoveryDeps, ctx context.Context, s *Starter, h RecoveryHost, cooldown time.Duration) error {
-	// Bounded, detached from the caller's cancellation: a hub that gave up
-	// waiting must not leave the node's herdr half-recycled.
-	rcctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-	defer cancel()
-
-	// 1. Resync the node's own inventory from a guaranteed-fresh snapshot.
-	// A failure here is logged but does not block the recycle, the actual fix.
-	if err := d.StrictRefresh(rcctx, h); err != nil {
-		d.Logf("herdr pane recovery: strict inventory refresh failed: %v", err)
-	}
-
-	// 2. One rate-limited, serialized recycle of the classic server.
+// Recycle claims the one recycle of the server on sock. A caller that gets
+// finish stops and restarts the server and reports how that went, once. Without
+// finish there is nothing to recycle: err is the verdict of the recycle that was
+// in flight, or nil once the server recycled within cooldown answers, and the
+// start may be retried.
+func (s *Starter) Recycle(ctx context.Context, sock string, cooldown time.Duration, logf func(format string, args ...any)) (finish func(error), err error) {
 	s.Lock()
 	if flight := s.recycle; flight != nil {
 		s.Unlock()
-		d.Logf("herdr pane recovery: a recycle is already in flight; waiting for it before retrying the start")
+		logf("herdr pane recovery: a recycle is already in flight; waiting for it before retrying the start")
 		select {
 		case <-flight.Done():
-			return flight.Err()
-		case <-rcctx.Done():
-			return rcctx.Err()
+			return nil, flight.Err()
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
 	}
 	if last := s.lastRecycle; !last.IsZero() && time.Since(last) < cooldown {
 		s.Unlock()
-		d.Logf("herdr pane recovery: a recycle happened within %s; waiting for the server and retrying the start", cooldown)
-		deadline := time.Now().Add(recycleRestartWait)
-		for time.Now().Before(deadline) {
-			if d.Alive(rcctx, h.RecycleSocket()) {
-				return nil
-			}
-			select {
-			case <-rcctx.Done():
-				return rcctx.Err()
-			case <-time.After(recyclePollInterval):
-			}
-		}
-		return errors.New("herdr pane recovery: recycled server did not answer within 15s")
+		logf("herdr pane recovery: a recycle happened within %s; waiting for the server and retrying the start", cooldown)
+		return nil, awaitRecycled(ctx, sock)
 	}
 	flight := newRecycleFlight()
 	s.recycle = flight
 	s.Unlock()
-
-	recycleErr := errors.New("herdr pane recovery aborted")
-	defer func() {
-		flight.SetErr(recycleErr)
+	return func(err error) {
+		flight.SetErr(err)
 		s.Lock()
-		if recycleErr == nil {
+		if err == nil {
 			s.MarkRecycle(time.Now().UTC())
 		}
 		if s.recycle == flight {
@@ -105,22 +64,21 @@ func RecoverStartPane(d RecoveryDeps, ctx context.Context, s *Starter, h Recover
 		}
 		s.Unlock()
 		flight.Finish()
-	}()
+	}, nil
+}
 
-	if err := h.RecycleStop(rcctx); err != nil {
-		recycleErr = fmt.Errorf("stop the degraded herdr server: %w", err)
-		return recycleErr
+// awaitRecycled waits for a server recycled a moment ago to answer.
+func awaitRecycled(ctx context.Context, sock string) error {
+	deadline := time.Now().Add(recycleRestartWait)
+	for time.Now().Before(deadline) {
+		if answers(ctx, sock) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(recyclePollInterval):
+		}
 	}
-	d.Logf("herdr pane recovery: stopped the degraded server on %s for #19711; restarting it", h.RecycleSocket())
-	if err := d.StartServer(rcctx, h, "pane_not_found start recovery (#19711)"); err != nil {
-		recycleErr = fmt.Errorf("restart herdr after pane_not_found: %w", err)
-		return recycleErr
-	}
-	// Resync again against the restarted server; best effort.
-	if err := d.StrictRefresh(rcctx, h); err != nil {
-		d.Logf("herdr pane recovery: post-restart inventory refresh failed: %v", err)
-	}
-	d.Logf("herdr pane recovery: herdr server is back on %s; the start will be retried", h.RecycleSocket())
-	recycleErr = nil
-	return nil
+	return errors.New("herdr pane recovery: recycled server did not answer within 15s")
 }

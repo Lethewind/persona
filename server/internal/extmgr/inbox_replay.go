@@ -38,15 +38,9 @@ func (h *Manager) replayLarkInbox(ctx context.Context, in assistantwire.InboxLar
 	if h.inbox.held.Load() != nil {
 		return fmt.Errorf("an earlier Inbox round is pending; retry after it is delivered")
 	}
-	if h.connectors == nil || !h.connectors.Feeds("larkcli", connector.FeedInbox) {
-		return fmt.Errorf("lark-cli Inbox is not enabled")
-	}
-	c := h.connectors.Get("larkcli")
-	replay, ok := c.(interface {
-		ReplayMessages(context.Context, string, string, string, []string) ([]connector.InboxThing, error)
-	})
-	if !ok || connector.StatusOf(ctx, c).State != connector.StateOK {
-		return fmt.Errorf("lark-cli Inbox is not available")
+	sourceID, c, replay, err := h.connectors.InboxReplayProvider(ctx)
+	if err != nil {
+		return err
 	}
 	stage = "read"
 	things, err := replay.ReplayMessages(ctx, string(in.ChatID), in.Start, in.End, in.MessageIDs)
@@ -54,7 +48,7 @@ func (h *Manager) replayLarkInbox(ctx context.Context, in assistantwire.InboxLar
 		return err
 	}
 	h.vetThings(c, things)
-	src := assistantwire.InboxSource{ID: c.ID(), Name: connector.DisplayName(ctx, c), Things: things}
+	src := assistantwire.InboxSource{ID: sourceID, Name: connector.DisplayName(ctx, c), Things: things}
 	withAbilities(&src, c)
 	round := assistantwire.InboxRound{Epoch: h.inbox.epoch, Seq: h.inbox.seq.Add(1), Round: assistantwire.RoundPoll,
 		Replay: true, Sources: []assistantwire.InboxSource{src}}

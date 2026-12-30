@@ -43,6 +43,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/capabilitywire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
@@ -74,6 +75,10 @@ type marketRecordingStore struct {
 	mu      sync.Mutex
 	rows    map[string]extension.Record
 	markets map[string]extension.MarketRecord
+}
+
+func (*marketRecordingStore) ExtensionCapabilityOwners(context.Context) ([]capabilitywire.Tenure, error) {
+	return nil, nil // No capability was handed to an extension in this store.
 }
 
 func (s *marketRecordingStore) Extensions(context.Context) ([]extension.Record, error) {

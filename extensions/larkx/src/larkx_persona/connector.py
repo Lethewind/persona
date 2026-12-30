@@ -1509,10 +1509,14 @@ class Connector:
         mine = bool(self._account_id) and m.get("sender") == self._account_id
         name = "" if m.get("type") == "SYSTEM" else self._sender_name(m, mine)
         self.store.touch_chat(m["chat"], m.get("chat_kind") or "group", m.get("at") or 0)
-        fresh = self.store.add_message(m, name, mine)
+        fresh, updated = self.store.upsert_message(m, name, mine)
         if self.guest_pace is not None:
             self.guest_pace.observe(m, mine, fresh)
         if not fresh:
+            if updated:
+                with self._lock:
+                    self._last_event = time.time()
+                self._dirty.set()
             return False
         self._name_chat(m, name, mine)
         with self._lock:
@@ -4349,20 +4353,7 @@ class Connector:
                 if m.get("chat") != chat or not m.get("id") or pos not in missing:
                     continue
                 # Keep media, replies and reactions addressable without replaying old events.
-                existing = self.store.message(m["id"])
-                if (existing and m.get("type") == "GENERAL_CALENDAR" and existing["text"] == calendar_card.PLACEHOLDER
-                        and m.get("text") and m["text"] != calendar_card.PLACEHOLDER):
-                    self.store.repair_calendar(m, calendar_card.PLACEHOLDER)
-                if (existing and existing["type"] == m.get("type") == "CARD" and '{"' in existing["text"]
-                        and m.get("text", "").startswith("[卡片] ") and '{"' not in m["text"]):
-                    self.store.repair_card(m, existing["text"])
-                if existing:
-                    self.store.note_said_kind(m)
-                else:
-                    mine = bool(self._account_id) and m.get("sender") == self._account_id
-                    # Never fan out to one network lookup per sender on a history page.
-                    name = "我" if mine else self.store.name(m.get("sender") or "") or UNKNOWN_SENDER
-                    self.store.add_message(m, "" if m.get("type") == "SYSTEM" else name, mine, history_only=True)
+                self._sync_history_message(m)
                 row = self._same_chat_message(chat, m["id"])
                 if row and row["position"] == pos:
                     page[pos] = _archive_message(row)
@@ -4427,8 +4418,8 @@ class Connector:
         except (TypeError, ValueError):
             return default
 
-    def _store_history_message(self, m):
-        """Persist one history/context message with history_only=True so it never replays into inbox or live archive."""
+    def _sync_history_message(self, m):
+        """Persist or refresh one history/context message with history_only=True without replaying live events."""
         existing = self.store.message(m["id"])
         if (existing and m.get("type") == "GENERAL_CALENDAR" and existing["text"] == calendar_card.PLACEHOLDER
                 and m.get("text") and m["text"] != calendar_card.PLACEHOLDER):
@@ -4437,11 +4428,18 @@ class Connector:
                 and m.get("text", "").startswith("[卡片] ") and '{"' not in m["text"]):
             self.store.repair_card(m, existing["text"])
         if existing:
-            self.store.note_said_kind(m)
+            if m.get("type") == "GENERAL_CALENDAR" and not (m.get("edit_mark") or m.get("recalled") or m.get("deleted")):
+                self.store.note_said_kind(m)
+            elif self.store.update_message(m):
+                self._dirty.set()
         else:
             mine = bool(self._account_id) and m.get("sender") == self._account_id
+            # Never fan out to one network lookup per sender on a history page.
             name = "我" if mine else self.store.name(m.get("sender") or "") or UNKNOWN_SENDER
             self.store.add_message(m, "" if m.get("type") == "SYSTEM" else name, mine, history_only=True)
+
+    def _store_history_message(self, m):
+        self._sync_history_message(m)
         return self._same_chat_message(m["chat"], m["id"])
 
     def _tool_context(self, args):

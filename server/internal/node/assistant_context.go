@@ -58,7 +58,7 @@ func (n *Node) turnContext(id string, c contextAnswer) (block string, commit fun
 	}
 	return block, func() {
 		if c.clientMsgID != "" {
-			n.echoes.memories.Record(scope, c.clientMsgID, c.MemoryInjections, time.Now())
+			n.echoes.RecordMemory(scope, c.clientMsgID, c.MemoryInjections, time.Now())
 		}
 		n.state.contextDelivered(id, c.Recovery, c.RecoveryID)
 		if len(c.Receipts) > 0 {

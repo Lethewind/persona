@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -65,7 +66,16 @@ func (b *Book) resolveLocked(ctx context.Context, id string, m channel.Message, 
 	}
 	p := b.prefsOfLocked(id)
 	ref := channelpace.NewBinding(id, "", b.bindings.Generation(id), 0, channelroute.ThreadIdleTTL(p.ThreadIdleHours))
-	keys := p.routing(v).Keys(m)
+	routing := p.routing(v)
+	// A successor's private target is never an implicit group route, even with a saved channel default.
+	if botport.ChannelHold(id, 0) != nil && (m.ChatKind == channel.ChatKindGroup || m.ChatKind == channel.ChatKindTopic) {
+		if m.ChatID == "" || m.ChatKind == channel.ChatKindTopic && m.TopicID == "" || m.TargetOverride != nil {
+			return channelpace.Binding{}, channelpace.ErrAdmissionChanged
+		}
+		m.Thread = ""
+		routing = channelroute.For(v, channel.ThreadModePerGroupAndTopic)
+	}
+	keys := routing.Keys(m)
 	if keys.Primary() == "" {
 		return ref, nil
 	}

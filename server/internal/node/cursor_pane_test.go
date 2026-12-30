@@ -438,8 +438,9 @@ func TestStartFollowsTheSessionAScanFinds(t *testing.T) {
 					"content_taint": &proto.ContentTaint{SourceClass: proto.TaintSourceWeb}, "op_id": "op", "creation_id": "creation", "incarnation": "incarnation", "todo_creation_id": "todo_1", "is_subagent": true, "parent_session_id": sidB})
 				res, err := n.handle(ctx, "session.start", params)
 				mustNoErr(t, err)
-				if s := nodekit.StartResultSession(res, nil); s == nil || s.SessionID != real || n.launches[a.PaneID].ID != real {
-					t.Errorf("answered %+v, resumes %q, want %s", s, n.launches[a.PaneID].ID, real)
+				launch, _ := n.launches.Of(a.PaneID)
+				if s := nodekit.StartResultSession(res, nil); s == nil || s.SessionID != real || launch.ID != real {
+					t.Errorf("answered %+v, resumes %q, want %s", s, launch.ID, real)
 				}
 				once.Do(func() { t.Error("no scan came between the start's writes") })
 				mustNoErr(t, n.refreshHosts(context.Background()))
@@ -761,9 +762,7 @@ func TestCursorHoldResumeUpdatesOnLinkAndSwitch(t *testing.T) {
 	n.setAgents([]host.Agent{a})
 	linkedID := cursor.IDPrefix + cursorPaneConv
 	waitFor(t, "linked cursor resume report", func() bool { return len(f.trace("pane.report_agent_session")) >= 2 })
-	n.mu.Lock()
-	launchAfterLink := n.launches[pane]
-	n.mu.Unlock()
+	launchAfterLink, _ := n.launches.Of(pane)
 	if launchAfterLink.ID != linkedID {
 		t.Fatalf("n.launches[%q].ID = %q, want %q", pane, launchAfterLink.ID, linkedID)
 	}
@@ -780,9 +779,7 @@ func TestCursorHoldResumeUpdatesOnLinkAndSwitch(t *testing.T) {
 	n.setAgents([]host.Agent{a})
 	switchedID := cursor.IDPrefix + cursorPaneOther
 	waitFor(t, "switched cursor resume report", func() bool { return len(f.trace("pane.report_agent_session")) >= 3 })
-	n.mu.Lock()
-	launchAfterSwitch := n.launches[pane]
-	n.mu.Unlock()
+	launchAfterSwitch, _ := n.launches.Of(pane)
 	if launchAfterSwitch.ID != switchedID {
 		t.Fatalf("n.launches[%q].ID after switch = %q, want %q", pane, launchAfterSwitch.ID, switchedID)
 	}
@@ -879,12 +876,11 @@ func cursorJudgeCommit(t *testing.T, n *Node, agents map[string]host.Agent) []fu
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	v := n.panes.View()
-	plan, launches, after := n.judgeScanLocked(v, v.Epoch(), 0, agents, nil, nil, nil)
+	plan, moves, after := n.judgeScanLocked(v, v.Epoch(), 0, agents, nil, nil, nil)
 	if got := n.panes.CommitScan(seedGrants{n.paneGrants()}, plan); got != panes.ScanCommitted {
 		t.Fatalf("scan outcome = %v, want committed", got)
 	}
-	n.launches = launches
-	n.followScanLocked(slices.Collect(maps.Values(agents)))
+	n.followScanLocked(slices.Collect(maps.Values(agents)), moves)
 	return after
 }
 

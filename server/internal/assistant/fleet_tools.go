@@ -747,6 +747,7 @@ func (s *Service) externalSources() *externalsources.Component {
 		IsGuest:                       s.isGuest,
 		IsPageRoutineConversation:     s.isPageRoutineConversation,
 		KnownSpace:                    s.knownSpace,
+		SourceRequiresChosenSender:    s.requiresChosenSender,
 		SavedLeaders:                  s.externalSourceLeaders,
 		MainOn:                        s.externalSourceMainOn,
 		OwnerTurnTexts: func(ctx context.Context, machine, session string) ([]string, bool) {

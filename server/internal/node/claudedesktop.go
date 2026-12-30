@@ -1,24 +1,14 @@
 package node
 
 import (
-	"context"
-
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The Claude Desktop catalog parser, session folding/linking, platform link
-// openers, attendance probe and project placement live in
-// node/agentexec/claude/desktop. This file keeps the node-side fold cache type,
-// the physical-dir placement bridge, the platform open flag referenced by
-// ccplugin, and the W9-A2b flow adapters.
-
-// desktopFolds is the node-side fold input cached with the offline scan.
-type desktopFolds struct {
-	earlier map[string][]desktop.ClaudeDesktopNow
-	before  map[string][]string
-}
+// openers, attendance probe, project placement and the import and open waits
+// live in node/agentexec/claude/desktop. This file keeps the physical-dir
+// bridge and the platform open flag referenced by ccplugin.
 
 // claudeDesktopOpens stays node-owned because ccplugin reads it directly and
 // white-box tests toggle it to model platforms with or without background open.
@@ -28,15 +18,10 @@ func readClaudeDesktopIndex(home string) desktop.ClaudeDesktopIndex {
 	return desktop.ReadIndex(home)
 }
 
-func placeClaudeDesktop(list []proto.Session, origins map[string]string, home string) {
-	desktop.PlaceClaudeDesktopWithResolver(list, origins, home, func(dir string) string {
-		return gitops.PhysicalDirs.Lookup(dir).Root()
-	})
-}
+// physicalRoot resolves a project folder through the node's guarded cache.
+func physicalRoot(dir string) string { return gitops.PhysicalDirs.Lookup(dir).Root() }
 
-// --- W9-A2b dependency-inversion adapters -----------------------------------
-// Thin bridges from the desktop sink ports to *Node and the desktop package seams.
-
+// desktopExecPort finds the CLI that writes the app's sessions.
 type desktopExecPort struct{}
 
 func (desktopExecPort) DesktopCLI() (string, error) { return desktopClaudeCLI() }
@@ -47,45 +32,3 @@ func (desktopExecPort) Program(path string) (string, []string, error) {
 	return desktopClaudeProgram(path)
 }
 func (desktopExecPort) Dirs(home string) []string { return desktop.DefaultDirs(home) }
-
-type desktopBaseDeps struct {
-	desktopExecPort
-	n *Node
-}
-
-func (d *desktopBaseDeps) Home() string                { return d.n.home }
-func (d *desktopBaseDeps) Scoped() bool                { return d.n.sessionScope != nil }
-func (d *desktopBaseDeps) OpensEnabled() bool          { return claudeDesktopOpens }
-func (d *desktopBaseDeps) Clock() desktop.DesktopClock { return desktop.DesktopRealClock{} }
-func (d *desktopBaseDeps) StateAvailable() bool        { return d.n.state != nil }
-func (d *desktopBaseDeps) StateLoaded(ctx context.Context) error {
-	return d.n.state.loaded(ctx)
-}
-func (d *desktopBaseDeps) Index() desktop.ClaudeDesktopIndex {
-	return desktop.ReadIndex(d.n.home)
-}
-func (d *desktopBaseDeps) StateGet(id string) (desktop.DesktopNewState, bool) {
-	if d.n.state == nil {
-		return desktop.DesktopNewState{}, false
-	}
-	st, ok := d.n.state.get(id)
-	if !ok {
-		return desktop.DesktopNewState{}, false
-	}
-	return desktop.NewDesktopNewState(st.Launcher, st.Cwd, st.StartedAt, st.DesktopImportPlan, st.PlanThen), true
-}
-
-func (n *Node) desktopStartDeps() *desktopStartDeps { return &desktopStartDeps{desktopBaseDeps{n: n}} }
-func (n *Node) desktopOpenDeps() *desktopOpenDeps   { return &desktopOpenDeps{desktopBaseDeps{n: n}} }
-func (n *Node) desktopModelsDeps() *desktopModelsDeps {
-	return &desktopModelsDeps{desktopBaseDeps{n: n}}
-}
-func (n *Node) desktopNewFlow() *desktop.DesktopNewFlow {
-	return desktop.NewDesktopNewFlow(n.desktopStartDeps())
-}
-func (n *Node) desktopOpenFlow() *desktop.DesktopOpenFlow {
-	return desktop.NewDesktopOpenFlow(n.desktopOpenDeps())
-}
-func (n *Node) desktopModelsFlow() *desktop.DesktopModelsFlow {
-	return desktop.NewDesktopModelsFlow(n.desktopModelsDeps())
-}

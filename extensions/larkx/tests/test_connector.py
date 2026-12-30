@@ -3590,6 +3590,87 @@ class ConnectorTest(unittest.TestCase):
         self.c._boot()
         self.assertIn("失效", self.c.status({})["error"])
 
+    def test_edited_post_live_update_marks_dirty_without_retriggering_new_message_hooks(self):
+        self.sign_in()
+        initial = message(
+            "m_post_edit", "g1", 1, kind="group", sender="u_bot", msg_type="POST",
+            text="[富文本] Working",
+        )
+        initial["sender_type"] = "bot"
+        initial["markdown"] = "[富文本] Working"
+        initial["parts"] = [{"kind": "text", "text": "Working", "block": "paragraph", "block_id": "1"}]
+        with (
+            mock.patch.object(self.c, "_maybe_hook", return_value=False) as hook_mock,
+            mock.patch.object(self.c, "_maybe_agent", return_value=False) as agent_mock,
+            mock.patch.object(self.c, "_maybe_guest_dm") as guest_mock,
+            mock.patch.object(self.c, "_maybe_auto_react") as react_mock,
+        ):
+            self.c._on_live(initial)
+            self.assertEqual(self.c.store.chat("g1")["unread"], 1)
+            self.assertEqual((hook_mock.call_count, agent_mock.call_count, guest_mock.call_count, react_mock.call_count),
+                             (1, 1, 1, 1))
+
+            # Re-delivering the unchanged message does not mark dirty or re-trigger hooks.
+            self.c._dirty.clear()
+            self.c._on_live(dict(initial))
+            self.assertFalse(self.c._dirty.is_set())
+            self.assertEqual(self.c.store.chat("g1")["unread"], 1)
+            self.assertEqual((hook_mock.call_count, agent_mock.call_count, guest_mock.call_count, react_mock.call_count),
+                             (1, 1, 1, 1))
+
+            # In-place edit updates SQLite and marks _dirty, but does not increment unread or re-run live hooks.
+            edited = dict(
+                initial,
+                text="[富文本] Done\n/agent do not retrigger",
+                markdown="[富文本] Done\n**Result**",
+                media=[{"kind": "image", "key": "img_done"}],
+                mentions=[{"id": ME, "label": "@Me", "start": 0, "end": 3}],
+                parts=[{"kind": "text", "text": "Done", "block": "paragraph", "block_id": "1"}],
+                at_me=True,
+            )
+            self.c._dirty.clear()
+            self.c._on_live(edited)
+            self.assertTrue(self.c._dirty.is_set())
+            self.assertEqual(self.c.store.chat("g1")["unread"], 1)
+            self.assertEqual((hook_mock.call_count, agent_mock.call_count, guest_mock.call_count, react_mock.call_count),
+                             (1, 1, 1, 1))
+
+        row = self.c.store.message("m_post_edit")
+        self.assertEqual(row["text"], edited["text"])
+        self.assertEqual(row["markdown"], edited["markdown"])
+        self.assertEqual(row["media"], edited["media"])
+        self.assertEqual(row["mentions"], edited["mentions"])
+        self.assertEqual(row["parts"], edited["parts"])
+        self.assertTrue(row["at_me"])
+        self.assertEqual(len(self.c.store.after(0, 10)), 1)
+
+    def test_history_refreshes_edited_post_message_in_place(self):
+        self.sign_in()
+        initial = message("m_hist_post", "c1", 1, sender="u_bot", msg_type="POST", text="[富文本] Working")
+        initial["markdown"] = "[富文本] Working"
+        initial["parts"] = [{"kind": "text", "text": "Working", "block": "paragraph", "block_id": "1"}]
+        self.c.on_message(initial)
+        self.c._dirty.clear()
+
+        edited = dict(
+            initial,
+            text="[富文本] Completed\nAll checks passed",
+            markdown="[富文本] Completed\n**All checks passed**",
+            media=[{"kind": "image", "key": "img_ok"}],
+            mentions=[{"id": ME, "label": "@Me", "start": 0, "end": 3}],
+            parts=[{"kind": "text", "text": "All checks passed", "block": "paragraph", "block_id": "1"}],
+            at_me=True,
+            edit_mark="2:1700000005000",
+        )
+        self.backend.older = {1: edited}
+        page = self.c._history("c1", None, 50)
+        self.assertEqual(page["messages"][0]["text"], edited["text"])
+        self.assertTrue(self.c._dirty.is_set())
+        row = self.c.store.message("m_hist_post")
+        self.assertEqual((row["text"], row["markdown"], row["media"], row["mentions"], row["parts"]),
+                         (edited["text"], edited["markdown"], edited["media"], edited["mentions"], edited["parts"]))
+        self.assertEqual(len(self.c.store.after(0, 10)), 1)
+
 
 class CalendarTest(unittest.TestCase):
     NOW = 1700000000

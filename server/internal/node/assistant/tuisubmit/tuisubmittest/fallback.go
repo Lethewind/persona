@@ -6,12 +6,14 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // Output synchronizes writes from the bridge and exec's output copy.
@@ -41,6 +43,18 @@ func (o *Output) String() string {
 }
 
 func (o *Output) Len() int { return len(o.String()) }
+
+func PrintCommand(t *testing.T, unavailableJournal bool) (dir, printer, journal string) {
+	t.Helper()
+	dir = t.TempDir()
+	// The print-mode stand-in echoes each line and exits 7 when stdin ends.
+	printer = fakeexe.Write(t, filepath.Join(dir, "print"), "#!/bin/sh\nwhile IFS= read -r l; do printf 'got %s\\n' \"$l\"; done\nexit 7\n")
+	t.Setenv("PATH", dir)
+	if unavailableJournal {
+		journal = filepath.Join(printer, "inputs.json") // The parent is a file.
+	}
+	return dir, printer, journal
+}
 
 func CheckPrintFallback(t *testing.T, unavailableJournal bool, tuiFallbackSubtype string, spec []byte, run func([]string, io.Reader, io.Writer, io.Writer) int) {
 	t.Helper()

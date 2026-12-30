@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"context"
 	"slices"
 	"sync"
@@ -52,7 +54,7 @@ func TestCodexSendNowUnderAppServerRouteWithoutPaneAgent(t *testing.T) {
 	entry["clientUserMessageId"] = "sent-now"
 	n, f := workingCodexQueue(t, entry)
 	id := f.id
-	n.echoes.expect(echoRecord{SessionID: id, ClientMsgID: "sent-now", SentAt: time.Now()})
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: id, ClientMsgID: "sent-now", SentAt: time.Now()})
 
 	// Pure app-server session (no entry in the live rows) must still dispatch send_now directly to sendCodexQueuedNow.
 	ctx := withSessionRoute(t.Context(), proto.SessionRouteRef{
@@ -65,7 +67,7 @@ func TestCodexSendNowUnderAppServerRouteWithoutPaneAgent(t *testing.T) {
 		t.Fatalf("want 1 steer and 1 delete, got steer=%d delete=%d", f.count("turn/steer"), f.count("thread/queue/delete"))
 	}
 
-	if rec, _ := n.echoes.record(id, "sent-now"); rec.Consumed.IsZero() {
+	if rec, _ := n.echoes.Record(id, "sent-now"); rec.Consumed.IsZero() {
 		t.Fatalf("Send now left no durable mark that the message ran: %+v", rec)
 	}
 

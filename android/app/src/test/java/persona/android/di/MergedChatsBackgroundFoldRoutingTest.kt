@@ -10,22 +10,27 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.ItemsResponse
+import persona.core.contracts.Machine
 import persona.core.contracts.ServerEvent
+import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.ChatTransport
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.ItemsQuery
 import persona.core.contracts.api.SessionsRepository
+import persona.core.data.CachedChat
 import persona.core.data.ChatDataRepositories
 import persona.core.data.ChatItemsCache
 import persona.core.data.HubChatRepository
+import persona.core.data.KotlinContinuityAdapter
 import persona.core.data.ScopedHubData
 import persona.core.hub.OkHttpHubConnection
 import persona.feature.chat.ChatAppBindings
@@ -48,12 +53,14 @@ class MergedChatsBackgroundFoldRoutingTest {
         val scope = CoroutineScope(job + Dispatchers.Unconfined)
         try {
             val transportCalls = mutableListOf<Pair<SessionKey, ItemsQuery>>()
+            var itemsAnswer: (ItemsQuery) -> ItemsResponse = { ItemsResponse() }
             val transport = proxy<ChatTransport> { proxyInstance, method, args ->
                 when (method.name) {
                     "items" -> {
                         val callArgs = args!!
-                        transportCalls += (callArgs[0] as SessionKey) to (callArgs[1] as ItemsQuery)
-                        ItemsResponse()
+                        val query = callArgs[1] as ItemsQuery
+                        transportCalls += (callArgs[0] as SessionKey) to query
+                        itemsAnswer(query)
                     }
                     "toString" -> "recordingChatTransport"
                     "hashCode" -> System.identityHashCode(proxyInstance)
@@ -74,9 +81,17 @@ class MergedChatsBackgroundFoldRoutingTest {
             val repository = HubChatRepository(
                 transport = transport,
                 connection = connection,
-                cache = proxy<ChatItemsCache> { _, method, _ -> defaultFor(method.returnType) },
-                sessions = proxy<SessionsRepository> { _, method, _ -> defaultFor(method.returnType) },
+                cache = object : ChatItemsCache {
+                    override suspend fun load(session: SessionKey) = CachedChat()
+                    override suspend fun save(session: SessionKey, snapshot: CachedChat) = Unit
+                },
+                sessions = object : SessionsRepository {
+                    override val machines = MutableStateFlow(emptyList<Machine>())
+                    override val sessions = MutableStateFlow(emptyList<Session>())
+                    override suspend fun refresh() = Unit
+                },
                 scope = scope,
+                continuityFactory = { chat, _ -> KotlinContinuityAdapter(chat) },
             )
 
             val data = allocateStub<ScopedHubData>()
@@ -140,6 +155,29 @@ class MergedChatsBackgroundFoldRoutingTest {
             assertEquals(9, query.throughSeq)
             assertTrue("Background fold page must request fold_work=1, got $query", query.foldWork)
             assertEquals(ItemsResponse().items, response.items)
+
+            // Direction-clear boundary and pre-clear history opt-in must also route to the owning stack with the raw key.
+            itemsAnswer = { query ->
+                if (query.includeBeforeClear) {
+                    ItemsResponse(history = "hist-2", clearFloorSeq = 41, fromSeq = 0, toSeq = 41, hasMore = false)
+                } else {
+                    ItemsResponse(history = "hist-2", clearFloorSeq = 41, fromSeq = 41, toSeq = 41, hasMore = false)
+                }
+            }
+            val collector = scope.launch(Dispatchers.Unconfined) {
+                merged.observe(mergedKey).collect {}
+            }
+            try {
+                merged.applyDirectionClear(mergedKey, history = "hist-2", clearFloorSeq = 41)
+                merged.loadBeforeClearHistory(mergedKey)
+                val beforeClearCalls = transportCalls.filter { (_, q) -> q.includeBeforeClear }
+                assertEquals("Before-clear paging must reach transport once", 1, beforeClearCalls.size)
+                assertEquals(rawKey, beforeClearCalls.single().first)
+                assertEquals(42, beforeClearCalls.single().second.beforeSeq)
+                assertTrue(beforeClearCalls.single().second.includeBeforeClear)
+            } finally {
+                collector.cancel()
+            }
         } finally {
             job.cancel()
             scope.cancel()

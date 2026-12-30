@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/managerconf"
 )
 
 // The node writes an owner's message down before it answers the send, one file per message next to the journal. The
@@ -100,7 +101,15 @@ func AcceptBridgeInput(path string, line []byte, launch string) error {
 	if err != nil {
 		return err
 	}
-	return writeTUIInputFile(acceptedFile(path, in.ID), raw)
+	return publishInputFile(acceptedFile(path, in.ID), raw, func(tmp, name string) error {
+		// Serialize publication with the final check before quarantine.
+		unlock, err := managerconf.LockDir(acceptedDir(path))
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		return os.Rename(tmp, name)
+	})
 }
 
 // ReleaseInput forgets an accepted message that is answered for elsewhere: refused, or handed to a process that tracks

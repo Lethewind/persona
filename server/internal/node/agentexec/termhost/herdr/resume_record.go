@@ -1,7 +1,5 @@
-// Resume launch-record shapes for the Herdr resume cluster. The node owns the
-// live launch map (n.launches) and its mutex; these types are the execution
-// domain's view of what an agent in a pane was started with so the resume
-// command builders and report/backfill orchestration can live here.
+// Resume launch-record shapes for the Herdr resume cluster: what an agent in a
+// pane was started with. The LaunchBook owns the live records.
 //
 // The concrete structs are unexported and the exported names are aliases
 // (`type Launch = launchRecord`). The archguard app-exported-record rule only

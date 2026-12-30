@@ -65,7 +65,7 @@ func fitNode(t *testing.T) (*Node, *orcarttest.Fake, *rpc.Peer, func() []termEve
 	go func() { _ = hub.Serve(ctx, n2hR) }()
 	go func() { _ = n.peer.Serve(ctx, h2nR) }()
 	t.Cleanup(func() {
-		n.terminalUnwatch(fitPane)
+		n.terms.Unwatch(fitPane)
 		waitFor(t, "every fit given back", func() bool { return len(termhost.BookFor(n.dir).Left()) == 0 && !fitFileThere(n) })
 		cancel()
 		_ = n2hW.Close()
@@ -154,7 +154,7 @@ func TestFitOrcaTerminalAndGiveBackOnUnwatch(t *testing.T) {
 	if !fitFileThere(n) {
 		t.Fatal("no record of the fit on disk")
 	}
-	n.terminalUnwatch(fitPane)
+	n.terms.Unwatch(fitPane)
 	waitFor(t, "the computer's size back", sizeIs(o, 120, 40))
 	waitFor(t, "the record dropped", func() bool { return !fitFileThere(n) })
 	if f, r := fits(o); f != 1 || r != 1 {
@@ -193,7 +193,7 @@ func TestFitGivenBackWhenTheHubOnlyWatches(t *testing.T) {
 	if _, err := n.terminalWatch(context.Background(), fitPane, fitControl(44, 30)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := n.terminalWatch(context.Background(), fitPane, nil); !errors.Is(err, errNoTermStream) {
+	if _, err := n.terminalWatch(context.Background(), fitPane, nil); !errors.Is(err, termhost.ErrNoStream) {
 		t.Fatalf("watch without control = %v, want the plain view", err)
 	}
 	waitFor(t, "the computer's size back", sizeIs(o, 120, 40))

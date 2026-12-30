@@ -814,9 +814,8 @@ func TestAgyPaneResumeBackfillTracksConversation(t *testing.T) {
 	const effort = "high"
 	n.noteWorkAgent(context.Background(), n.hosts.Get(host.Herdr).(*herdrHost), agyTestPane, agyTestRow, home, agyAgent, agyAgent, model, effort, "")
 	assertAgyResumeReport(t, f, 0, model, effort, agyTestID)
-	n.mu.Lock()
-	kept := n.launches[agyTestPane].AgyConversation
-	n.mu.Unlock()
+	launch, _ := n.launches.Of(agyTestPane)
+	kept := launch.AgyConversation
 	if kept != agyTestID { // what was reported is what the launch keeps (review on #10364)
 		t.Fatalf("launch keeps conversation %q, reported %q", kept, agyTestID)
 	}
@@ -993,9 +992,8 @@ func TestAgyPaneWatchIgnoresSubagentConversation(t *testing.T) {
 			t.Fatalf("session list row switched to subagent usage: %+v", row)
 		}
 	}
-	n.mu.Lock()
-	keptResume := n.launches[agyTestPane].AgyConversation
-	n.mu.Unlock()
+	launch, _ := n.launches.Of(agyTestPane)
+	keptResume := launch.AgyConversation
 	if keptResume != parentID {
 		t.Fatalf("launch AgyConversation = %q, want %q", keptResume, parentID)
 	}

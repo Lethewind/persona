@@ -29,10 +29,13 @@ import persona.core.contracts.api.AssistantRepository
 import persona.core.contracts.api.AssistantSnapshot
 import persona.core.contracts.api.ConversationSwitchState
 import persona.core.contracts.api.DirectionClearAnswer
+import persona.core.contracts.api.DirectionClearPhase
 import persona.core.contracts.api.DirectionClearReceipt
 import persona.core.contracts.api.DirectionClearRefusal
+import persona.core.contracts.api.DirectionClearRefusalCode
 import persona.core.contracts.api.DirectionClearRequest
 import persona.core.contracts.api.DirectionClearTurn
+import persona.core.contracts.api.DirectionClearTurnStatus
 import persona.core.contracts.api.DraftSnapshot
 import persona.core.contracts.api.MainConversationSender
 import persona.core.contracts.api.MemoryFile
@@ -122,7 +125,7 @@ class DirectionClearAssistantTest {
             DirectionClearReceipt(
                 operationId = "op-any",
                 epoch = 5,
-                phase = "accepted",
+                phase = DirectionClearPhase.Accepted,
                 history = "hist-5",
                 clearFloorAt = "2026-12-30T10:00:00Z",
                 clearFloorSeq = 0,
@@ -152,17 +155,21 @@ class DirectionClearAssistantTest {
         hub.clearAnswers += DirectionClearAnswer.Refused(
             DirectionClearRefusal(
                 epoch = 4,
-                code = "segment_confirmation_required",
+                code = DirectionClearRefusalCode.ConfirmationRequired,
                 message = "Active turn running",
                 confirmationToken = "tok-live",
-                state = DirectionClearTurn(status = "working", turnId = "turn-1234567890ab", expiresAt = futureExpiry),
+                state = DirectionClearTurn(
+                    status = DirectionClearTurnStatus.Working,
+                    turnId = "turn-1234567890ab",
+                    expiresAt = futureExpiry,
+                ),
             ),
         )
         hub.clearAnswers += DirectionClearAnswer.Receipt(
             200,
             DirectionClearReceipt(
                 epoch = 5,
-                phase = "accepted",
+                phase = DirectionClearPhase.Accepted,
                 history = "hist-5",
                 clearFloorAt = "2026-12-30T10:00:00Z",
                 clearFloorSeq = 0,

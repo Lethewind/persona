@@ -47,18 +47,22 @@ func (s *Service) pluginChannel(ctx context.Context, id string) (channel.View, b
 	return v, ok
 }
 
-// pluginChannelNow is pluginChannel telling the hub not answering (an error) from no such channel (false).
 func (s *Service) pluginChannelNow(ctx context.Context, id string) (channel.View, bool, error) {
-	list, err := s.channelsNow(ctx)
-	if err != nil {
+	v, err := s.messageChannel(ctx, id)
+	if v.Source != channel.SourcePlugin {
 		return channel.View{}, false, err
 	}
+	return v, true, nil
+}
+
+func (s *Service) messageChannel(ctx context.Context, id string) (channel.View, error) {
+	list, err := s.channelsNow(ctx)
 	for _, v := range list {
-		if v.ID == id && v.Source == channel.SourcePlugin && (v.Kind == channel.KindIM || v.Kind == channel.KindMention) {
-			return v, true, nil
+		if v.ID == id && (v.Kind == channel.KindIM || v.Kind == channel.KindMention) {
+			return v, nil
 		}
 	}
-	return channel.View{}, false, nil
+	return channel.View{}, err
 }
 
 // botLang is the language of what the bots and the channels write: the request's when the context carries one (the
@@ -114,7 +118,7 @@ func (s *Service) filledChannel(ctx context.Context, v channel.View) channel.Vie
 
 func (s *Service) channelWithSettings(ctx context.Context, v channel.View, set channelbook.Settings) channel.View {
 	switch {
-	case v.ID == channel.Feishu:
+	case v.Source == channel.SourceBuiltin && v.Kind == channel.KindIM:
 		t := s.feishuChannelTarget(ctx)
 		v.Target = &t
 	case v.Source == channel.SourcePlugin && (v.Kind == channel.KindIM || v.Kind == channel.KindMention) && v.Installed:
@@ -182,7 +186,7 @@ func (s *Service) channelDetail(ctx context.Context, id string) (channel.Detail,
 
 func channelSettingsURL(v channel.View) string {
 	switch {
-	case v.ID == channel.Feishu:
+	case v.Source == channel.SourceBuiltin && v.Kind == channel.KindIM:
 		return "settings/connectors/feishu-bot"
 	case v.ID != channel.App && v.Source == channel.SourcePlugin && v.Plugin != "":
 		return "settings/plugins/" + v.Plugin
@@ -199,13 +203,11 @@ func (s *Service) channelDetailFrom(ctx context.Context, read channelRead) chann
 		TargetOverride: read.settings.TargetOverride(v, read.overrides),
 		SettingsURL:    channelSettingsURL(v),
 	}
-	switch v.ID {
-	case channel.Feishu:
+	if v.ID != channel.App {
 		d.Waiting = s.channels().Waiting(v.ID)
-		d.Waiting.Asks = s.larkModule().CardsWaiting()
-	case channel.App:
-	default:
-		d.Waiting = s.channels().Waiting(v.ID)
+		if v.Source == channel.SourceBuiltin && v.Kind == channel.KindIM {
+			d.Waiting.Asks = s.larkModule().CardsWaiting()
+		}
 	}
 	for i := range d.Conversations {
 		if t := s.conversationTitle(ctx, d.Conversations[i].MachineID, d.Conversations[i].SessionID); t != "" {

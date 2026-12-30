@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -127,7 +129,7 @@ func (w *agySendWatch) isPrompt(line []byte) bool {
 		hasMedia := json.Unmarshal(step.Media(), &media) == nil && len(media) != 0
 		return strings.TrimSpace(w.sent) != "" && (hasMedia || len(agyAttachedImagePaths(step.Content())) != 0)
 	}
-	return agy.SendTextMatches(agyNativeInputText(step.Content(), w.sent), w.want, promptWords, stripEchoDecorations)
+	return agy.SendTextMatches(agyNativeInputText(step.Content(), w.sent), w.want, promptWords, transcriptindex.StripEchoDecorations)
 }
 
 func agyNativeInputText(text, sent string) string {

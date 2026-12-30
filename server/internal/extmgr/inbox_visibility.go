@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/imessagewire"
@@ -25,11 +26,10 @@ func inboxVisibilityForConnectors(cfg *assistantwire.InboxVisibilityConfig, conn
 	return nil
 }
 
-// InboxVisibilityProvider reports positive provider-side enforcement for a source id, rather than inferring it from a
-// tool name. Lark and Lark CLI have their own preflight wrappers. Other built-ins and older providers do not become
-// capable merely because the manager can filter an already-returned body.
+// InboxVisibilityProvider reports positive provider-side enforcement: the legacy Lark gateway has its own preflight
+// wrapper, and every other connector declares CapInboxVisibility.
 func (h *Manager) InboxVisibilityProvider(source string) bool {
-	if source == "lark" || source == "larkcli" {
+	if source == "lark" {
 		return true
 	}
 	if h == nil || h.connectors == nil {
@@ -37,6 +37,11 @@ func (h *Manager) InboxVisibilityProvider(source string) bool {
 	}
 	c := h.connectors.Get(source)
 	return c != nil && c.Manifest().Has(connector.CapInboxVisibility)
+}
+
+// InboxSourceRules returns the Inbox rules the connector registered as source supplies, if it supplies any.
+func (h *Manager) InboxSourceRules(source string) (connectorwire.InboxSourceRules, bool) {
+	return h.connectors.InboxSourceRules(source)
 }
 
 // ExtensionDisplayName returns the localized display name of extension id, or "" when unknown.

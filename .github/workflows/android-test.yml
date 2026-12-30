@@ -32,17 +32,18 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 16
+      max-parallel: 17
       matrix:
-        # Sixteen lanes balanced by task time; each runs its share in one Gradle invocation (scripts/ci/android-shards.py).
-        lane: [lint-core-module, lint-feature-heavy, lint-feature-other, lint-app, lint-platform-spacepro, build-checks, test-feature-chat, test-feature-settings, test-feature-assistant-agents, test-feature-other, test-core-module, test-app, test-platform-spacepro, core-alone-test, core-alone-lint, hub-editions]
+        # Seventeen lanes balanced by task time; each runs its share in one Gradle invocation (scripts/ci/android-shards.py).
+        lane: [lint-core-module, lint-feature-heavy, lint-feature-other, lint-app, lint-platform-spacepro, build-checks, test-feature-chat, test-feature-settings, test-feature-assistant-agents, test-feature-other, test-core-module, test-app, test-platform-spacepro, core-alone-test, core-alone-lint, hub-edition-core-only, hub-edition-full]
     env:
       # Heavy self-hosted runners (10–30 vCPU, 28–110 GB RAM) can safely raise Gradle workers, daemon heaps,
-      # and intra-module test forks above the 16 GB local defaults in android/gradle.properties.
+      # intra-module test forks, and Terminal VT native build jobs above the 16 GB local defaults.
       ANDROID_CI_MAX_WORKERS: '8'
       ANDROID_CI_TEST_FORKS: '6'
       ANDROID_CI_GRADLE_JVMARGS: '-Xmx12g -Xss2m -Dfile.encoding=UTF-8'
       ANDROID_CI_KOTLIN_JVMARGS: '-Xmx10g -Xss2m'
+      PERSONA_TERMINAL_VT_JOBS: '8'
     outputs:
       commit: ${{ steps.source.outputs.commit }}
     steps:
@@ -97,23 +98,39 @@ jobs:
           fi
           printf 'rust=%s\n' "$has_rust" >> "$GITHUB_OUTPUT"
 
-          # Only unit-test lanes execute Robolectric. Robolectric 4.x resolves android-all-instrumented
-          # and nativeruntime-dist-compat (not legacy android-all); require verified jars for API 35 and 36.
+          # Only unit-test lanes execute Robolectric. Robolectric 4.17 resolves android-all-instrumented
+          # and nativeruntime-dist-compat (not legacy android-all); require exact pinned Robolectric 4.17 jars
+          # for API 30, 31, 35, 36, and 37 (a runner image may preinstall another API 37 revision).
           needs_robolectric=false
           case "$LANE" in
-            test-*|core-alone-test) needs_robolectric=true ;;
+            test-*|core-alone-test|hub-edition-*) needs_robolectric=true ;;
           esac
           has_robolectric=false
           if [[ "$needs_robolectric" != true ]]; then
             has_robolectric=true
           elif [[ -d "$HOME/.m2/repository/org/robolectric/android-all-instrumented" &&
                   -d "$HOME/.m2/repository/org/robolectric/nativeruntime-dist-compat" ]] &&
-               find "$HOME/.m2/repository/org/robolectric/android-all-instrumented" -name 'android-all-instrumented-15-robolectric-*.jar' -size +1M -print -quit | grep -q . &&
-               find "$HOME/.m2/repository/org/robolectric/android-all-instrumented" -name 'android-all-instrumented-16-robolectric-*.jar' -size +1M -print -quit | grep -q . &&
+               find "$HOME/.m2/repository/org/robolectric/android-all-instrumented" -name 'android-all-instrumented-11-robolectric-6757853-i7.jar' -size +1M -print -quit | grep -q . &&
+               find "$HOME/.m2/repository/org/robolectric/android-all-instrumented" -name 'android-all-instrumented-12-robolectric-7732740-i7.jar' -size +1M -print -quit | grep -q . &&
+               find "$HOME/.m2/repository/org/robolectric/android-all-instrumented" -name 'android-all-instrumented-15-robolectric-13954326-i7.jar' -size +1M -print -quit | grep -q . &&
+               find "$HOME/.m2/repository/org/robolectric/android-all-instrumented" -name 'android-all-instrumented-16-robolectric-13921718-i7.jar' -size +1M -print -quit | grep -q . &&
+               find "$HOME/.m2/repository/org/robolectric/android-all-instrumented" -name 'android-all-instrumented-17-robolectric-15733970-i7.jar' -size +1M -print -quit | grep -q . &&
                find "$HOME/.m2/repository/org/robolectric/nativeruntime-dist-compat" -name 'nativeruntime-dist-compat-*.jar' -size +1M -print -quit | grep -q .; then
             has_robolectric=true
           fi
           printf 'robolectric=%s\n' "$has_robolectric" >> "$GITHUB_OUTPUT"
+
+          needs_terminal_vt=false
+          case "$LANE" in
+            build-checks|test-core-module|test-feature-other) needs_terminal_vt=true ;;
+          esac
+          printf 'needs_terminal_vt=%s\n' "$needs_terminal_vt" >> "$GITHUB_OUTPUT"
+
+          needs_hub_go=false
+          case "$LANE" in
+            hub-edition-*) needs_hub_go=true ;;
+          esac
+          printf 'needs_hub_go=%s\n' "$needs_hub_go" >> "$GITHUB_OUTPUT"
 
           # When the runner already has the Gradle 9.8.2 wrapper and remote HTTP build-cache init script,
           # skip setup-gradle's heavy multi-minute full-home cache restore/post-save and restore only
@@ -165,8 +182,8 @@ jobs:
           # When cluster-internal remote HTTP Build Cache is active, disable setup-gradle's slow full-home
           # cache packing/cleanup and rely on the remote build cache + lightweight modules-2 JAR cache.
           cache-disabled: ${{ steps.preinstalled.outputs.remote_gradle_cache == 'true' }}
-          # Only a manual main run may populate fallback setup-gradle caches; PRs and other refs only restore.
-          cache-read-only: ${{ github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/main' }}
+          # Only a main run may populate fallback setup-gradle caches; PRs and other refs only restore.
+          cache-read-only: ${{ (github.event_name != 'workflow_dispatch' && github.event_name != 'push') || github.ref != 'refs/heads/main' }}
       - name: Restore public Robolectric runtime dependencies
         id: robolectric
         if: steps.preinstalled.outputs.robolectric != 'true'
@@ -177,22 +194,79 @@ jobs:
             ~/.m2/repository/org/robolectric/android-all
             ~/.m2/repository/org/robolectric/android-all-instrumented
             ~/.m2/repository/org/robolectric/nativeruntime-dist-compat
-          key: ${{ runner.os }}-robolectric-v1-${{ matrix.lane }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-robolectric-v2-${{ matrix.lane }}-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
           # Another lane's entry, or one saved under an old lane name, holds the same public jars: better than a download.
           restore-keys: |
-            ${{ runner.os }}-robolectric-v1-${{ matrix.lane }}-
-            ${{ runner.os }}-robolectric-v1-
+            ${{ runner.os }}-robolectric-v2-${{ matrix.lane }}-
+            ${{ runner.os }}-robolectric-v2-
+      - name: Prefetch pinned Robolectric API 37 jar from Google Maven Central mirror when missing
+        if: steps.preinstalled.outputs.robolectric != 'true'
+        run: |
+          set -euo pipefail
+          ver='17-robolectric-15733970-i7'
+          dir="$HOME/.m2/repository/org/robolectric/android-all-instrumented/$ver"
+          jar="$dir/android-all-instrumented-$ver.jar"
+          if [[ -s "$jar" ]]; then
+            exit 0
+          fi
+          mkdir -p "$dir"
+          base="https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented/$ver"
+          for ext in pom pom.sha512 jar jar.sha512; do
+            curl -fsSL --retry 3 --connect-timeout 20 --max-time 180 \
+              -o "$dir/android-all-instrumented-$ver.$ext" \
+              "$base/android-all-instrumented-$ver.$ext"
+          done
+          expected=$(tr -d ' \r\n' < "$dir/android-all-instrumented-$ver.jar.sha512")
+          actual=$(sha512sum "$jar" | awk '{print $1}')
+          [[ "$actual" == "$expected" ]]
+      - name: Restore Terminal VT artifact cache
+        id: terminal-vt-cache
+        if: steps.preinstalled.outputs.needs_terminal_vt == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          # Only content-addressed Ghostty static archives produced by build_support.py; inputs are verified by SHA-256.
+          path: ~/.cache/persona/terminal-vt/artifacts
+          key: ${{ runner.os }}-${{ runner.arch }}-terminal-vt-artifacts-v1-${{ matrix.lane == 'build-checks' && 'android' || 'host' }}-${{ hashFiles('native/terminal-vt/upstream.json', 'native/terminal-vt/patches/*.patch', 'native/terminal-vt/scripts/build_support.py') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-terminal-vt-artifacts-v1-${{ matrix.lane == 'build-checks' && 'android' || 'host' }}-
+      - name: Restore Go module and build cache for hub edition checks
+        id: hub-go-cache
+        if: steps.preinstalled.outputs.needs_hub_go == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: android-hub-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.lane }}-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-${{ hashFiles('server/**/*.go', 'sdk/go/**/*.go') }}
+          restore-keys: |
+            android-hub-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.lane }}-${{ hashFiles('server/go.sum', 'sdk/go/go.sum') }}-
+            android-hub-go-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.lane }}-
+            android-hub-go-v1-${{ runner.os }}-${{ runner.arch }}-
       - name: Android checks
         id: checks
         run: scripts/ci/android.sh --lane '${{ matrix.lane }}' --profile
+      - name: Save Terminal VT artifact cache
+        if: success() && steps.preinstalled.outputs.needs_terminal_vt == 'true' && (matrix.lane == 'build-checks' || matrix.lane == 'test-core-module') && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && steps.terminal-vt-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/persona/terminal-vt/artifacts
+          key: ${{ steps.terminal-vt-cache.outputs.cache-primary-key }}
+      - name: Save Go module and build cache for hub edition checks
+        if: success() && steps.preinstalled.outputs.needs_hub_go == 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && steps.hub-go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: ${{ steps.hub-go-cache.outputs.cache-primary-key }}
       - name: Save lightweight Gradle dependency JAR cache
-        if: success() && steps.preinstalled.outputs.remote_gradle_cache == 'true' && matrix.lane == 'build-checks' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.gradle-deps.outputs.cache-hit != 'true'
+        if: success() && steps.preinstalled.outputs.remote_gradle_cache == 'true' && matrix.lane == 'build-checks' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && steps.gradle-deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: ~/.gradle/caches/modules-2/files-2.1
           key: ${{ steps.gradle-deps.outputs.cache-primary-key }}
       - name: Save public Robolectric runtime dependencies
-        if: success() && steps.preinstalled.outputs.robolectric != 'true' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && steps.robolectric.outputs.cache-hit != 'true'
+        if: success() && steps.preinstalled.outputs.robolectric != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && steps.robolectric.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |

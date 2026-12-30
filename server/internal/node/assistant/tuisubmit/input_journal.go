@@ -163,6 +163,10 @@ func (j *InputJournal) load() error {
 func (j *InputJournal) Quarantined() bool { return j.quarantined }
 
 func writeTUIInputFile(path string, data []byte) error {
+	return publishInputFile(path, data, os.Rename)
+}
+
+func publishInputFile(path string, data []byte, publish func(string, string) error) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".input-*")
 	if err != nil {
@@ -173,7 +177,7 @@ func writeTUIInputFile(path string, data []byte) error {
 	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
+	if err := publish(f.Name(), path); err != nil {
 		return err
 	}
 	return secretkey.SyncDir(dir)
@@ -327,13 +331,13 @@ func (j *InputJournal) recover(ctx context.Context, gone func(InputPane) bool) (
 			verdicts[i].read, verdicts[i].cancelled, verdicts[i].queued = in.inspect()
 		}
 		if in.Status == tuiInputRead || verdicts[i].read != "" {
-			if sent := in.readSent(); sent.After(lastRead) {
-				lastRead = sent
+			if order := in.readOrder(); order.After(lastRead) {
+				lastRead = order
 			}
 		}
 	}
 	// A message never goes in after a newer one that was read.
-	late := func(in tuiPendingInput) bool { return j.passed(in) || in.Sent.Before(lastRead) }
+	late := func(in tuiPendingInput) bool { return j.passed(in) || in.orderTime().Before(lastRead) }
 	var retry []tuiPendingInput
 	for i, in := range next {
 		if in.Status != "" {
@@ -407,7 +411,7 @@ func (in tuiPendingInput) after(prior tuiPendingInput) tuiPendingInput {
 	}
 	in.Earlier = slices.Clone(prior.Earlier)
 	if !prior.Waiting {
-		typed := tuiPendingInput{ID: prior.ID, Token: prior.Token, Sent: prior.Sent, Path: prior.Path, Offset: prior.Offset, Anchor: prior.Anchor}
+		typed := tuiPendingInput{ID: prior.ID, Token: prior.Token, Sent: prior.Sent, Order: prior.Order, Path: prior.Path, Offset: prior.Offset, Anchor: prior.Anchor}
 		in.Earlier = slices.Insert(in.Earlier, 0, typed)
 	}
 	in.Earlier = in.Earlier[:min(len(in.Earlier), earlierKeep)]
@@ -439,22 +443,22 @@ func (in tuiPendingInput) inspect() (read string, cancelled, queued bool) {
 	return read, cancelled, queued
 }
 
-// readSent is when the newest attempt of the read in that has a model input row was sent. It is the last send when the
-// transcript does not tell, also of a newer attempt only.
-func (in tuiPendingInput) readSent() time.Time {
+// Use the recovery order of the newest attempt known to have been read.
+// If its transcript is unavailable, conservatively use the last attempt.
+func (in tuiPendingInput) readOrder() time.Time {
 	if len(in.Earlier) == 0 {
-		return in.Sent
+		return in.orderTime()
 	}
 	for _, attempt := range slices.Insert(slices.Clone(in.Earlier), 0, in) { // newest first
 		read, _, _, checked := attempt.inspectAttempt()
 		if read != "" {
-			return attempt.Sent
+			return attempt.orderTime()
 		}
 		if !checked && !attempt.Waiting { // it can have been read; one never typed cannot
 			break
 		}
 	}
-	return in.Sent
+	return in.orderTime()
 }
 
 type inputEvidence struct {

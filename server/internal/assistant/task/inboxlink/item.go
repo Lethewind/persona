@@ -67,7 +67,7 @@ func Texts(it *record.InboxItem) []string {
 
 // PRs is which PRs the item is about (taskapp.InboxItemPRs): a mail's by its text (Texts), any other's by its links.
 func PRs(it *record.InboxItem) (prs []string, own bool) {
-	return SubjectOf(it).PRs()
+	return subjectOf(it).PRs()
 }
 
 // inputs is what links the item to a task; an item about PRs (PRs) links by those PRs alone.

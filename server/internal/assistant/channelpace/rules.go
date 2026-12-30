@@ -62,8 +62,12 @@ func RewindLastAnswer(a *channel.Ask) {
 // takeBack puts back what an answer changes on a, for one that is not kept. Which card a is for stays unwritten: whoever
 // dropped a reads that without the lock.
 func takeBack(a *channel.Ask) (undo func()) {
+	gen := a.OwnerGeneration
 	answers, step, at, text, message := maps.Clone(a.Answers), a.Step, a.At, a.Text, a.MessageID
-	return func() { a.Answers, a.Step, a.At, a.Text, a.MessageID = answers, step, at, text, message }
+	return func() {
+		a.OwnerGeneration = gen
+		a.Answers, a.Step, a.At, a.Text, a.MessageID = answers, step, at, text, message
+	}
 }
 
 // LastBaseCursor picks the tail cursor for a conversation. When the runtime

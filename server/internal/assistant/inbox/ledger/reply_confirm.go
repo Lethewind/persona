@@ -403,7 +403,7 @@ func (c *Confirmation) choose(ctx context.Context) (record.InboxItem, error) {
 	if c.req.sender == "" {
 		return c.look(ctx)
 	}
-	to, ok := record.ReplyDestinationOf(c.it)
+	to, ok := c.b.ReplyDestination(c.it)
 	if !ok || !record.PlainReply(c.it, c.g) {
 		return c.refuse(record.ErrInvalidSender)
 	}
@@ -456,14 +456,14 @@ func (c *Confirmation) SendAs(ctx context.Context, t *record.ReplyTransport) (re
 }
 
 func (c *Confirmation) sameDestination() bool {
-	to, ok := record.ReplyDestinationOf(c.it)
+	to, ok := c.b.ReplyDestination(c.it)
 	return ok && to == *c.destination
 }
 
 // look asks which messages went out to the item's chat since the draft was written, when they could replace it.
 func (c *Confirmation) look(ctx context.Context) (record.InboxItem, error) {
 	if c.replaceable() && !c.delivered {
-		if chat := record.TargetKeyOf(c.it); chat.Valid() {
+		if chat := c.b.TargetKey(c.it); chat.Valid() {
 			c.chat, c.draftSeq, c.seqKnown = &chat, c.g.DraftSeq, c.g.DraftSeqKnown
 			c.b.mu.Unlock()
 			return record.InboxItem{}, nil
@@ -506,7 +506,7 @@ func (c *Confirmation) SentSince(ctx context.Context, f record.SendFacts) (recor
 		return c.refuse(record.ErrSuggestionStale)
 	}
 	if !f.Empty() && c.replaceable() {
-		if chat := record.TargetKeyOf(it); chat.Valid() && chat.ChatOnly() == c.chat.ChatOnly() {
+		if chat := b.TargetKey(it); chat.Valid() && chat.ChatOnly() == c.chat.ChatOnly() {
 			alone := f.Direct(it) && b.countLocked(func(o *record.InboxItem) bool { return f.Reach(it, o) }) == 1
 			if d, answered := f.Answer(it, c.g, false, alone); answered {
 				w := BeginWrite(it)

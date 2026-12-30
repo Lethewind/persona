@@ -4,7 +4,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { chatLines } from "../../lib/turns";
 import type { Item } from "../../lib/types";
 
@@ -14,6 +14,7 @@ vi.mock("../../lib/api", async (importOriginal) => ({ ...(await importOriginal<t
 const { EngineSwitchDivider, engineSwitchLabel } = await import("./EngineSwitchDivider");
 const { SegmentView } = await import("./SegmentView");
 const { forgetExpanded } = await import("./expanded");
+const { preloadAfterPaint } = await import("../after-paint");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const HANDOFF = "## Conversation so far\nThe user asked for a login page.";
@@ -21,6 +22,9 @@ const block = (attrs: string, text = HANDOFF) => `<persona-context kind="engine-
 const user = (seq: number, text: string, extra: Partial<Item> = {}): Item => ({ id: `u${seq}#0`, seq, role: "user", kind: "text", text, ...extra });
 const said = (seq: number, text: string): Item => ({ id: `a${seq}#0`, seq, role: "assistant", kind: "text", text, model: "gpt-5.5" });
 const sw = (extra = {}) => ({ from: "claude", to: "codex", model: "gpt-5.5", resumed: false, text: HANDOFF, ...extra });
+
+// SegmentView draws the divider from its after-paint chunk
+beforeAll(async () => { await preloadAfterPaint(); });
 
 let host: HTMLDivElement;
 let root: Root;

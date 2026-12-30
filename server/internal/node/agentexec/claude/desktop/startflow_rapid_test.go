@@ -3,26 +3,11 @@ package desktop
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"pgregory.net/rapid"
 )
-
-// scriptClock is a deterministic clock for the deadline loops. Its Sleep
-// advances the clock instantly; the tests never block on wall time.
-type scriptClock struct{ now time.Time }
-
-func (c *scriptClock) Now() time.Time { return c.now }
-
-func (c *scriptClock) Sleep(ctx context.Context, d time.Duration) error {
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	default:
-	}
-	c.now = c.now.Add(d)
-	return nil
-}
 
 // firstNonEmpty mirrors cmp.Or for the independent oracle.
 func firstNonEmpty(values ...string) string {
@@ -111,38 +96,40 @@ func TestRapidDesktopOpenReadiness(t *testing.T) {
 	})
 }
 
-// TestRapidDesktopAwaitIndex drives the deadline poll loop with a scripted
-// clock and a scripted index appearance, comparing to a hand-written oracle.
+// TestRapidDesktopAwaitIndex drives the deadline poll loop on virtual
+// time and a scripted index appearance, comparing to a hand-written oracle.
 // No real time is consumed.
 func TestRapidDesktopAwaitIndex(t *testing.T) {
-	rapid.Check(t, func(rt *rapid.T) {
-		timeoutMs := rapid.Int64Range(1, 5000).Draw(rt, "timeoutMs")
-		intervalMs := rapid.Int64Range(1, 500).Draw(rt, "intervalMs")
-		// flipAt is the 1-based poll check on which the index first appears; a
-		// large value means it never appears before the deadline.
-		flipAt := rapid.IntRange(1, 40).Draw(rt, "flipAt")
-
-		timeout := time.Duration(timeoutMs) * time.Millisecond
-		interval := time.Duration(intervalMs) * time.Millisecond
-
-		clock := &scriptClock{now: time.Unix(1_700_000_000, 0).UTC()}
-		checks := 0
-		has := func() bool {
-			checks++
-			return checks >= flipAt
-		}
-		got := desktopNewAwaitIndex(context.Background(), timeout, interval, clock, has)
-
-		// Oracle replicating the exact check -> deadline -> sleep order.
-		want := oracleAwaitIndex(timeout, interval, flipAt)
-		if got != want {
-			rt.Fatalf("awaited = %v, want %v (timeout=%dms interval=%dms flipAt=%d checks=%d)",
-				got, want, timeoutMs, intervalMs, flipAt, checks)
-		}
-	})
+	rapid.Check(t, func(rt *rapid.T) { checkAwaitIndex(t, rt) })
 }
 
-// oracleAwaitIndex is the independent model of DesktopNewAwaitIndex.
+func checkAwaitIndex(t *testing.T, rt *rapid.T) {
+	timeoutMs := rapid.Int64Range(1, 5000).Draw(rt, "timeoutMs")
+	intervalMs := rapid.Int64Range(1, 500).Draw(rt, "intervalMs")
+	// flipAt is the 1-based poll check on which the index first appears; a
+	// large value means it never appears before the deadline.
+	flipAt := rapid.IntRange(1, 40).Draw(rt, "flipAt")
+
+	timeout := time.Duration(timeoutMs) * time.Millisecond
+	interval := time.Duration(intervalMs) * time.Millisecond
+
+	checks := 0
+	has := func() bool {
+		checks++
+		return checks >= flipAt
+	}
+	got := false
+	synctest.Test(t, func(*testing.T) { got = awaitIndex(context.Background(), timeout, interval, has) })
+
+	// Oracle replicating the exact check -> deadline -> sleep order.
+	want := oracleAwaitIndex(timeout, interval, flipAt)
+	if got != want {
+		rt.Fatalf("awaited = %v, want %v (timeout=%dms interval=%dms flipAt=%d checks=%d)",
+			got, want, timeoutMs, intervalMs, flipAt, checks)
+	}
+}
+
+// oracleAwaitIndex is the independent model of awaitIndex.
 func oracleAwaitIndex(timeout, interval time.Duration, flipAt int) bool {
 	now := time.Time{}
 	deadline := now.Add(timeout)
@@ -162,10 +149,9 @@ func oracleAwaitIndex(timeout, interval time.Duration, flipAt int) bool {
 // TestDesktopAwaitIndexContextCanceled proves an injected ctx cancellation ends
 // the loop without waiting out the deadline.
 func TestDesktopAwaitIndexContextCanceled(t *testing.T) {
-	clock := &scriptClock{now: time.Unix(1_700_000_000, 0).UTC()}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if desktopNewAwaitIndex(ctx, time.Hour, time.Second, clock, func() bool { return false }) {
+	if awaitIndex(ctx, time.Hour, time.Second, func() bool { return false }) {
 		t.Fatal("canceled context must not report import")
 	}
 }

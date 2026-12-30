@@ -53,16 +53,14 @@ func TestTerminalWatchUsesDefaultPaceForLegacyOrUnknownProfile(t *testing.T) {
 				defer cancel()
 
 				h := &fakePacingHost{streams: make(chan func(host.Frame), 2)}
-				d := newTestTermDeps("")
-				d.connCtx = ctx
+				d := newTestTerminals("")
 				d.hosts = []host.Host{h}
 				d.paneOf["s1"] = "w1:p1"
-				d.streamer = h
 				events := make(chan recordedTermEvent, 8)
 				d.onFrame = func(ev recordedTermEvent) { events <- ev }
 				d.onEnd = func(ev recordedTermEvent) { events <- ev }
 
-				out, err := NewManager(d).WatchWithOutput(ctx, "s1", nil, tc.pace, nil)
+				out, err := d.manager().WatchWithOutput(ctx, "s1", nil, tc.pace, nil)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -106,7 +104,7 @@ func TestTerminalWatchUsesDefaultPaceForLegacyOrUnknownProfile(t *testing.T) {
 				default:
 					t.Fatal("missing first full frame")
 				}
-				d.SetTermStream("s1", nil)
+				d.streams.Unwatch("s1")
 				synctest.Wait()
 			})
 		})

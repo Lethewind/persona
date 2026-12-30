@@ -116,7 +116,7 @@ func (b subscriptionHost) rules(src *subscriptionsui.Builtin) {
 		}
 		return
 	}
-	if src.ID == "larkcli" {
+	if rules, ok := h.InboxSourceRules(src.ID); ok && rules.InboxTriageRules() {
 		var o struct {
 			Rules string `json:"triage_rules"`
 		}
@@ -153,7 +153,8 @@ func (b subscriptionHost) SetRules(ctx context.Context, id, rules string) error 
 		_, err = change.apply(ctx, nil)
 		return err
 	}
-	if id != "larkcli" {
+	sourceRules, ok := h.InboxSourceRules(id)
+	if !ok || !sourceRules.InboxTriageRules() {
 		return errors.New("this source has no triage rules of its own")
 	}
 	edit := func(before json.RawMessage) (json.RawMessage, error) {

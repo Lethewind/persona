@@ -1,17 +1,19 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
@@ -73,9 +75,6 @@ var (
 	codexDialogPause = time.Second
 )
 
-// errCodexBoxLate: Codex runs in the new tab but its input box did not come up in time.
-var errCodexBoxLate = errors.New("codex box late")
-
 // codexLoadingRE: Codex 0.153 draws its input box before its model is known ("model:     loading" in the header).
 var codexLoadingRE = codexask.LoadingRE
 
@@ -83,23 +82,20 @@ var codexLoadingRE = codexask.LoadingRE
 // shows the pane working meanwhile.
 func codexBusyStarting(text string) bool { return codexask.BusyStarting(text) }
 
-// waitCodexBox and waitCodexThread share the same start checks and review handoff.
+// waitCodexBox waits for the input box of the Codex that a start opened in pane.
 func (n *Node) waitCodexBox(ctx context.Context, pane string, maxWait time.Duration, exit ...*paneStartExit) error {
-	p := n.codexWaitPorts(ctx, exit)
-	return codexstart.WaitBox(ctx, pane, maxWait, p, n.answerCodexStartDialog, errCodexBoxLate, adoptedPane(ctx) != nil,
-		func(code, message string, args i18n.Args) error { return refusal(code, message, args) })
+	return n.codexStartWait(pane, codexStartPoll, maxWait, exit...).Box(ctx, adoptedPane(ctx) != nil)
 }
 
-// answerCodexStartDialog answers what Codex shows before its input box as the user would for a start they asked for:
-// the folder is trusted (they chose it), an update offer is skipped — with Skip's own key only, never enter, which
-// would take the highlighted "Update now" and run the installer. true when it pressed a key.
+// answerCodexStartDialog answers what Codex shows before its input box (codexstart.DialogKeys); true when it did.
 func (n *Node) answerCodexStartDialog(ctx context.Context, pane, text string) bool {
-	if d, keys := matchStartDialog(codexStartDialogs, text, startDialogPolicy{}); d != nil { // startdialogs.go
-		_ = n.sendKeys(ctx, pane, keys...)
-		_ = sleepCtx(ctx, codexDialogPause)
-		return true
+	keys := codexstart.DialogKeys(text)
+	if keys == nil {
+		return false
 	}
-	return false
+	_ = n.sendKeys(ctx, pane, keys...)
+	_ = sleepCtx(ctx, codexDialogPause)
+	return true
 }
 
 // openCodexWait makes the waiting row of a Codex the start opened with no message and answers with it.
@@ -271,22 +267,29 @@ func (n *Node) newCodexThreads(w *panes.Wait, held codexHeld) []newThread {
 			}
 			return "", false
 		}, localpath.SameDir)
-	var lazy []codexask.LazyThread
-	scanBy := time.Now().Add(n.codexHomeListBudget())
-	for _, home := range n.codexRolloutHomes(w.Pane()) {
-		for _, r := range n.firstMessageRollouts(home, scanBy) {
-			h, path, rawID := home, r.path, r.id // bind per iteration for the deferred ports
-			lazy = append(lazy, codexask.NewLazyThread(r.cwd, r.mtime, r.sub,
-				func() (time.Time, string) { return codexThreadStart(path) },
-				func() string { return n.codexPublicID(h, rawID) }))
-		}
-	}
-	selected := codexask.SelectNewLazyThreads(lazy, filter)
+	selected := codexask.SelectNewLazyThreads(slices.Collect(n.recentCodexThreads(w.Pane())), filter)
 	out := make([]newThread, 0, len(selected))
 	for _, t := range selected {
 		out = append(out, newThread{id: t.ID(), first: t.First(), began: t.Began()})
 	}
 	return out
+}
+
+// recentCodexThreads are the recent rollouts of the Codex homes pane may write to. A rollout is read, and its public id
+// registered, only when a rule asks.
+func (n *Node) recentCodexThreads(pane string) iter.Seq[codexask.LazyThread] {
+	return func(yield func(codexask.LazyThread) bool) {
+		scanBy := time.Now().Add(n.codexHomeListBudget())
+		for _, home := range n.codexRolloutHomes(pane) {
+			for _, r := range n.firstMessageRollouts(home, scanBy) {
+				if !yield(codexask.NewLazyThread(r.cwd, r.mtime, r.sub,
+					func() (time.Time, string) { return codexThreadStart(r.path) },
+					func() string { return n.codexPublicID(home, r.id) })) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // codexWaitThread is the thread rules 1 and 2 give a waiting row, and which rule; "" for none. The matching rules
@@ -373,12 +376,12 @@ func (n *Node) codexLookLocked(w *panes.Wait) *codexLook {
 }
 
 // codexWaitScanEvery: with no new thread in a waiting row's directory and none named by herdr, the Codex processes
-// are scanned only every this many looks (a row may wait for hours; a scan lists every process's environment). A
+// are Scanned only every this many looks (a row may wait for hours; a scan lists every process's environment). A
 // thread rule 1 finds with no new rollout is an older one the user resumed in that Codex.
 const codexWaitScanEvery = 15
 
 // lookForCodexThreadsOnce is one look: each row whose thread rule 1 or 2 knows is attached, then rule 4 over the
-// rest; a row whose pane runs no codex any more goes. The processes are scanned when a row has a thread to find or
+// rest; a row whose pane runs no codex any more goes. The processes are Scanned when a row has a thread to find or
 // full says so.
 func (n *Node) lookForCodexThreadsOnce(ctx context.Context, waits []*panes.Wait, full bool) {
 	var live []*panes.Wait
@@ -765,8 +768,8 @@ func (n *Node) sendFirstCodexCall(ctx context.Context, w *panes.Wait, params jso
 	out := map[string]any{"ok": true}
 	if s != nil && s.SessionID != w.ID() {
 		out["session"] = s
-		if opts.ClientMsgID != "" && n.echoes.expect(echoRecord{SessionID: s.SessionID, ClientMsgID: opts.ClientMsgID, Text: text, Source: meta.Source, SentAt: sent}) {
-			if cur, ok := n.echoes.record(s.SessionID, opts.ClientMsgID); ok {
+		if opts.ClientMsgID != "" && n.echoes.Expect(transcriptindex.EchoRecord{SessionID: s.SessionID, ClientMsgID: opts.ClientMsgID, Text: text, Source: meta.Source, SentAt: sent}) {
+			if cur, ok := n.echoes.Record(s.SessionID, opts.ClientMsgID); ok {
 				n.notifyEcho(cur)
 			}
 		}

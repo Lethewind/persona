@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Map literal Gradle project includes to sixteen balanced CI lanes with disjoint, exhaustive lint and unit tests."""
+"""Map literal Gradle project includes to seventeen balanced CI lanes with disjoint, exhaustive lint and unit tests."""
 import argparse
 from pathlib import Path
 import re
 import sys
 
 # Each lane is one Gradle invocation, so the upstream tasks its parts share run once per lane. The parts are
-# balanced by measured task time across sixteen concurrent lanes to keep the warm critical path <=5 minutes:
+# balanced by measured task time across seventeen concurrent lanes to keep the warm critical path <=5 minutes:
 # five disjoint Android lint lanes, debug APK plus module guard and parallel Python checkers, seven disjoint
 # unit-test lanes isolating the heaviest Robolectric modules, split empty-module-list test and lint lanes, and
-# the disposable real-hub client lane.
+# two parallel disposable real-hub client lanes (core-only and full).
 PARTS = {
     "lint-core-module": ("lint-core", "lint-module"),
     "lint-feature-heavy": ("lint-feature-heavy",),
@@ -26,7 +26,8 @@ PARTS = {
     "test-platform-spacepro": ("platform-other",),
     "core-alone-test": (),
     "core-alone-lint": (),
-    "hub-editions": (),
+    "hub-edition-core-only": (),
+    "hub-edition-full": (),
 }
 LANES = ("full", *PARTS)
 HEAVY_LINT_FEATURES = (":feature:chat", ":feature:settings")

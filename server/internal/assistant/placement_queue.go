@@ -736,7 +736,9 @@ func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int
 		for i, c := range candidates {
 			ids[i] = c.ID
 		}
-		res := placementrank.RunDefaultCandidateFallback(pctx, ids, isSharedLimitErr, func(machineID string) (placementrank.AssignFailureOutcome, error) { return assignCandidate(pctx, machineID, 0) })
+		res := placementrank.RunDefaultCandidateFallback(pctx, ids, isSharedLimitErr, func(machineID string) (placementrank.AssignFailureOutcome, error) {
+			return assignCandidate(pctx, machineID, 0)
+		})
 		if res.Assigned() || res.ParentCanceled() || res.VersionConflict() {
 			return
 		}

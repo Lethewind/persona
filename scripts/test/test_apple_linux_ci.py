@@ -46,6 +46,7 @@ class AppleLinuxCITests(unittest.TestCase):
             "run_swift_package PersonaWire",
             "run_swift_package PersonaAppCore",
             "run_swift_package PersonaSettings",
+            "run_swift_package PersonaChat 300",
             "run_swift_package PersonaAgentSwitch",
             "run_swift_package PersonaIntegrations",
             "run_swift_package TasksKernel",

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Code that moved out of the Apple host into a Swift package does not flow back (#7891, #7895, #49263, #49264, #50042).
+"""Code that moved out of the Apple host into a Swift package does not flow back (#7891, #7895, #49263, #49264, #50042, #49348).
 
 Each group of files that moves adds its names here: the file may not reappear in its original directory,
 and no Swift file in the app or extensions may define the moved types again.
@@ -24,6 +24,12 @@ MOVED = {
         ["CoalescedRefresh.swift", "HintWindow.swift"],
         [],
         ["CoalescedRefresh", "HintWindow"],
+    ),
+    ("PersonaChat", "PersonaChat"): (
+        "Persona/Views/Chat",
+        ["ComposerBannerCoordinator.swift"],
+        [],
+        ["ComposerBannerCoordinator", "ComposerAdvisoryBanner"],
     ),
     ("PersonaClientInfo", "PersonaClientInfo"): (
         "Shared",
@@ -108,6 +114,18 @@ class MovedCodeStaysMoved(unittest.TestCase):
         self.assertIn('@testable import Persona', selection_tests.splitlines())
         self.assertIn('struct DataChartSelectionTests', selection_tests)
         self.assertFalse((tests.parent / selection.name).exists())
+
+    def test_chat_composer_and_its_tests_use_the_package_directly(self):
+        self.assertFalse((APPLE / 'Shared/ComposerBannerCoordinator.swift').exists())
+        self.assertFalse((APPLE / 'PersonaTests/ComposerBannerCoordinatorTests.swift').exists())
+        suite = APPLE / 'Packages/PersonaChat/Tests/PersonaChatTests/ComposerBannerCoordinatorTests.swift'
+        code = blank(suite.read_text())
+        self.assertRegex(code, r'(?m)^\s*(?:@testable\s+)?import\s+PersonaChat\s*$')
+        self.assertNotRegex(code, r'\bimport\s+Persona\b')
+        self.assertIn('struct ComposerBannerCoordinatorTests', code)
+        host = blank((APPLE / 'Persona/Views/Chat/ChatComposerHost.swift').read_text())
+        self.assertRegex(host, r'(?m)^\s*import\s+PersonaChat\s*$')
+        self.assertIn('ComposerBannerCoordinator.advisory', host)
 
     def test_types_are_not_defined_again(self):
         owners = {t: target for (_, target), (_, _, _, types) in MOVED.items() for t in types}

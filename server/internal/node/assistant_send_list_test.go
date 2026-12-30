@@ -127,7 +127,7 @@ func TestAssistantSendWithAOnceIDGoesOnce(t *testing.T) {
 	if got := strings.Count(interjectLog(t), "relayed once"); got != 1 {
 		t.Fatalf("a message sent three times under one id was written %d times, want once", got)
 	}
-	if n.echoes.known(id) {
+	if n.echoes.Known(id) {
 		t.Fatal("a once_id was recorded to tie a line to: the relayed line would read as the owner's")
 	}
 	joined := "\n" + `{"session_id":"` + id + `","once_id":"relay-1","process":"P","turn":1,"joined":true}`

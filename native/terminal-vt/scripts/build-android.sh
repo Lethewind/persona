@@ -74,12 +74,50 @@ REPORTS=$(cd "$REPORTS" && pwd -P)
   fail "packaged libraries, symbols and reports need distinct output roots"
 
 LIBRARY=libpersona_terminal_vt.so
+# Build Ghostty static archives concurrently when multiple ABIs are requested and jobs > 2 on high-core hosts.
+# Each ABI builds in its own temporary subdirectory and publishes through build_support.py's cache lock.
+archives=()
+jobs_setting=${PERSONA_TERMINAL_VT_JOBS:-2}
+if [[ ${#ABIS[@]} -gt 1 && $jobs_setting =~ ^[0-9]+$ && $jobs_setting -gt 2 ]]; then
+  archive_pids=()
+  archive_files=()
+  per_abi_jobs=$(( (jobs_setting + ${#ABIS[@]} - 1) / ${#ABIS[@]} ))
+  for index in "${!ABIS[@]}"; do
+    abi=${ABIS[$index]}
+    target=${targets[$index]}
+    printf 'persona-terminal-vt-android: building %s (NDK %s, API %s)\n' "$abi" "$NDK_VERSION" "$API"
+    out_file="$VT_TMP/archive-$abi.path"
+    archive_files+=("$out_file")
+    (
+      export PERSONA_TERMINAL_VT_JOBS="$per_abi_jobs"
+      vt_build "$target.$API" false > "$out_file"
+    ) &
+    archive_pids+=("$!")
+  done
+  archive_failed=0
+  for index in "${!archive_pids[@]}"; do
+    if ! wait "${archive_pids[$index]}"; then
+      archive_failed=1
+    fi
+  done
+  [[ $archive_failed -eq 0 ]] || fail "Ghostty VT archive build failed"
+  for out_file in "${archive_files[@]}"; do
+    archives+=("$(cat "$out_file")")
+  done
+else
+  for index in "${!ABIS[@]}"; do
+    abi=${ABIS[$index]}
+    target=${targets[$index]}
+    printf 'persona-terminal-vt-android: building %s (NDK %s, API %s)\n' "$abi" "$NDK_VERSION" "$API"
+    # Retain Ghostty and wrapper symbols in the raw ELF. Strip only the packaged copy.
+    archives+=("$(vt_build "$target.$API" false)")
+  done
+fi
+
 for index in "${!ABIS[@]}"; do
   abi=${ABIS[$index]}
   target=${targets[$index]}
-  printf 'persona-terminal-vt-android: building %s (NDK %s, API %s)\n' "$abi" "$NDK_VERSION" "$API"
-  # Retain Ghostty and wrapper symbols in the raw ELF. Strip only the packaged copy.
-  archive=$(vt_build "$target.$API" false)
+  archive=${archives[$index]}
   raw="$VT_TMP/symbols/$abi/$LIBRARY"
   stripped="$VT_TMP/jni/$abi/$LIBRARY"
   mkdir -p "$(dirname "$raw")" "$(dirname "$stripped")"

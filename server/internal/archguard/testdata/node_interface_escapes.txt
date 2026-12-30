@@ -16,10 +16,6 @@ agentexec/modelpool.UpdatePorts.GuestPolicy any-result
 agentexec/modelpool.UpdatePorts.InboxRuntimePolicy any-result
 agentexec/modelpool.UpdatePorts.OwnerOf any-result
 agentexec/modelpool.UpdatePorts.SessionProc any-result
-agentexec/termhost/herdr.ResumeDeps.LockNode lock-method
-agentexec/termhost/herdr.ResumeDeps.ResumeLock lock-method
-agentexec/termhost/herdr.ResumeDeps.UnlockNode lock-method
-agentexec/termhost/herdr.StartDeps.LockDir lock-method
 assistant.GateDeps.EditableCall any-result
 assistant.GateDeps.LockSkills lock-method
 assistant.GateDeps.UnlockSkills lock-method

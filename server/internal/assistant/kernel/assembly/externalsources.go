@@ -36,6 +36,7 @@ type externalSourcesPorts struct {
 	TrackTitle                    func(ctx context.Context, slug string) (string, bool)
 	WaitPreparedCard              func(ctx context.Context, ix proto.Interaction, op approvalops.Operation) (approvalops.Outcome, error)
 	WatchesChanged                func(ctx context.Context)
+	SourceRequiresChosenSender    func(source string) bool
 }
 
 // NewExternalSources constructs the external sources component on the root's narrow ports.
@@ -61,8 +62,10 @@ func NewExternalSources(base platform.Base, request platform.Request, p External
 		portCheck{"TrackTitle", p.TrackTitle != nil},
 		portCheck{"WaitPreparedCard", p.WaitPreparedCard != nil},
 		portCheck{"WatchesChanged", p.WatchesChanged != nil},
+		portCheck{"SourceRequiresChosenSender", p.SourceRequiresChosenSender != nil},
 	)
-	return externalsources.New(externalSourcesHost{Base: base, Request: request, externalSourcesPorts: p})
+	c := externalsources.New(externalSourcesHost{Base: base, Request: request, externalSourcesPorts: p})
+	return c.WithSourceSenderIdentity(p.SourceRequiresChosenSender)
 }
 
 type externalSourcesHost struct {

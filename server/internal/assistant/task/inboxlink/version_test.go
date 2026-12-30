@@ -16,7 +16,7 @@ func TestVersionIgnoresTrustMarker(t *testing.T) {
 	book := ledger.New(nil, nil, nil, nil, nil, nil, nil)
 	it := &record.InboxItem{ID: "i1", Title: "title", Source: "example", SourceTrusted: boolPtr(true)}
 	ledgertest.Look(book).Items()[it.ID] = it
-	l := NewLinker(book)
+	l := ruledLinker(book)
 
 	base := l.Version([]string{"i1"})
 	it.SourceTrusted = boolPtr(false)

@@ -209,7 +209,7 @@ func TestOrcaGraceCloseLooksAgain(t *testing.T) {
 		looks int // at the shell: at rest, original, screen unchanged, still original
 		comes func(n *Node, pane string)
 	}{
-		{"viewer", 4, func(n *Node, pane string) { n.setTermStream(panePrefix+pane, newTestStream(func() {}, nil)) }},
+		{"viewer", 4, func(n *Node, pane string) { n.terms.Set(panePrefix+pane, newTestStream(func() {}, nil)) }},
 		{"Codex start", 3, markStarting},
 	} {
 		for at := 1; at <= tc.looks; at++ {
@@ -450,7 +450,7 @@ func TestOrcaTaskTerminalCloseAfterAcceptance(t *testing.T) {
 				f.o.SetBoxScreen(f.owner.Handle, "❯", "unfinished draft")
 			case "viewer":
 				f.n.mu.Lock()
-				f.n.terms = map[string]*termStream{panePrefix + target.PaneID: {}}
+				f.n.terms.Set(panePrefix+target.PaneID, &termStream{})
 				f.n.mu.Unlock()
 			case "wrong session":
 				writeClaudePID(t, f.n.home, target.PID, sidB)

@@ -23,6 +23,7 @@ import (
 
 	sdkmail "github.com/nwverse/persona/sdk/go/mailwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -32,6 +33,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/extmgr/botguard"
 	"github.com/nwverse/persona/server/internal/extmgr/mailhost"
 	"github.com/nwverse/persona/server/internal/extmgr/memoryhost"
 	"github.com/nwverse/persona/server/internal/extmgr/outboundhooks"
@@ -1933,6 +1935,12 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		}
 		if err := ps.storageStart(ctx, p); err != nil {
 			return extension.InitializeParams{}, storeError(ctx, err)
+		}
+		if gen := hp.botOwner.Generation(host.InvocationRun(ctx)); gen != 0 {
+			channelID, _ := ps.h.successorRule().IDFor("channel")
+			if err := botguard.Publish(ctx, ps.h.store, botSettingsKey, botport.ChannelHold(channelID, gen), p.Record, host.InvocationRun(ctx)); err != nil {
+				return extension.InitializeParams{}, storeError(ctx, err)
+			}
 		}
 		return params, nil
 	}

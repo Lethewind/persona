@@ -197,16 +197,6 @@ func (c *Component) AdoptChannelStart(machine, session, contribution, replyTo, t
 	return machine, session, "", true
 }
 
-// AdoptFeishuStart is the one-line replacement for the legacy built-in Feishu
-// new-conversation binding; it keeps the assistant root line ratchet flat while
-// vouching the first turn in the recovery ledger.
-func (c *Component) AdoptFeishuStart(machine, session, messageID, text, targetKind string, owner bool) (m, s, kind, probe string) {
-	if owner {
-		go c.RecordChannelFirstTurn(context.Background(), machine, session, channel.ClientMsgID(channel.Feishu, messageID), text)
-	}
-	return machine, session, targetKind, ""
-}
-
 // RecordChannelFirstTurn vouches a channel conversation's first message in the
 // recovery ledger. Start can return before the node lists the new session, so the
 // idempotent RecordOwner/adopt path is retried briefly and the durable row is

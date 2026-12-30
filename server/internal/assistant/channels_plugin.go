@@ -302,27 +302,12 @@ func (s *Service) channelDrives(ctx context.Context, id, machine, session string
 	return err == nil && !rt.isNew && rt.machine == machine && rt.session.SessionID == session
 }
 
-// channelInteraction: a new card (interaction.announced): sent as text to the plugin channels that drive its
-// conversation (or take every agent's).
-func (s *Service) channelInteraction(ix proto.Interaction) {
-	channelpace.InteractionFanout(context.Background(), channelPorts{s}, ix)
-}
-
-func (s *Service) askInChannel(ctx context.Context, id string, ix proto.Interaction) {
-	s.channels().Ask(ctx, channelPorts{s}, id, ix)
-}
-
-// channelInteractionEnded handles a card being over (answered anywhere, withdrawn, expired). What was sent as text
-// cannot be taken back: it only stops waiting, and a reply just after is told so (AnswerAsk). inChat means the card was
-// taken back because the user wrote in the conversation, so their next words are no late answer to it.
-func (s *Service) channelInteractionEnded(ix proto.Interaction, how string, inChat bool) {
-	s.channels().CardEnded(context.Background(), channelPorts{s}, ix, how, inChat)
-}
-
 // channelInteractionBack: a card that went is back as the same question: the chats that asked it take its answer again.
 func (s *Service) channelInteractionBack(ix proto.Interaction) {
 	s.channels().CardBack(context.Background(), channelPorts{s}, ix)
-	s.larkModule().AskBack(ix)
+	if s.nativeBot(context.Background()) {
+		s.larkModule().AskBack(ix)
+	}
 }
 
 // resolveInteractionAt answers a card as the user did in channel ch (interactions.resolve), with the owner's action the
@@ -477,7 +462,7 @@ func (p channelPorts) Drives(ctx context.Context, id, machine, session string) b
 	return p.s.channelDrives(ctx, id, machine, session)
 }
 func (p channelPorts) AskInChannel(ctx context.Context, id string, ix proto.Interaction) {
-	p.s.askInChannel(ctx, id, ix)
+	p.s.channels().Ask(ctx, p, id, ix)
 }
 func (p channelPorts) Logf(format string, args ...any) { p.s.logf(format, args...) }
 func (p channelPorts) PrefTarget(ctx context.Context, id string) (channel.Target, bool) {

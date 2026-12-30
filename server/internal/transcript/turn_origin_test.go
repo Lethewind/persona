@@ -189,6 +189,52 @@ func TestLatestTurnOriginCapturesMidTurnNonOwnerAndPatrol(t *testing.T) {
 		}
 	})
 
+	t.Run("mid_turn_non_user_task_notice_preserved_in_user_items", func(t *testing.T) {
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Owner prompt", ClientMsgID: "c1"},
+			{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "Working"},
+			{ID: "sub#0", Seq: 3, Role: "user", Kind: proto.KindToolResult, ToolUseID: "toolu_1", Text: "sync subagent", Task: &proto.TaskNote{Kind: "agent", ToolUseID: "toolu_1", Status: "completed", SyncResult: true}},
+			{ID: "k1#0", Seq: 4, Role: "system", Kind: proto.KindNotice, Text: "Background shell finished", Task: &proto.TaskNote{Kind: "shell", Status: "completed"}},
+		}
+		origin := ExtractTurnOrigin(items, true)
+		if origin == nil || !origin.Complete || !origin.AllRoleProvenance || len(origin.UserItems) != 2 {
+			t.Fatalf("origin = %+v, want complete AllRoleProvenance with 2 user items (owner + non-user task notice)", origin)
+		}
+		if origin.UserItems[1].Task == nil || origin.UserItems[1].Role != "system" {
+			t.Fatalf("UserItems[1] = %+v, want system Task notice", origin.UserItems[1])
+		}
+	})
+
+	t.Run("queued_background_subagent_tool_result_preserved_in_user_items", func(t *testing.T) {
+		var meta Meta
+		for i, line := range subagentLaunch() {
+			ParseLine(i+1, []byte(line), &meta)
+		}
+		peer := ParseLine(4, []byte(subagentPeerLine("queued-bg", "agent-review", "Background findings.", true, true)), &meta)
+		if len(peer) != 1 || peer[0].Wake || peer[0].Task == nil || peer[0].Task.SyncResult {
+			t.Fatalf("queued peer = %+v, want non-wake tool_result with SyncResult=false", peer)
+		}
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Owner prompt", ClientMsgID: "c1"},
+			peer[0],
+		}
+		origin := ExtractTurnOrigin(items, true)
+		if origin == nil || !origin.Complete || !origin.AllRoleProvenance || len(origin.UserItems) != 2 {
+			t.Fatalf("origin = %+v, want queued background subagent tool_result preserved in UserItems", origin)
+		}
+	})
+
+	t.Run("queued_wake_tool_result_preserved_in_user_items", func(t *testing.T) {
+		items := []proto.Item{
+			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Owner prompt", ClientMsgID: "c1"},
+			{ID: "w1#0", Seq: 2, Role: "user", Kind: proto.KindToolResult, ToolUseID: "toolu_bg", Wake: true, Queued: true, Task: &proto.TaskNote{Kind: "agent", TaskID: "bg1"}, Text: "bg subagent wake"},
+		}
+		origin := ExtractTurnOrigin(items, true)
+		if origin == nil || !origin.Complete || !origin.AllRoleProvenance || len(origin.UserItems) != 2 || !origin.UserItems[1].Wake {
+			t.Fatalf("origin = %+v, want complete AllRoleProvenance preserving queued wake tool_result", origin)
+		}
+	})
+
 	t.Run("coalesced_multipart_opening_entry_preserved", func(t *testing.T) {
 		items := []proto.Item{
 			{ID: "u0#0", Seq: 1, Role: "user", Kind: proto.KindText, Text: "Earlier"},

@@ -73,7 +73,7 @@ func (b *Book) PreviewConfirm(id string, version int, text *string, sender proto
 		}
 	}
 	if sender != "" {
-		if _, ok := record.ReplyDestinationOf(it); !ok || !p.reply || len(g.Changes) > 0 || changes != nil && len(*changes) > 0 {
+		if _, ok := b.ReplyDestination(it); !ok || !p.reply || len(g.Changes) > 0 || changes != nil && len(*changes) > 0 {
 			return p, it.Listed(), record.ErrInvalidSender
 		}
 	}

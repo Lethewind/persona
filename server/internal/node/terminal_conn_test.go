@@ -326,7 +326,7 @@ func TestTerminalStreamsOfAnotherConnectionGoOn(t *testing.T) {
 	if p := herdrProcs(t, logB); countAlive(p["observe"]) != 1 || countAlive(p["control"]) != 1 || len(p["observe"]) != 1 {
 		t.Fatalf("B's herdr processes after A ended: %v", p)
 	}
-	if nB.termStreamOf("s1") == nil || nB.termStreamOf("s2") == nil {
+	if nB.terms.Of("s1") == nil || nB.terms.Of("s2") == nil {
 		t.Fatal("B's node forgot its streams")
 	}
 

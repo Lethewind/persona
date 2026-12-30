@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botport"
+	"github.com/nwverse/persona/server/internal/extmgr/botguard"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -203,6 +204,15 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		return map[string]any{}, h.testFeishuBot(ctx)
 	}
 	api, set := h.botAPI()
+	if method == assistantwire.FeishuText && assistantwire.FeishuMentionWakeSynthetic(a.ReplyTo) {
+		return nil, errBotSourceReply
+	}
+	if method == assistantwire.FeishuText && a.Guest != "" {
+		return h.guestText(ctx, api, a.Guest, a.ChatID, a.ReplyTo, a.Text, a.FullAnswer)
+	}
+	if method == assistantwire.FeishuGuestEnd {
+		return map[string]any{}, h.endGuest(ctx, a.Guest, a.Outcome)
+	}
 	if binding := a.TodoReminderPairing; binding != nil {
 		// Use the very snapshot that supplies api and the destination below. A fresh status in the assistant is
 		// insufficient: pairing may change before this call. Subsequent changes cannot select a new recipient.
@@ -233,7 +243,7 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 			if assistantwire.FeishuMentionWakeSynthetic(a.ReplyTo) {
 				// The fallback grant is a single card send with a deterministic key. It cannot reply under a
 				// synthetic id or fall back again through a second group send.
-				id, err := api.Send(ctx, "chat_id", chatID, botcard.TypeInteractive, a.Card, strings.TrimPrefix(a.ReplyTo, "bw_"))
+				id, err := api.Send(ctx, "chat_id", chatID, botcard.TypeInteractive, h.markCard(a.Card), strings.TrimPrefix(a.ReplyTo, "bw_"))
 				return map[string]any{"message_id": id}, feishuCoded(err)
 			}
 			id, err := h.botPostJSONKeyedOpt(ctx, api, chatID, a.ReplyTo, a.Card, a.Fallback, callerKey(a.UUID, feishuMaxUUID-4), a.InThread, true)
@@ -255,12 +265,6 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		}
 		return map[string]any{"message_id": id}, err
 	case assistantwire.FeishuText:
-		if assistantwire.FeishuMentionWakeSynthetic(a.ReplyTo) {
-			return nil, errBotSourceReply
-		}
-		if a.Guest != "" {
-			return h.guestText(ctx, api, a.Guest, a.ChatID, a.ReplyTo, a.Text, a.FullAnswer)
-		}
 		if a.Handoff != "" {
 			return h.handoffText(ctx, api, set, struct {
 				ChatID, ReplyTo, Text, Handoff string
@@ -321,47 +325,17 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		return map[string]any{"message_id": id}, err
 	case assistantwire.FeishuHandoffEnd:
 		return map[string]any{}, h.endHandoff(ctx, a.Handoff, a.Outcome)
-	case assistantwire.FeishuGuestEnd:
-		return map[string]any{}, h.endGuest(ctx, a.Guest, a.Outcome)
 	case assistantwire.FeishuUpdateCard:
-		// A message this hub sent as a text/rich-text fallback is not a card: the PATCH below would
-		// answer 230001 "This message is NOT a card" and the content/button retries could not fix it.
-		// Fail with that target-type error locally so callers post a fresh card instead.
-		if kind := h.messageKind(a.MessageID); kind != "" && kind != botcard.TypeInteractive {
-			h.logf("bots: card update skipped for known %s message %s; a fresh card is needed", kind, a.MessageID)
-			return nil, &botcard.APIError{Op: "update card", Code: 230001, Msg: "This message is NOT a card"}
-		}
 		card := h.decorateFeishuDMCard(ctx, set, h.messageChat(a.MessageID), a.Card)
-		err := api.UpdateCard(ctx, a.MessageID, card)
-		if err != nil && botcard.NotCard(err) {
-			// Feishu knows the target is not a card even though the hub's ring does not (a restart
-			// or an evicted kind): target-type, never strip/retry content or buttons.
-			h.logf("bots: card update targets a non-card message %s (code=%d: %v); a fresh card is needed",
-				a.MessageID, botcard.ErrorCode(err), err)
-			return map[string]any{}, err
-		}
-		if err != nil && botcard.CardRejected(err) {
-			if strippedImg, ok := botcard.StripImages(card); ok {
-				h.logf("bots: card update refused (code=%d: %v); retrying without images", botcard.ErrorCode(err), err)
-				card = strippedImg
-				err = api.UpdateCard(ctx, a.MessageID, card)
-			}
-		}
-		if err != nil && botcard.CardRejected(err) {
-			if stripped, ok := botcard.StripLinkButtons(card); ok {
-				h.logf("bots: card update refused (code=%d: %v); retrying without link buttons", botcard.ErrorCode(err), err)
-				err = api.UpdateCard(ctx, a.MessageID, stripped)
-			}
-		}
-		return map[string]any{}, err
+		return map[string]any{}, botguard.UpdateCard(ctx, api, a.MessageID, h.messageKind(a.MessageID), h.markCard(card), h.logf)
 	case assistantwire.FeishuCardCreate:
 		if a.Card == "" {
 			return nil, errors.New("feishu.card_create needs a card")
 		}
-		id, err := api.CardCreate(ctx, a.Card)
+		id, err := api.CardCreate(ctx, h.markCard(a.Card))
 		return map[string]any{"card_id": id}, feishuCoded(err)
 	case assistantwire.FeishuCardUpdate:
-		return map[string]any{}, feishuCoded(api.CardUpdate(ctx, a.CardID, a.Card, a.Sequence))
+		return map[string]any{}, feishuCoded(api.CardUpdate(ctx, a.CardID, h.markCard(a.Card), a.Sequence))
 	case assistantwire.FeishuCardStream:
 		return map[string]any{}, feishuCoded(api.CardStream(ctx, a.CardID, a.Element, a.Text, a.Sequence))
 	case assistantwire.FeishuCardSettings:
@@ -527,7 +501,7 @@ func (h *Manager) channelsCall(ctx context.Context, method string, params json.R
 		pc, _ := h.extensionChannel(a.Channel)
 		return map[string]any{}, channelcall.Edit(ctx, h.channelProgram(a.Channel), pc.item.Capabilities, params)
 	case assistantwire.ChannelsTyping:
-		return map[string]any{}, h.extensionCall(ctx, a.Channel, channel.MTyping, channel.TypingParams{On: a.On}, nil)
+		return map[string]any{}, h.channelProgram(a.Channel)(ctx, channel.MTyping, channel.TypingParams{On: a.On}, nil)
 	case assistantwire.ChannelsEnable:
 		err := h.enableChannel(ctx, a.Channel, a.On)
 		if errors.Is(err, errNeedsTriageModel) {

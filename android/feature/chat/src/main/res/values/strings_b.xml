@@ -548,6 +548,7 @@
     <string name="chat_direction_clear_dismiss">Dismiss</string>
     <string name="chat_direction_clear_failed">Couldn\'t clear the context: %1$s</string>
     <string name="chat_direction_clear_failed_generic">Couldn\'t clear the context. Try again.</string>
+    <string name="chat_direction_show_earlier_history">Show earlier history</string>
     <string name="chat_tasks_origin_gone">The earlier record is no longer in the list</string>
     <string name="chat_tasks_load_failed">Couldn\'t load the related records. Expand the work steps and try again</string>
     <string name="chat_tasks_record_gone">The related record is no longer in the list</string>

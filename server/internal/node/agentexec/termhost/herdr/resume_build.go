@@ -1,129 +1,98 @@
-// Resume command construction for the Herdr cluster. These are the execution-
-// domain halves of the node's claudeCommandLine / resumeArgv / agentResumeArgv
-// builders. The Node supplies every resolver that touches its launchers, shell
-// resolution, MCP files and managed-launcher registry through BuildDeps, so
-// this package never imports internal/node.
-//
-// Faithful move; quoting, flags and ordering are unchanged.
+// Resume command construction for the Herdr cluster: the text of a Claude
+// start and of a resume_argv, and how herdr's restore starts each agent again.
+// Everything here works on values: the node resolves launchers, tools and
+// plugins and picks the shell, this package words the command.
 
 package herdr
 
 import (
 	"path/filepath"
-	"runtime"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/nodeclient"
-	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// BuildDeps is the node-supplied capability set for resume command building.
-// Every method is a thin adapter over an existing Node method or package seam;
-// shell/package vars that tests swap are read live by the adapter.
-type BuildDeps interface {
-	Logf(format string, args ...any)
-
-	Bin() string
-	Home() string
-	Dir() string
-
-	PSQuote(s string) string
-	LauncherQ(name string, q func(string) string) string
-	LauncherIn(name, dir string, q func(string) string) string
-	CommandInProfile(cmd, dir string, q func(string) string) string
-
-	PluginDir() string
-	WriteMCPConfig() error
-	MCPConfigPath() string
-	AllowedTools(plugin string) string
-	VisitorAllowedTools() string
-	ReadonlyHooksPlugin(hooksDir string) string
-	MCPSuffix(spec Launch, q func(string) string) string
-
-	LocalEnvironment(name, value, command string) string
-	AgentCommand(cmd string, q func(string) string, shells ...string) string
-	AgentStartCommand(cmd string, q func(string) string, shells ...string) string
-
-	RestoreShells(home string) []string
-	PaneShell() string
-	PSPane(shells ...string) bool
-
-	ValidModes(mode, effort string) error
-	PlanThenFlags(mode, then string) string
-
-	OmpKnownFile(id string) string
-	LocalInvocation(program string, q func(string) string) string
-	CodexLauncher(spec Launch, q func(string) string) string
-	CodexTaskFlags(text string, q func(string) string) string
-	WorkAgent(kind string) (name, program string, ok bool)
-	WorkAgentCommand(launcher, program, model, effort, mode string) string
-	WorkAgentResume(kind, cmd, id string) string
-	// VisitorCommand is command, which runs program, as it is typed for the visitor's session.
-	VisitorCommand(session, command, program string, q func(string) string) string
-	AgyPaneLauncherQ(launcher string, q func(string) string) string
-	AgyRuntimeModelEffort(launcher, model, effort string) (string, string)
-	HerdrAgentName(kind string) string
-	WithHerdrAgent(agent, cmd string) string
-	TakesAssign(shells ...string) bool
-
-	// RuntimeIDMatch reports whether id matches the node's runtime session id form.
-	RuntimeIDMatch(id string) bool
-}
 
 // ValidID reports whether id is a valid Persona session id.
 func ValidID(id string) bool { return nodeclient.ValidSessionID(id) }
 
-// ModeFlags is the shared --permission-mode / --effort suffix.
-func ModeFlags(mode, effort string) string {
-	const effortAuto = "auto"
-	var b strings.Builder
-	if mode != "" {
-		b.WriteString(" --permission-mode " + mode)
+// Restore is how herdr's restore starts an agent again. The zero Restore is
+// Claude's, as an agent kind of "" is.
+type Restore struct{ agent string }
+
+// RestoreOf is the Restore of an agent kind.
+func RestoreOf(agent string) Restore {
+	if agent == "claude" {
+		agent = ""
 	}
-	if effort != "" && effort != effortAuto { // no flag is the model's default
-		b.WriteString(" --effort " + effort)
-	}
-	return b.String()
+	return Restore{agent}
 }
+
+// IsClaude: by Claude's start line with --resume.
+func (r Restore) IsClaude() bool { return r.agent == "" }
+
+// ByFile: by the session file, never a pane or an id.
+func (r Restore) ByFile() bool { return r.agent == "omp" }
+
+// ByCodexStart: through personad codex-start.
+func (r Restore) ByCodexStart() bool { return r.agent == "codex" }
+
+// ByConversation: by the native conversation the pane runs, not the session's id.
+func (r Restore) ByConversation() bool { return r.agent == AgyAgent }
+
+// BehindVisitor: a visitor's runs behind the visitor's parent, as its first start did.
+func (r Restore) BehindVisitor() bool { return r.agent == "pi" }
 
 // WithDispatchReadonlyEnv carries PERSONA_DISPATCH_READONLY=1 into a command
 // when the launch is dispatch-readonly, so hooks fail closed if the node is away.
-func WithDispatchReadonlyEnv(d BuildDeps, cmd string, readonly bool) string {
+func WithDispatchReadonlyEnv(cmd string, readonly bool) string {
 	if readonly {
-		return d.LocalEnvironment(nodeclient.DispatchReadonlyEnv, "1", cmd)
+		return hostproc.LocalEnvironment(nodeclient.DispatchReadonlyEnv, "1", cmd)
 	}
 	return cmd
 }
 
 // WithVisitorEnv disables Claude Code auto-memory and tool search in the process environment for a visitor Agent.
-func WithVisitorEnv(d BuildDeps, cmd string, visitor bool) string {
+func WithVisitorEnv(cmd string, visitor bool) string {
 	if !visitor {
 		return cmd
 	}
-	cmd = d.LocalEnvironment("ENABLE_TOOL_SEARCH", "false", cmd)
-	return d.LocalEnvironment("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1", cmd)
+	cmd = hostproc.LocalEnvironment("ENABLE_TOOL_SEARCH", "false", cmd)
+	return hostproc.LocalEnvironment("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1", cmd)
 }
 
-// ClaudeCommandLine is the command that starts Claude for spec with args
-// (--session-id / --resume …, mode flags), quoting with q.
-func ClaudeCommandLine(d BuildDeps, spec Launch, args string, q func(string) string) string {
-	if runtime.GOOS == "windows" {
-		q = d.PSQuote
-	}
-	launcher := d.LauncherQ(spec.Launcher, q)
-	if spec.ConfigDir != "" {
-		launcher = d.LauncherIn(spec.Launcher, spec.ConfigDir, q)
-	}
-	if spec.Managed {
-		launcher = q(d.Bin()) + " launch " + spec.Launcher
-		if runtime.GOOS == "windows" {
-			launcher = "& " + q(d.Bin()) + " launch " + q(spec.Launcher)
-		}
-		if spec.ConfigDir != "" {
-			launcher = d.CommandInProfile(launcher, spec.ConfigDir, q)
-		}
-	}
-	cmd := launcher + " " + args
+// ClaudeLine is what a Claude start line needs besides its Launch: the
+// launcher as typed, the arguments that name the session, Persona's MCP file
+// with the tools granted, and the plugins. The zero value starts nothing.
+type ClaudeLine struct {
+	launcher, args                 string
+	mcpConfig, tools, mcpSuffix    string
+	skillsPlugin, readonlyHooksDir string
+}
+
+// NewClaudeLine starts from the launcher as typed and args (--session-id /
+// --resume …, mode flags).
+func NewClaudeLine(launcher, args string) ClaudeLine {
+	return ClaudeLine{launcher: launcher, args: args}
+}
+
+// WithMCP names Persona's MCP file, the tools it grants, and the owner's own
+// servers (suffix, as typed).
+func (l ClaudeLine) WithMCP(config, tools, suffix string) ClaudeLine {
+	l.mcpConfig, l.tools, l.mcpSuffix = config, tools, suffix
+	return l
+}
+
+// WithPlugins names Persona's skills plugin and the read-only hooks' plugin.
+func (l ClaudeLine) WithPlugins(skills, readonlyHooks string) ClaudeLine {
+	l.skillsPlugin, l.readonlyHooksDir = skills, readonlyHooks
+	return l
+}
+
+// Command is the command that starts Claude for spec, quoting with q. A
+// visitor's gets no directories, skills, built-in tools or servers of the owner.
+func (l ClaudeLine) Command(spec Launch, q func(string) string) string {
+	cmd := l.launcher + " " + l.args
 	if !spec.Visitor {
 		for _, dir := range spec.AdditionalDirs {
 			cmd += " --add-dir " + q(dir)
@@ -138,31 +107,20 @@ func ClaudeCommandLine(d BuildDeps, spec Launch, args string, q func(string) str
 	if spec.TaskInstructionFile != "" {
 		cmd += " --append-system-prompt-file " + q(spec.TaskInstructionFile)
 	}
-	plugin := "" // read once: the rule and --plugin-dir name the same version
-	if spec.Plugins && !spec.Visitor {
-		plugin = d.PluginDir()
-	}
-	// Refresh the shared mcp.json from the same snapshot the allowedTools list
-	// reads, so a resumed Agent registers exactly the namespace set it is
-	// permitted. Best effort; the start boundary writes it authoritatively.
-	if err := d.WriteMCPConfig(); err != nil {
-		d.Logf("write agent mcp config for claude command: %v", err)
-	}
+	cmd += " --mcp-config " + q(l.mcpConfig) + " --allowedTools " + q(l.tools)
 	if spec.Visitor {
-		cmd += " --mcp-config " + q(d.MCPConfigPath()) + " --allowedTools " + q(d.VisitorAllowedTools()) + " --tools " + q("")
-	} else {
-		cmd += " --mcp-config " + q(d.MCPConfigPath()) + " --allowedTools " + q(d.AllowedTools(plugin))
+		cmd += " --tools " + q("")
 	}
 	if spec.Model != "" {
 		cmd += " --model " + q(spec.Model)
 	}
-	if plugin != "" {
-		cmd += " --plugin-dir " + q(plugin)
+	if l.skillsPlugin != "" && spec.Plugins && !spec.Visitor {
+		cmd += " --plugin-dir " + q(l.skillsPlugin)
 	}
 	if spec.Hooks != "" {
 		cmd += " --plugin-dir " + q(spec.Hooks)
 		if spec.DispatchReadonly {
-			cmd += " --plugin-dir " + q(d.ReadonlyHooksPlugin(spec.Hooks))
+			cmd += " --plugin-dir " + q(l.readonlyHooksDir)
 		}
 	}
 	if spec.Display != "" && !spec.SkipLiveReplies {
@@ -171,29 +129,17 @@ func ClaudeCommandLine(d BuildDeps, spec Launch, args string, q func(string) str
 	if spec.Visitor {
 		return cmd + " --strict-mcp-config"
 	}
-	return cmd + d.MCPSuffix(spec, q)
+	return cmd + l.mcpSuffix
 }
 
-// ClaudeResumeArgv is the resume_argv of a Claude Persona started: its start
-// command with --resume id, told it is Claude, with the node directory and
-// without the assistant environment. ok is false when herdr would refuse it.
-func ClaudeResumeArgv(d BuildDeps, spec Launch, id string) (argv []string, ok bool) {
-	if !ValidID(id) || d.ValidModes(spec.Mode, spec.Effort) != nil || d.ValidModes(spec.PlanThen, "") != nil {
-		return nil, false
-	}
-	args := "--resume " + id + ModeFlags(spec.Mode, spec.Effort) + d.PlanThenFlags(spec.Mode, spec.PlanThen)
-	return ResumeArgvIn(d, spec.ResumeCwd, func(q func(string) string) string {
-		return d.WithHerdrAgent(ResumeHerdrAgent(d, "claude"),
-			WithVisitorEnv(d, WithDispatchReadonlyEnv(d, ClaudeCommandLine(d, spec, args, q), spec.DispatchReadonly), spec.Visitor))
-	})
-}
-
-func cdResumeCommand(d BuildDeps, dir, cmd string, q func(string) string, shells ...string) string {
+// CdResume is cmd run in dir ("" changes nothing). It goes outside the agent's
+// environment assignments, so they still bind to the agent rather than to cd.
+func CdResume(dir, cmd string, q func(string) string, shells ...string) string {
 	if dir == "" {
 		return cmd
 	}
-	if d.PSPane(shells...) {
-		return "Set-Location -LiteralPath " + d.PSQuote(dir) + " -ErrorAction Stop; " + cmd
+	if hostproc.PowerShellPane(shells...) {
+		return "Set-Location -LiteralPath " + hostproc.PowerShellQuote(dir) + " -ErrorAction Stop; " + cmd
 	}
 	sep := " && "
 	for _, sh := range shells {
@@ -205,88 +151,11 @@ func cdResumeCommand(d BuildDeps, dir, cmd string, q func(string) string, shells
 	return "cd " + q(dir) + sep + cmd
 }
 
-// ResumeArgv is the resume_argv that runs command, quoted with q, in the shell
-// herdr opens the restored pane with. A PowerShell pane on Windows gets
-// PowerShellResumeArgv; every other shell gets `eval "<command>"` (Dquote).
-func ResumeArgv(d BuildDeps, command func(q func(string) string) string) (argv []string, ok bool) {
-	return ResumeArgvIn(d, "", command)
-}
-
-// ResumeArgvIn is ResumeArgv, optionally changing into dir first when dir is
-// non-empty (wrapped outside AgentCommand so environment assignments still bind
-// to the agent binary rather than `cd`).
-func ResumeArgvIn(d BuildDeps, dir string, command func(q func(string) string) string) (argv []string, ok bool) {
-	if runtime.GOOS == "windows" && !d.PSPane(d.RestoreShells(d.Home())...) {
-		return nil, false
-	}
-	if shells := d.RestoreShells(d.Home()); d.PSPane(shells...) {
-		cmd := d.AgentStartCommand(command(d.PSQuote), d.PSQuote, shells...)
-		cmd = cdResumeCommand(d, dir, cmd, d.PSQuote, shells...)
-		return PowerShellResumeArgvIn(d.Dir(), cmd)
-	}
-	shell := d.PaneShell()
-	cmd := d.AgentCommand(command(Dquote), Dquote, shell)
-	cmd = cdResumeCommand(d, dir, cmd, Dquote, shell)
+// EvalResumeArgv is the resume_argv that runs cmd, quoted with Dquote, in a
+// restored pane's POSIX shell; ok is false when herdr would refuse it.
+func EvalResumeArgv(cmd string) (argv []string, ok bool) {
 	if !Sayable(cmd) {
 		return nil, false
 	}
 	return []string{"eval", cmd}, true
-}
-
-// ResumeHerdrAgent is the HERDR_AGENT in front of a resume_argv, only when the
-// restore shell takes VAR=val cmd. herdr on Windows does not read it.
-func ResumeHerdrAgent(d BuildDeps, kind string) string {
-	if !d.TakesAssign(d.PaneShell()) {
-		return ""
-	}
-	return d.HerdrAgentName(kind)
-}
-
-// AgentResumeArgv is the resume_argv for an agent Persona started (Claude,
-// Codex, a compatible CLI, pi, Cursor, Antigravity).
-func AgentResumeArgv(d BuildDeps, spec Launch, id string) (argv []string, ok bool) {
-	kind := spec.Agent
-	if kind == "" || kind == "claude" {
-		return ClaudeResumeArgv(d, spec, id)
-	}
-	if kind == "omp" { // omp resumes a session file, never a pane or an id
-		file := d.OmpKnownFile(id)
-		if file == "" {
-			return nil, false
-		}
-		return ResumeArgv(d, func(q func(string) string) string {
-			return d.LauncherQ(spec.Launcher, q) + " --resume " + q(file)
-		})
-	}
-	if !ValidID(id) && !d.RuntimeIDMatch(id) {
-		return nil, false
-	}
-	return ResumeArgv(d, func(q func(string) string) string {
-		if kind == "codex" {
-			return d.LocalInvocation(d.Bin(), q) + " codex-start --herdr-resume " +
-				d.CodexLauncher(spec, q) + d.CodexTaskFlags(spec.TaskInstructions, q) + " resume " + id
-		}
-		if _, program, ok := d.WorkAgent(kind); ok {
-			launcher := spec.Launcher
-			resumeID := id
-			model := spec.Model
-			effort := spec.Effort
-			if kind == "agy" {
-				launcher = d.AgyPaneLauncherQ(launcher, q)
-				resumeID = spec.AgyConversation
-				model, _ = d.AgyRuntimeModelEffort(spec.Launcher, model, effort)
-				// Orchestrator model ids run without an explicit effort.
-				if proto.IsOrchestratorModelID(model) {
-					effort = ""
-				}
-			}
-			command := d.WorkAgentResume(kind, d.WorkAgentCommand(launcher, program, model, effort, spec.Mode), resumeID)
-			if spec.Visitor && kind == "pi" {
-				command = d.VisitorCommand(id, command, program, q)
-			}
-			return d.WithHerdrAgent(ResumeHerdrAgent(d, kind), command)
-		}
-		return d.WithHerdrAgent(ResumeHerdrAgent(d, kind),
-			d.LauncherQ(spec.Launcher, q)+d.CodexTaskFlags(spec.TaskInstructions, q)+" resume "+id)
-	})
 }

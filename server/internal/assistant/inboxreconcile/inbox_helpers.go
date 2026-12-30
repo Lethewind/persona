@@ -16,8 +16,8 @@ import (
 func SelectInboxReplyPreview[T any](
 	items map[string]T,
 	wantFamily, target, replyTo string,
-	inspect func(T) (id string, open bool, itemFamily string, excluded bool, larkFeed, connThread, last, larkReplyTo, summary, ctxText string, updatedAt time.Time),
-	messageTarget func(string) string,
+	inspect func(T) (id string, open bool, itemFamily string, excluded bool, source, larkFeed, connThread, last, larkReplyTo, summary, ctxText string, updatedAt time.Time),
+	messageTarget func(source, thread string) (string, bool),
 ) string {
 	if target == "" || replyTo == "" {
 		return ""
@@ -29,12 +29,13 @@ func SelectInboxReplyPreview[T any](
 		found       bool
 	)
 	for _, it := range items {
-		id, open, itemFamily, excluded, larkFeed, connThread, last, larkReplyTo, summary, ctxText, updatedAt := inspect(it)
+		id, open, itemFamily, excluded, source, larkFeed, connThread, last, larkReplyTo, summary, ctxText, updatedAt := inspect(it)
 		if !open || itemFamily != wantFamily || excluded {
 			continue
 		}
+		threadTarget, _ := messageTarget(source, connThread)
 		sameTarget := (larkFeed != "" && strings.TrimSpace(larkFeed) == target) ||
-			(connThread != "" && messageTarget(connThread) == target)
+			(connThread != "" && threadTarget == target)
 		if !sameTarget {
 			continue
 		}
@@ -64,7 +65,7 @@ func ResolveOwnerStyleTargetFields(
 	hasMail bool, mailAccountID, mailFromEmail string,
 	hasConnector bool, connThread string, connTags []connector.Tag,
 	migratedConnectorID string,
-	messageTarget func(string) string,
+	messageTarget func(source, thread string) (string, bool),
 	larkChatFeed func(string) (string, bool),
 	unambiguousSender func([]connector.Tag) string,
 ) (src, conv, contactID, account string, isDirect, isBot, isGroup, isTopic, isMail bool) {
@@ -88,14 +89,15 @@ func ResolveOwnerStyleTargetFields(
 		return "mail", strings.TrimSpace(mailAccountID) + "-" + email, email, accountName, true, false, false, false, true
 	case hasConnector:
 		src = strings.TrimSpace(source)
-		if src == "larkcli" {
-			conv = messageTarget(connThread)
+		threadTarget, targetKnown := messageTarget(src, connThread)
+		if targetKnown {
+			conv = threadTarget
 		} else if src == migratedConnectorID {
 			if feed, ok := larkChatFeed(connThread); ok {
 				conv = feed
 			}
 		}
-		if conv == "" {
+		if conv == "" && !targetKnown {
 			for _, tag := range connTags {
 				if tag.Key == connector.TagChat && strings.TrimSpace(tag.Value) != "" {
 					conv = strings.TrimSpace(tag.Value)
@@ -103,7 +105,7 @@ func ResolveOwnerStyleTargetFields(
 				}
 			}
 		}
-		if conv == "" {
+		if conv == "" && !targetKnown {
 			conv = strings.TrimSpace(connThread)
 		}
 		isGroup = itemKind == "group" || itemKind == "mention"
@@ -128,7 +130,7 @@ func OwnerStyleItemMatchesConversation(
 	hasMail bool, mailAccountID, mailFromEmail string,
 	hasConnector bool, connThread string, connTags []connector.Tag,
 	chatSources [][2]string,
-	messageTarget func(string) string,
+	messageTarget func(source, thread string) (string, bool),
 	larkChatFeed func(string) (string, bool),
 	unambiguousSender func([]connector.Tag) string,
 ) bool {
@@ -169,7 +171,7 @@ func OwnerStyleItemMatchesConversation(
 		}
 	}
 	if hasConnector {
-		if t := messageTarget(connThread); t != "" && targetIDs[t] {
+		if t, known := messageTarget(source, connThread); known && t != "" && targetIDs[t] {
 			return true
 		}
 		if feed, ok := larkChatFeed(connThread); ok && targetIDs[feed] {

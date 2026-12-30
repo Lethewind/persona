@@ -100,18 +100,21 @@ func canUpgradeOwnerChannelReason(reason string) bool {
 }
 
 // ResolveOutboundCaller upgrades an external_origin_session or untrusted_caller_role denial for an
-// owner-opened channel conversation only when eligible is true and the current turn is server-verified
-// as typed directly by the authenticated owner in the Persona web/app (via fetchTurn + matchHumanSend +
-// IsHumanTurn). Other denial reasons (policy_not_autonomous, guest_session, external_watch_wake_turn,
-// external_data_turn, trust_verification_unavailable, unauthenticated_caller, web_bundle_review_session)
-// and any RPC failure, partial/fallback/capped transcript, missing/void/replyOnly send, or non-human item
-// fail closed and return the original caller decision unchanged.
+// owner-opened channel conversation only when eligible is true, no live unattended round is active
+// before or after reading the transcript, and the current turn is server-verified as typed directly by
+// the authenticated owner in the Persona web/app (via fetchTurn + TurnOriginPageHumanItems +
+// matchHumanSend + IsHumanTurn). Other denial reasons (policy_not_autonomous, guest_session,
+// external_watch_wake_turn, external_data_turn, trust_verification_unavailable, unauthenticated_caller,
+// web_bundle_review_session) and any active unattended round, RPC failure, partial/fallback/capped
+// transcript, wake/scheduled provenance item (regardless of Role), missing/void/replyOnly send, or
+// non-human item fail closed and return the original caller decision unchanged.
 func ResolveOutboundCaller(
 	ctx context.Context,
 	machine, session string,
 	eligible bool,
 	evalCaller func(ownerChannel bool) TrustDecision,
 	ownerChannelEligible func() bool,
+	unattended func(ctx context.Context) bool,
 	fetchTurn func(ctx context.Context) (proto.TurnOriginPage, error),
 	matchHumanSend func(id, words string, picture bool, line string) bool,
 ) TrustDecision {
@@ -119,7 +122,7 @@ func ResolveOutboundCaller(
 	if !eligible || caller.Allowed() || !canUpgradeOwnerChannelReason(caller.Reason()) || machine == "" || session == "" {
 		return caller
 	}
-	if ownerChannelEligible == nil || !ownerChannelEligible() || fetchTurn == nil || matchHumanSend == nil {
+	if ownerChannelEligible == nil || !ownerChannelEligible() || unattended == nil || unattended(ctx) || fetchTurn == nil || matchHumanSend == nil {
 		return caller
 	}
 	tctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -130,6 +133,9 @@ func ResolveOutboundCaller(
 	}
 	items, ok := TurnOriginPageHumanItems(page, sharedelegation.HandoffTurnMost)
 	if !ok || !sharedelegation.IsHumanTurn(items, matchHumanSend) {
+		return caller
+	}
+	if unattended(ctx) {
 		return caller
 	}
 	return evalCaller(true)

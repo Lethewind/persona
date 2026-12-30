@@ -188,10 +188,21 @@ def run_phase(parent, android, edition, run_id, keep, gradle_timeout):
             expected_modules = []
             check(not loaded, f"{edition}: core-only hub loaded modules: {loaded}")
 
-        # A read-only health check proves the generated fixture names this sandbox before Android makes its auth write.
-        status, body = smoke.http(base + "/api/v1/health")
-        check(status == 200, f"{edition}: health returned {status}")
-        health = json.loads(body)
+        # Wait briefly for the hub to finish projecting the newly-connected manager's module flags onto /api/v1/health
+        # before asserting them; logging `modules: loaded ...` happens just before the manager completes hub registration.
+        health_state = {}
+
+        def health_has_modules():
+            check(hub.poll() is None, f"{edition}: the hub exited ({hub.returncode}) before reporting module flags")
+            status, body = smoke.http(base + "/api/v1/health")
+            if status != 200:
+                return False
+            parsed = json.loads(body)
+            health_state["health"] = parsed
+            return parsed.get("ok") is True and "modules" in (parsed.get("features") or [])
+
+        smoke.wait_for(f"{edition} hub modules marker", 30, health_has_modules)
+        health = health_state["health"]
         hub_id = health.get("hub_id")
         check(health.get("ok") is True and isinstance(hub_id, str) and hub_id,
               f"{edition}: the sandbox health response has no hub id")
@@ -236,16 +247,27 @@ def run_phase(parent, android, edition, run_id, keep, gradle_timeout):
         subprocess.run([smoke.DOCKER, "rm", "-fv", container], capture_output=True, timeout=60)
 
 
-def main():
+def selected_editions(edition):
+    if edition == "both":
+        return ("core-only", "full")
+    if edition in ("core-only", "full"):
+        return (edition,)
+    raise ValueError(f"unsupported edition: {edition}")
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--android-dir", type=Path, default=ROOT / "android", help="Android checkout to test")
-    parser.add_argument("--evidence", type=Path, help="write the two sanitized Android proofs as JSON")
+    parser.add_argument("--edition", choices=("both", "core-only", "full"), default="both",
+                        help="hub edition(s) to build and verify (default both)")
+    parser.add_argument("--evidence", type=Path, help="write the sanitized Android proof(s) as JSON")
     parser.add_argument("--keep", action="store_true", help="keep temporary homes and logs (their credentials are synthetic)")
     parser.add_argument("--gradle-timeout", type=int, default=900, metavar="SECONDS",
                         help="timeout for each Android live-test invocation (default 900)")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.gradle_timeout < 1:
         parser.error("--gradle-timeout must be positive")
+    editions = selected_editions(args.edition)
     android = args.android_dir.resolve()
     work = Path(tempfile.mkdtemp(prefix="persona-android-hub-editions."))
     run_id = secrets.token_hex(6)
@@ -255,14 +277,22 @@ def main():
     try:
         check((android / "gradlew").is_file(), f"no Android Gradle wrapper at {android}")
         evidence = {}
-        for edition in ("core-only", "full"):
+        for edition in editions:
             evidence[edition] = run_phase(work, android, edition, run_id, args.keep, args.gradle_timeout)
         if args.evidence:
             args.evidence.parent.mkdir(parents=True, exist_ok=True)
             args.evidence.write_text(json.dumps({"schema": 1, "run_id": run_id, "phases": evidence}, indent=2) + "\n")
         verdict = "PASS"
-        detail = (f"Android paired with issued device credentials on both hubs; core APIs read; real hello applied; "
-                  f"core-only modules off and debug pages unregistered, full-hub control on ({time.monotonic() - started:.0f}s)")
+        elapsed = f"{time.monotonic() - started:.0f}s"
+        if editions == ("core-only", "full"):
+            detail = (f"Android paired with issued device credentials on both hubs; core APIs read; real hello applied; "
+                      f"core-only modules off and debug pages unregistered, full-hub control on ({elapsed})")
+        elif editions == ("core-only",):
+            detail = (f"Android paired with issued device credentials on core-only hub; core APIs read; real hello applied; "
+                      f"core-only modules off and debug pages unregistered ({elapsed})")
+        else:
+            detail = (f"Android paired with issued device credentials on full hub; core APIs read; real hello applied; "
+                      f"full-hub control on ({elapsed})")
         return_code = 0
     except (Failed, TimedOut) as error:
         verdict = "TIMEOUT" if isinstance(error, TimedOut) else "FAIL"

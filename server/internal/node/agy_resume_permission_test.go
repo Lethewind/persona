@@ -687,11 +687,11 @@ func TestAgyCompanionSendOmitsModeOnLiveAutoBypassFallback(t *testing.T) {
 	}
 }
 
-// A zero Node has no state store: mirror/StateView must answer "no row", not panic on nil *stateFile (follow-up #35969; Refs #33387).
+// A zero Node has no state store: mirror/resumeState must answer "no row", not panic on nil *stateFile (follow-up #35969; Refs #33387).
 func TestNoteAgyConversationModeNilStateGuard(t *testing.T) {
 	n := &Node{}
 	n.noteAgyConversationMode("pane-1", "conv-1", "plan")
-	if _, ok := (resumeBuildDeps{n: n}).StateView("pane-1"); ok {
-		t.Fatal("StateView on a Node without a state store must return ok=false")
+	if _, ok := n.resumeState("pane-1"); ok {
+		t.Fatal("resumeState on a Node without a state store must return ok=false")
 	}
 }

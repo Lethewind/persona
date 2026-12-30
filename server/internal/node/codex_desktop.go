@@ -195,7 +195,7 @@ type codexTurnMark struct {
 
 const codexDesktopTurnLineMax = 1 << 20
 
-// codexDesktopTurnZstMax caps total decompressed bytes scanned from a .jsonl.zst rollout.
+// codexDesktopTurnZstMax caps total decompressed bytes Scanned from a .jsonl.zst rollout.
 const codexDesktopTurnZstMax = 64 << 20
 
 // codexDesktopTurn follows turn boundaries across the rollout. Cold uncompressed reads scan backward from EOF
@@ -436,8 +436,8 @@ func (a appChats) Undelivered(src codexdesktop.Source, clientID string, err, ans
 		return
 	}
 	a.n.execution().Deliveries().Replace(clientID, answer)
-	if _, ok := a.n.echoes.record(id, clientID); ok && !maybeDelivered(err) {
-		a.n.echoes.forget(id, clientID)
+	if _, ok := a.n.echoes.Record(id, clientID); ok && !maybeDelivered(err) {
+		a.n.echoes.Forget(id, clientID)
 	}
 }
 

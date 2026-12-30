@@ -1831,7 +1831,7 @@ graph: only `:app` may depend on a `:module:*` project, and in `:app` only `Modu
 are in `android/module-guard-baseline.txt`, which only shrinks: a new violation fails, and so does a line that no longer
 happens. It is empty: the Inbox's shared types moved into `:core:inbox` (#13847), so `:core:data` no longer depends
 on `:feature:inbox`. `scripts/ci/android.sh` runs the guard with the `build-checks` lane's tasks and its tests on their own, the `test-core-module` lane runs
-the `:module:*` tests, the `core-alone-test` and `core-alone-lint` lanes run the app's unit tests and lint with an empty module list (`-Ppersona.modules=`), and the `hub-editions` lane runs the real-hub client check.
+the `:module:*` tests, the `core-alone-test` and `core-alone-lint` lanes run the app's unit tests and lint with an empty module list (`-Ppersona.modules=`), and the `hub-edition-core-only` and `hub-edition-full` lanes run the real-hub client checks in parallel.
 
 **Adding a module:**
 

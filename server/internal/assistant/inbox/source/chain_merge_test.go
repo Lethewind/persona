@@ -33,7 +33,7 @@ type chainEnv struct {
 
 func newChainEnv() *chainEnv {
 	book := ledger.New(botMentionCore{}, chainFlows{}, nil, nil, nil, nil, nil)
-	return &chainEnv{d: NewDesk(book, nil), book: book}
+	return &chainEnv{d: NewDesk(book, nil, nil), book: book}
 }
 
 func (e *chainEnv) bare() *Pass { return e.d.At(ledgertest.Look(e.book).Step()) }

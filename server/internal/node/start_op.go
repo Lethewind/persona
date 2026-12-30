@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"cmp"
 	"context"
 	"encoding/json"
@@ -621,18 +623,18 @@ func (n *Node) startSession(ctx context.Context, method string, p sessionStartPa
 	ctx = nodekit.WithRuntimeTaskInstructionReceipt(ctx, &tiReceipt)
 	defer func() { tiReceipt.AttachResult(result, resultErr) }()
 	var echoPrompt string
-	var echo *echoRecord
+	var echo *transcriptindex.EchoRecord
 	if p.ClientMsgID != "" {
-		after := echoAfter{in: echoInTranscript}
+		after := echoAfter{in: transcriptindex.EchoInTranscript}
 		if p.ResumeSessionID != "" {
 			after = n.echoBase(p.ResumeSessionID)
 		}
-		echo = &echoRecord{ClientMsgID: p.ClientMsgID, Source: p.MessageSource, Images: len(p.Images), SentAt: time.Now(), AfterSeq: after.seq, In: after.in}
+		echo = &transcriptindex.EchoRecord{ClientMsgID: p.ClientMsgID, Source: p.MessageSource, Images: len(p.Images), SentAt: time.Now(), AfterSeq: after.seq, In: after.in}
 		defer func() {
 			out, _ := result.(map[string]any)
 			session, _ := out["session"].(*proto.Session)
 			if resultErr == nil && echo != nil && session != nil {
-				echo.recordStart(n, session.SessionID, tiReceipt.EchoText(echoPrompt))
+				recordEchoStart(n, echo, session.SessionID, tiReceipt.EchoText(echoPrompt))
 			}
 		}()
 	}

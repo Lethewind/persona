@@ -175,6 +175,9 @@ type managerStore struct {
 	m *manager
 }
 
+func (s managerStore) CapabilityTenure(context.Context, string) (capabilitywire.Tenure, error) {
+	return capabilitywire.Tenure{Generation: s.m.owner, Owner: capabilitywire.OwnerExtension, Extension: "example"}, nil
+}
 func (s managerStore) write(hold *capabilitywire.Hold) error {
 	if s.m.dead || s.m.unkept {
 		s.m.unkept = false

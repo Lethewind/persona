@@ -224,7 +224,7 @@ func TestCodexReviewReconnectKeepsOccurrence(t *testing.T) {
 	second.answers(func(ix proto.Interaction) proto.Resolution { return codexapptest.ReviewChoice(ix, 1) })
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	frame := codexstart.PauseReview(codexHooksReviewScreen, codexHooksReview(ctx)).(*codexstart.Review)
+	frame := codexstart.PauseReview(codexHooksReviewScreen, codexstart.HooksReview(ctx)).(*codexstart.Review)
 	ix := frame.Card(ctx, "sample", remoteRaw, "")
 	res := n.askCodexReview(ctx, ix)
 	got := second.interactions()

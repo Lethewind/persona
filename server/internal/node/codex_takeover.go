@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
@@ -41,16 +40,12 @@ type codexTakeoverPlan struct {
 	Cwd                string `json:"cwd"`
 	TranscriptPath     string `json:"transcript_path"`
 	ContinuationPrompt string `json:"continuation_prompt"`
-	id                 string
 	source             codexSource
 	writers            []codexWriter
-	expires            time.Time
 }
 
 type codexTakeovers struct {
-	mu     sync.Mutex
-	plans  map[string]codexTakeoverPlan
-	failed map[string]bool
+	codextakeover.Book[codexTakeoverPlan]
 	// Tests replace the OS boundary, never the confirmation and identity checks.
 	writers  func(codexSource) ([]codexWriter, error)
 	shared   func(context.Context, codexSource) ([]string, error)
@@ -180,14 +175,7 @@ func (n *Node) takeoverSource(id string) (codexSource, bool) {
 }
 
 func (n *Node) codexEncryptedFailed(id string, m quickMeta) bool {
-	n.takeovers.mu.Lock()
-	failed := n.takeovers.failed[id]
-	n.takeovers.mu.Unlock()
-	return failed || encryptedCodexFailure(m.turnErr.code+" "+m.turnErr.text)
-}
-
-func codexHomeArgv(argv []string, srcHome, defaultHome string) []string {
-	return codextakeover.HomeArgv(argv, srcHome, defaultHome)
+	return n.takeovers.Failed(id) || encryptedCodexFailure(m.turnErr.code+" "+m.turnErr.text)
 }
 
 // takeoverHost selects an enabled terminal host.Launcher (herdr, herdr-core, Orca, tern, ...): the start's host first,
@@ -309,42 +297,265 @@ func encryptedCodexFailure(text string) bool {
 	return codextakeover.EncryptedFailure(text)
 }
 
+// prepareCodexTakeover shows what a takeover of session id would do and keeps it for one confirmation.
 func (n *Node) prepareCodexTakeover(ctx context.Context, id string) (*codexTakeoverPlan, error) {
-	plan, err := codextakeover.Prepare(ctx, id, n.codexTakeoverPorts(), codexTakeoverStore{n: n})
+	src, ok := n.takeoverSource(id)
+	if !ok {
+		return nil, takeoverRefusal("unsupported")
+	}
+	if _, err := n.takeoverHost(ctx); err != nil && n.codexSharedRemoteIn(src.home, nil) == nil && !n.canContinueCodex(ctx) {
+		return nil, err
+	}
+	plan := codexTakeoverPlan{TranscriptPath: src.path, source: src}
+	if src.path != "" {
+		st, err := os.Stat(src.path)
+		if err != nil {
+			return nil, err
+		}
+		plan.Cwd = n.meta(src.path, st).cwd
+	} else if t, ok := codexAppThreadOfIn(src, nil); ok {
+		_ = n.refreshCodexAppHistory(id)
+		plan.TranscriptPath, plan.Cwd = n.codexAppHistoryPath(src, nil), t.Cwd
+	}
+	if plan.TranscriptPath == "" || plan.Cwd == "" {
+		return nil, takeoverRefusal("unsupported")
+	}
+	state := n.codexTakeoverRowIn(id, src, n.takeoverMeta(plan.TranscriptPath), false, nil)
+	if state == nil {
+		return nil, takeoverRefusal("unsupported")
+	}
+	writers, err := n.takeoverWriters(src)
+	unavailable := err != nil
+	state.Running = len(writers) > 0
+	if !state.Running && n.codexWriterLockHeldIn(src, nil) {
+		state.Running, unavailable = true, true
+	}
+	if state.AppOwned && (state.Running || n.codexTurnRunning(src, n.takeoverMeta(src.path)) || n.codexRemoteConnecting(src.home)) {
+		unavailable = true
+	}
+	if state.Running && (runtime.GOOS == "windows" || n.codexLiveCannotQuit(id)) {
+		unavailable = true
+	}
+	if state.Running && state.CanResume && !unavailable && n.takeovers.stop == nil {
+		_, err := n.prepareCodexWriterQuit(ctx, writers[0])
+		unavailable = err != nil
+	}
+	if unavailable {
+		state.CanResume, state.Reason = false, "unavailable"
+	}
+	messages, err := codexContinuation(plan.TranscriptPath)
 	if err != nil {
 		return nil, err
 	}
-	n.takeovers.mu.Lock()
-	stored := n.takeovers.plans[plan.Token]
-	n.takeovers.mu.Unlock()
-	return &stored, nil
+	now := time.Now()
+	plan.CodexTakeover, plan.Token, plan.writers = *state, newUUID(), writers
+	plan.ContinuationPrompt = prompts.RenderCodexContinuation(prompts.CodexContinuation{Path: plan.TranscriptPath, Messages: messages})
+	n.takeovers.Issue(plan.Token, id, plan, now, now.Add(takeoverPlanTTL))
+	return &plan, nil
+}
+
+// takeoverMeta is what the transcript at path says, nothing when it cannot be read.
+func (n *Node) takeoverMeta(path string) quickMeta {
+	if st, err := os.Stat(path); path != "" && err == nil {
+		return n.meta(path, st)
+	}
+	return quickMeta{}
 }
 
 func (n *Node) commitCodexTakeover(ctx context.Context, id, token string, confirm bool) (session *proto.Session, err error) {
 	defer n.execution().Writes().Take(id)()
 	defer func() {
 		if err != nil && encryptedCodexFailure(err.Error()) {
-			n.takeovers.mu.Lock()
-			if n.takeovers.failed == nil {
-				n.takeovers.failed = map[string]bool{}
-			}
-			n.takeovers.failed[id] = true
-			n.takeovers.mu.Unlock()
-			err = takeoverRefusal("continue_only")
+			n.takeovers.Fail(id)
+			session, err = nil, takeoverRefusal("continue_only")
 		}
 	}()
-	out, err := codextakeover.Commit(ctx, id, token, confirm, n.codexTakeoverPorts(), codexTakeoverStore{n: n})
+	plan, ok := n.takeovers.Consume(token, id, time.Now())
+	if !ok {
+		return nil, takeoverRefusal("expired")
+	}
+	if key := codextakeover.Uncovered(plan.CodexTakeover, confirm); key != "" {
+		return nil, takeoverRefusal(key)
+	}
+	src, ok := n.takeoverSource(id)
+	if !ok || src != plan.source || src.path == "" || !n.codices.matchesSourceID(id, src) {
+		return nil, takeoverRefusal("changed")
+	}
+	if n.takeoverDesktopConflict(src) {
+		return nil, takeoverRefusal("writer_busy")
+	}
+	hostCtx, hostErr := n.takeoverHost(ctx)
+	var shared *codexRemote
+	if hostErr != nil {
+		if shared = n.codexSharedRemoteIn(src.home, nil); shared == nil {
+			return nil, hostErr
+		}
+	}
+	if plan.AppOwned {
+		if err := n.takeoverAppClosed(src); err != nil {
+			return nil, err
+		}
+	}
+	if !n.takeoverWritersAre(src, plan.writers) {
+		return nil, takeoverRefusal("changed")
+	}
+	var argv []string
+	if hostErr == nil {
+		if argv, err = n.takeoverEntry(hostCtx, id, plan); err != nil {
+			return nil, err
+		}
+	}
+	stop := n.takeovers.stop
+	if stop == nil {
+		stop = n.stopCodexWriter
+	}
+	for _, writer := range plan.writers {
+		if !confirm {
+			return nil, takeoverRefusal("confirmation_required")
+		}
+		if err := stop(ctx, writer); err != nil {
+			return nil, err
+		}
+	}
+	// Released before the transcript is looked at, and still once it has settled.
+	released := func() bool {
+		return n.takeoverWritersAre(src, nil) && !n.codexWriterLockHeldIn(src, nil) && !n.takeoverDesktopConflict(src)
+	}
+	if !released() {
+		return nil, takeoverRefusal("writer_busy")
+	}
+	if err := settledTakeoverTranscript(ctx, src.path, takeoverRefusal("writer_busy")); err != nil {
+		return nil, err
+	}
+	if !released() {
+		return nil, takeoverRefusal("writer_busy")
+	}
+	if err := n.restoreArchivedCodex(ctx, id); err != nil {
+		return nil, err
+	}
+	src.path = firstNonEmpty(n.codexPath(id), src.path)
+	if hostErr != nil {
+		// No terminal engine launcher is available: cold-activate directly on the shared app-server.
+		return n.takeOverCold(ctx, shared, id, src, plan.Cwd)
+	}
+	return n.takeOverInTab(hostCtx, id, src, plan.Cwd, argv)
+}
+
+// takeoverWritersAre reports whether exactly the writers in want write src's thread now. One that cannot be told is not.
+func (n *Node) takeoverWritersAre(src codexSource, want []codexWriter) bool {
+	current, err := n.takeoverWriters(src)
+	return err == nil && slices.Equal(current, want)
+}
+
+func (n *Node) takeoverDesktopConflict(src codexSource) bool {
+	return desktopOriginThread(readCodexOriginIn(src.path, nil), src, nil) && n.codexDesktopConflict(src, true, nil)
+}
+
+// takeoverAppQuit refuses while the Codex App runs, or may run.
+func (n *Node) takeoverAppQuit(src codexSource) error {
+	running, complete := n.codexAppRunningNow(src.home)
+	switch {
+	case running:
+		return takeoverRefusal("app_running")
+	case !complete:
+		return takeoverRefusal("unavailable")
+	}
+	return nil
+}
+
+// takeoverAppClosed refuses a thread the Codex App still has a hand in.
+func (n *Node) takeoverAppClosed(src codexSource) error {
+	if n.codexRemoteConnecting(src.home) {
+		return takeoverRefusal("writer_busy")
+	}
+	if err := n.takeoverAppQuit(src); err != nil {
+		return err
+	}
+	if _, err := os.Stat(src.path); err != nil {
+		return takeoverRefusal("changed")
+	}
+	if n.codexTurnRunning(src, n.takeoverMeta(src.path)) {
+		return takeoverRefusal("writer_busy")
+	}
+	return nil
+}
+
+// takeoverEntry proves that a shared entry can be used before the old terminal is interrupted, and that nothing changed
+// while it came up: a replacement writer is never signaled with an old confirmation.
+func (n *Node) takeoverEntry(ctx context.Context, id string, plan codexTakeoverPlan) (argv []string, err error) {
+	src, shared := plan.source, n.takeovers.shared
+	if shared == nil {
+		shared = n.sharedTakeoverCodex
+	}
+	if argv, err = shared(ctx, src); err != nil {
+		return nil, err
+	}
+	if src.thread != id && src.home != "" && !codextakeover.HasLeadingEnvArg(argv, "CODEX_HOME") {
+		argv = append([]string{"CODEX_HOME=" + src.home}, argv...)
+	}
+	if plan.AppOwned {
+		if err := n.takeoverAppQuit(src); err != nil {
+			return nil, err
+		}
+	}
+	if !n.takeoverWritersAre(src, plan.writers) {
+		return nil, takeoverRefusal("changed")
+	}
+	return argv, nil
+}
+
+// takeOverCold has the shared app-server load the thread, without a terminal.
+func (n *Node) takeOverCold(ctx context.Context, shared *codexRemote, id string, src codexSource, cwd string) (*proto.Session, error) {
+	if err := shared.coldResume(ctx, id, src, cwd); err != nil {
+		return nil, err
+	}
+	for _, s := range n.codexSessions(map[string]bool{}) {
+		if s.SessionID == id {
+			return &s, nil
+		}
+	}
+	return &proto.Session{
+		SessionID:        id,
+		Agent:            "codex",
+		SourceKind:       "codex_app_server",
+		SourceInstanceID: shared.spec.ID,
+		SourceThreadID:   src.thread,
+		Cwd:              cwd,
+		Status:           proto.StatusDone,
+		Attached:         true,
+		Capabilities:     &proto.SessionCapabilities{Read: true, Send: true, Attach: true, Approve: true},
+	}, nil
+}
+
+// takeOverInTab resumes the thread in a new tab: the source terminal is neither adopted nor typed into.
+func (n *Node) takeOverInTab(ctx context.Context, id string, src codexSource, cwd string, argv []string) (*proto.Session, error) {
+	launch, err := n.launcherFor(n.startKind(ctx))
 	if err != nil {
 		return nil, err
 	}
-	if s, ok := out.(*proto.Session); ok {
-		return s, nil
+	ws, err := n.workspaceFor(ctx, launch, cwd)
+	if err != nil {
+		return nil, err
 	}
-	return nil, nil
-}
-
-func hasLeadingEnvArg(argv []string, name string) bool {
-	return codextakeover.HasLeadingEnvArg(argv, name)
+	argv = codextakeover.HomeArgv(argv, src.home, canonicalCodexHome(n.codexHome(), n.home))
+	st := sessionState{Launcher: "codex", Cwd: cwd}
+	if err := n.resumeCodex(ctx, launch, id, st, argv, "", ws, n.resumeTabName(id)); err != nil {
+		return nil, err
+	}
+	a, ok := n.agent(id)
+	if !ok {
+		return nil, takeoverRefusal("writer_busy")
+	}
+	// A running TUI is not yet a usable resumed thread: the requested folder may still need its trust dialog answered
+	// before the remote app-server loads it.
+	if err := n.waitCodexTakeover(ctx, id, a.PaneID); err != nil {
+		return nil, err
+	}
+	n.state.takeOverCodex(id, st.Launcher, st.Cwd, a.PaneID)
+	if a, ok = n.agent(id); !ok {
+		return nil, nil
+	}
+	return n.sessionFor(id, a), nil
 }
 
 // Takeover has its own budget for joining an existing thread on the shared server.
@@ -484,279 +695,4 @@ func (n *Node) codexTakeoverCall(ctx context.Context, method string, params json
 	}
 	s, err := n.commitCodexTakeover(ctx, p.SessionID, p.Token, p.ConfirmStop)
 	return map[string]any{"session": s}, err
-}
-
-// leafSource maps the node codexSource onto the leaf SourceInfo.
-func leafSource(src codexSource) codextakeover.SourceInfo {
-	return codextakeover.SourceInfo{Home: src.home, Thread: src.thread, Path: src.path}
-}
-
-func nodeSource(src codextakeover.SourceInfo) codexSource {
-	return codexSource{home: src.Home, thread: src.Thread, path: src.Path}
-}
-
-func leafWriters(ws []codexWriter) []codextakeover.WriterInfo {
-	out := make([]codextakeover.WriterInfo, 0, len(ws))
-	for _, w := range ws {
-		out = append(out, codextakeover.NewWriterInfo(w.PID, w.Start))
-	}
-	return out
-}
-
-// codexTakeoverStore adapts the node plans map to the leaf PlanStore. The node
-// keeps codexTakeoverPlan (with its codexSource/codexWriter private fields and
-// JSON tags) for the white-box tests; the leaf Plan carries the same data in
-// leaf types and is converted at the boundary.
-type codexTakeoverStore struct{ n *Node }
-
-func (s codexTakeoverStore) Put(p codextakeover.Plan, now time.Time, ttl time.Duration) {
-	n := s.n
-	n.takeovers.mu.Lock()
-	defer n.takeovers.mu.Unlock()
-	if n.takeovers.plans == nil {
-		n.takeovers.plans = map[string]codexTakeoverPlan{}
-	}
-	src := nodeSource(p.Source())
-	ws := make([]codexWriter, 0, len(p.Writers()))
-	for _, w := range p.Writers() {
-		ws = append(ws, codexWriter{PID: w.PID, Start: w.Start})
-	}
-	plan := codexTakeoverPlan{
-		CodexTakeover:      p.CodexTakeover,
-		Token:              p.Token,
-		Cwd:                p.Cwd,
-		TranscriptPath:     p.TranscriptPath,
-		ContinuationPrompt: p.ContinuationPrompt,
-		id:                 p.ID(),
-		source:             src,
-		writers:            ws,
-		expires:            p.Expires(),
-	}
-	for token, old := range n.takeovers.plans {
-		if now.After(old.expires) || old.id == p.ID() {
-			delete(n.takeovers.plans, token)
-		}
-	}
-	n.takeovers.plans[p.Token] = plan
-}
-
-func (s codexTakeoverStore) Consume(token string) (codextakeover.Plan, bool) {
-	n := s.n
-	n.takeovers.mu.Lock()
-	defer n.takeovers.mu.Unlock()
-	p, ok := n.takeovers.plans[token]
-	if ok {
-		delete(n.takeovers.plans, token) // one confirmation authorizes one attempt
-	}
-	if !ok {
-		return codextakeover.Plan{}, false
-	}
-	return codextakeover.NewPlan(p.CodexTakeover, p.Token, p.Cwd, p.TranscriptPath, p.ContinuationPrompt,
-		p.id, leafSource(p.source), leafWriters(p.writers), p.expires), true
-}
-
-// codexTakeoverPorts binds the Node's live collaborators to the leaf engine.
-func (n *Node) codexTakeoverPorts() codextakeover.TakeoverPorts {
-	return codextakeover.TakeoverPorts{
-		Refusal:  takeoverRefusal,
-		NewToken: newUUID,
-		Now:      time.Now,
-		TTL:      takeoverPlanTTL,
-		Source:   n.leafTakeoverSource,
-		SourceMatches: func(id string, src codextakeover.SourceInfo) bool {
-			return n.codices.matchesSourceID(id, nodeSource(src))
-		},
-		Host:              n.takeoverHost,
-		CanContinue:       n.canContinueCodex,
-		SharedRemote:      func(home string) any { return n.codexSharedRemoteIn(home, nil) },
-		HasShared:         func(home string) bool { return n.codexSharedRemoteIn(home, nil) != nil },
-		StatMeta:          n.leafStatCwd,
-		AppThread:         n.leafAppThread,
-		RefreshAppHistory: n.refreshCodexAppHistory,
-		AppHistoryPath:    func(src codextakeover.SourceInfo) string { return n.codexAppHistoryPath(nodeSource(src), nil) },
-		Row:               n.leafTakeoverRow,
-		Writers:           n.leafTakeoverWriters,
-		WriterLockHeld:    func(src codextakeover.SourceInfo) bool { return n.codexWriterLockHeldIn(nodeSource(src), nil) },
-		LiveCannotQuit:    n.codexLiveCannotQuit,
-		TurnRunning:       n.leafTurnRunning,
-		RemoteConnecting:  n.codexRemoteConnecting,
-		PrepareQuit:       n.leafPrepareQuit,
-		StopPreconfigured: func() bool { return n.takeovers.stop != nil },
-		Continuation:      n.leafContinuation,
-
-		DesktopConflict:  n.leafDesktopConflict,
-		AppRunningNow:    n.codexAppRunningNow,
-		SharedArgv:       n.leafSharedArgv,
-		HasLeadingEnvArg: hasLeadingEnvArg,
-		StopWriter:       n.leafStopWriter,
-		SettledTranscript: func(ctx context.Context, path string) error {
-			return settledTakeoverTranscript(ctx, path, takeoverRefusal("writer_busy"))
-		},
-		RestoreArchived: n.restoreArchivedCodex,
-		CodexPath:       n.codexPath,
-		ColdResume:      n.leafColdResume,
-		ColdSession:     n.leafColdSession,
-		LauncherFor:     n.leafLauncherFor,
-		WorkspaceFor:    n.leafWorkspaceFor,
-		HomeArgv:        n.leafHomeArgv,
-		ResumeCodex:     n.leafResumeCodex,
-		AgentPane:       n.leafAgentPane,
-		WaitTakeover:    n.waitCodexTakeover,
-		RecordTakeover:  n.state.takeOverCodex,
-		SessionFor:      n.leafSessionFor,
-
-		DefaultHome:   func() string { return n.codexHome() },
-		NodeHome:      func() string { return n.home },
-		StartKind:     n.startKind,
-		ResumeTabName: n.resumeTabName,
-
-		RemoteSpecID: func(remote any) string {
-			if r, ok := remote.(*codexRemote); ok {
-				return r.spec.ID
-			}
-			return ""
-		},
-		ColdFallbackSession: n.leafColdFallback,
-	}
-}
-
-func (n *Node) leafTakeoverSource(id string) (codextakeover.SourceInfo, bool) {
-	src, ok := n.takeoverSource(id)
-	return leafSource(src), ok
-}
-
-func (n *Node) leafStatCwd(path string) (string, error) {
-	st, err := os.Stat(path)
-	if err != nil {
-		return "", err
-	}
-	return n.meta(path, st).cwd, nil
-}
-
-func (n *Node) leafAppThread(src codextakeover.SourceInfo) (string, bool) {
-	t, ok := codexAppThreadOfIn(nodeSource(src), nil)
-	return t.Cwd, ok
-}
-
-func (n *Node) leafTakeoverRow(id string, src codextakeover.SourceInfo, transcriptPath string) *proto.CodexTakeover {
-	var m quickMeta
-	if transcriptPath != "" {
-		if st, err := os.Stat(transcriptPath); err == nil {
-			m = n.meta(transcriptPath, st)
-		}
-	}
-	return n.codexTakeoverRowIn(id, nodeSource(src), m, false, nil)
-}
-
-func (n *Node) leafTakeoverWriters(src codextakeover.SourceInfo) ([]codextakeover.WriterInfo, error) {
-	ws, err := n.takeoverWriters(nodeSource(src))
-	return leafWriters(ws), err
-}
-
-func (n *Node) leafTurnRunning(src codextakeover.SourceInfo) bool {
-	s := nodeSource(src)
-	var m quickMeta
-	if src.Path != "" {
-		if st, err := os.Stat(src.Path); err == nil {
-			m = n.meta(src.Path, st)
-		}
-	}
-	return n.codexTurnRunning(s, m)
-}
-
-func (n *Node) leafPrepareQuit(ctx context.Context, w codextakeover.WriterInfo) (func() error, error) {
-	return n.prepareCodexWriterQuit(ctx, codexWriter{PID: w.PID, Start: w.Start})
-}
-
-func (n *Node) leafContinuation(path string) (string, error) {
-	messages, err := codexContinuation(path)
-	if err != nil {
-		return "", err
-	}
-	return prompts.RenderCodexContinuation(prompts.CodexContinuation{Path: path, Messages: messages}), nil
-}
-
-func (n *Node) leafDesktopConflict(src codextakeover.SourceInfo) bool {
-	s := nodeSource(src)
-	o := readCodexOriginIn(s.path, nil)
-	return desktopOriginThread(o, s, nil) && n.codexDesktopConflict(s, true, nil)
-}
-
-func (n *Node) leafSharedArgv(ctx context.Context, src codextakeover.SourceInfo) ([]string, error) {
-	shared := n.takeovers.shared
-	if shared == nil {
-		shared = n.sharedTakeoverCodex
-	}
-	return shared(ctx, nodeSource(src))
-}
-
-func (n *Node) leafStopWriter(ctx context.Context, w codextakeover.WriterInfo) error {
-	stop := n.takeovers.stop
-	if stop == nil {
-		stop = n.stopCodexWriter
-	}
-	return stop(ctx, codexWriter{PID: w.PID, Start: w.Start})
-}
-
-func (n *Node) leafColdResume(ctx context.Context, remote any, id string, src codextakeover.SourceInfo, cwd string) error {
-	r, ok := remote.(*codexRemote)
-	if !ok || r == nil {
-		return takeoverRefusal("shared_unavailable")
-	}
-	return r.coldResume(ctx, id, nodeSource(src), cwd)
-}
-
-func (n *Node) leafColdSession(id string) *proto.Session {
-	for _, s := range n.codexSessions(map[string]bool{}) {
-		if s.SessionID == id {
-			out := s
-			return &out
-		}
-	}
-	return nil
-}
-
-func (n *Node) leafLauncherFor(kind string) (any, error) {
-	return n.launcherFor(kind)
-}
-
-func (n *Node) leafWorkspaceFor(ctx context.Context, launch any, cwd string) (string, error) {
-	l, _ := launch.(host.Launcher)
-	return n.workspaceFor(ctx, l, cwd)
-}
-
-func (n *Node) leafHomeArgv(argv []string, home string) []string {
-	return codexHomeArgv(argv, home, canonicalCodexHome(n.codexHome(), n.home))
-}
-
-func (n *Node) leafResumeCodex(ctx context.Context, launch any, id string, st codextakeover.SessionState, argv []string, prompt, ws, tabName string) error {
-	l, _ := launch.(host.Launcher)
-	return n.resumeCodex(ctx, l, id, sessionState{Launcher: st.Launcher, Cwd: st.Cwd}, argv, prompt, ws, tabName)
-}
-
-func (n *Node) leafAgentPane(id string) (string, bool) {
-	a, ok := n.agent(id)
-	return a.PaneID, ok
-}
-
-func (n *Node) leafSessionFor(id string) *proto.Session {
-	a, ok := n.agent(id)
-	if !ok {
-		return nil
-	}
-	return n.sessionFor(id, a)
-}
-
-func (n *Node) leafColdFallback(id, thread, cwd, instanceID string) *proto.Session {
-	return &proto.Session{
-		SessionID:        id,
-		Agent:            "codex",
-		SourceKind:       "codex_app_server",
-		SourceInstanceID: instanceID,
-		SourceThreadID:   thread,
-		Cwd:              cwd,
-		Status:           proto.StatusDone,
-		Attached:         true,
-		Capabilities:     &proto.SessionCapabilities{Read: true, Send: true, Attach: true, Approve: true},
-	}
 }

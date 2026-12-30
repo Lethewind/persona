@@ -28,7 +28,7 @@ func trustDesk(items ...*record.InboxItem) (*Desk, *ledger.Book) {
 	for _, it := range items {
 		ledgertest.Look(book).Items()[it.ID] = it
 	}
-	return NewDesk(book, nil), book
+	return NewDesk(book, nil, nil), book
 }
 
 func marker(v bool) *bool { return &v }
@@ -141,8 +141,21 @@ func TestTrustSeparationRapid(t *testing.T) {
 
 		// Merge, follow-update and Undo of same-source untrusted members must never leave a marker true once their
 		// body is in the survivor.
-		for i := 0; i < 6; i++ {
+		for i := 0; i < 8; i++ {
 			token := fmt.Sprintf("untrusted-body-%d", i)
+			sameBody := rapid.Bool().Draw(rt, "same-body")
+			body := token
+			if sameBody {
+				body = "survivor body"
+			}
+			// Generate both an explicit false marker and an un-backfillable legacy row (nil marker, no connector block).
+			markerKind := rapid.SampledFrom([]string{"explicit-false", "legacy-nil-plugin"}).Draw(rt, "marker-kind")
+			memConnector := &assistantwire.InboxConnector{Thread: "t1"}
+			memTrust := marker(false)
+			if markerKind == "legacy-nil-plugin" {
+				memTrust = nil
+				memConnector = nil
+			}
 			sv := &record.InboxItem{
 				ID: fmt.Sprintf("sv-%d", i), Source: "example", Kind: "dm", Tier: record.TierAction,
 				Context: "survivor body", SourceTrusted: marker(true),
@@ -150,9 +163,10 @@ func TestTrustSeparationRapid(t *testing.T) {
 			}
 			mem := &record.InboxItem{
 				ID: fmt.Sprintf("mem-%d", i), Source: "example", Kind: "dm", Tier: record.TierAction,
-				Context: token, SourceTrusted: marker(false),
-				StartedAt: now, UpdatedAt: now, Connector: &assistantwire.InboxConnector{Thread: "t1"},
+				Context: body, SourceTrusted: memTrust,
+				StartedAt: now, UpdatedAt: now, Connector: memConnector,
 			}
+			wantDowngrade := !mem.FromTrustedSource()
 			ledgertest.Look(book).Items()[sv.ID] = sv
 			ledgertest.Look(book).Items()[mem.ID] = mem
 			d.collect(func(b *Pass) {
@@ -160,14 +174,19 @@ func TestTrustSeparationRapid(t *testing.T) {
 				if rapid.Bool().Draw(rt, "follow") {
 					mem.MergedInto = sv.ID
 					mem.UpdatedAt = now.Add(time.Minute)
-					mem.Context = token + "-follow"
+					if !sameBody {
+						mem.Context = token + "-follow"
+					}
 					book.FollowMerged([]*record.InboxItem{mem}, now.Add(time.Minute))
 				}
 				if rapid.Bool().Draw(rt, "undo") {
 					book.Unmerge(sv, now)
 				}
 			})
-			if strings.Contains(sv.Context, token) && sv.FromTrustedSource() {
+			if wantDowngrade && sv.FromTrustedSource() {
+				rt.Fatalf("survivor stayed trusted after same-source untrusted member (%s, sameBody=%v): %s", markerKind, sameBody, sv.Context)
+			}
+			if !sameBody && strings.Contains(sv.Context, token) && sv.FromTrustedSource() {
 				rt.Fatalf("survivor stayed trusted after same-source untrusted body: %s", sv.Context)
 			}
 		}

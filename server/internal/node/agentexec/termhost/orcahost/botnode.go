@@ -32,7 +32,7 @@ func (n *NodeBots) Runs(b *Bridge) (ended func()) {
 // them anew and is done when they were. blocked is asked once the answer is there, of what a list would say.
 func (n *NodeBots) Handle(ctx context.Context, method string, raw json.RawMessage, client func() *Runtime, chats map[string]string,
 	kept []orcawire.BotQuestion, published func() ([]proto.Session, time.Time), push func() <-chan struct{}, blocked BlocksChat) (any, error) {
-	bound := n.binds.asked(rpc.CallerEpoch(ctx), raw, time.Now())
+	bound := n.binds.asked(ctx, rpc.CallerEpoch(ctx), method, raw, time.Now())
 	answer, err := n.answer(ctx, method, raw, client, chats, kept, published, push)
 	if err != nil {
 		return nil, err

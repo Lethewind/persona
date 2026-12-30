@@ -32,7 +32,7 @@ func (l *Linker) Forwards(owner string, pick func(Subject) bool) (out []Forward)
 			if filedCI(it) {
 				return // the PR status claim that filed it delivers it
 			}
-			if it.VisibilityExcluded || !it.Open() && it.NowKey() != record.NowDoneMuted || it.ExternallyRouted() || it.CommandFYI() || source.OwnWriting(it, owner, own) || !pick(SubjectOf(it)) {
+			if it.VisibilityExcluded || !it.Open() && it.NowKey() != record.NowDoneMuted || it.ExternallyRouted() || it.CommandFYI() || source.OwnWriting(it, owner, own) || !pick(l.Subject(it)) {
 				return
 			}
 			out = append(out, Forward{ref: b.Ref(it), snap: it.SourceCopy()})

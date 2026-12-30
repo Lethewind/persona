@@ -430,7 +430,7 @@ func TestReadonlyGrantsFollowTheHostsThatAnswer(t *testing.T) {
 		t.Fatal("botmux off kept the grant of its pane, or ended one of a host that did not answer")
 	}
 	kept := true // as the switch ends the terminals, before the scan for its new list, which sweeps too
-	n.setTermStream(sidA, newTestStream(func() { kept = n.readonlyReports.Get().Has(waits) }, nil))
+	n.terms.Set(sidA, newTestStream(func() { kept = n.readonlyReports.Get().Has(waits) }, nil))
 	mustNoErr(t, n.useEngineChoice(t.Context(), proto.EngineChoice{Hosts: []string{}}))
 	if n.engLists.Wait(); kept {
 		t.Fatal("a switch of every host kept a grant of the old ones")

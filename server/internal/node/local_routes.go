@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/resident"
@@ -80,9 +81,9 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 		cancel()
 	}()
 
-	if req.Kind == terminalOutputOpen {
+	if req.Kind == termhost.OutputOpenKind {
 		if !terminalOutputSocketPrivate(c, binding) {
-			refuseTerminalOutput(c)
+			termhost.RefuseOutput(c)
 			return
 		}
 		n.serveTerminalOutput(ctx, c, req.Input)

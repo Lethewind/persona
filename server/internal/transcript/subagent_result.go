@@ -65,14 +65,16 @@ func (m *Meta) agentResult(toolUseID, text string, isError bool, line []byte) *p
 		m.taskCalls[strings.Clone(agent)] = toolUseID
 	}
 	status := "completed"
+	syncResult := true
 	if isError {
 		status = "failed"
 	} else if async || strings.Contains(text, "Async agent launched") {
 		status = "running"
+		syncResult = false
 	}
 	call.Status = status
 	m.agentCalls[toolUseID] = call
-	return &proto.TaskNote{Kind: "agent", TaskID: strings.Clone(agent), ToolUseID: toolUseID, Title: call.Title, Status: status}
+	return &proto.TaskNote{Kind: "agent", TaskID: strings.Clone(agent), ToolUseID: toolUseID, Title: call.Title, Status: status, SyncResult: syncResult}
 }
 
 func (m *Meta) agentPeer(mk func(int, string, string) proto.Item, origin, content json.RawMessage) (proto.Item, bool) {

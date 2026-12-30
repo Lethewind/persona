@@ -226,9 +226,11 @@ internal fun ChatPageReaderContent(
         }
     }.value
     val loadingInitialHistory = snapshot.loading && !snapshot.anchored && !showsItemsErrorBanner && lines.isNotEmpty()
+    val canShowBeforeClear = canShowBeforeClearHistory(snapshot, loadingInitialHistory, branchView?.viewingHistory == true)
     val oldestKey = when {
         snapshot.loadingOlder || loadingInitialHistory -> "loading-older"
         snapshot.hasOlder -> "older"
+        canShowBeforeClear -> "before-clear-history"
         earlierEngines?.next != null -> "history-more"
         earlierEngines?.missing == true -> "history-missing"
         else -> earlierEngines?.lines?.lastOrNull()?.key ?: keyOrder.lastOrNull()
@@ -516,11 +518,13 @@ internal fun ChatPageReaderContent(
                 if (snapshot.loadingOlder || loadingInitialHistory) item(key = "loading-older", contentType = "loading") {
                     JLoading(Modifier.testTag("chat.loading-older"))
                 }
-                if (snapshot.hasOlder && !snapshot.loadingOlder && !loadingInitialHistory) item(key = "older", contentType = "older") {
-                    JTextButton(stringResource(R.string.chat_screen_load_older), {
-                        val resources = res
-                        scope.launch { try { repository.loadOlder(key) } catch (e: CancellationException) { throw e } catch (e: Exception) { if (feedback?.failure(e) != true) onNotice(operationFeedback(e).text.resolve(resources)) } }
-                    })
+                val showLoadOlder = snapshot.hasOlder && !snapshot.loadingOlder && !loadingInitialHistory
+                if (showLoadOlder || canShowBeforeClear) item(key = if (showLoadOlder) "older" else "before-clear-history", contentType = if (showLoadOlder) "older" else "before-clear") {
+                    JTextButton(
+                        stringResource(if (showLoadOlder) R.string.chat_screen_load_older else R.string.chat_direction_show_earlier_history),
+                        { launchHistoryLoad(scope, res, feedback, onNotice) { if (showLoadOlder) repository.loadOlder(key) else repository.loadBeforeClearHistory(key) } },
+                        modifier = if (showLoadOlder) Modifier else Modifier.testTag("chat.direction.earlier-history"),
+                    )
                 }
             }
             val settling = snapshot.loading || projectedFrom == null || (snapshot.items.isNotEmpty() && projectedFrom !== snapshot.items)
@@ -535,6 +539,34 @@ internal fun ChatPageReaderContent(
                 JEmptyState(stringResource(R.string.chat_screen_empty_title),
                     emptyChatHint(res, session, machineName, readOnly),
                     Modifier.align(Alignment.Center).padding(readerPadding).padding(horizontal = horizontalPadding))
+        }
+    }
+}
+
+private fun canShowBeforeClearHistory(
+    snapshot: ChatSnapshot,
+    loadingInitialHistory: Boolean,
+    viewingBranchHistory: Boolean,
+): Boolean {
+    val floor = snapshot.clearFloorSeq ?: return false
+    return floor > 0 && !snapshot.hasOlder && !snapshot.showingBeforeClear &&
+        !snapshot.loading && !snapshot.loadingOlder && !loadingInitialHistory && !viewingBranchHistory
+}
+
+private fun launchHistoryLoad(
+    scope: kotlinx.coroutines.CoroutineScope,
+    res: android.content.res.Resources,
+    feedback: AppFeedback?,
+    onNotice: (String) -> Unit,
+    load: suspend () -> Unit,
+) {
+    scope.launch {
+        try {
+            load()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (feedback?.failure(e) != true) onNotice(operationFeedback(e).text.resolve(res))
         }
     }
 }

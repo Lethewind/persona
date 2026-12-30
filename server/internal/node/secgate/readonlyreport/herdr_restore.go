@@ -157,9 +157,13 @@ func NewReissueTarget(pane string, visitor bool, reason, bin string) ReissueTarg
 
 // HandleHerdrReissue validates and issues a bound read-only report grant for a
 // Herdr-restored Codex pane. Callers must verify launch.key and same-user
-// credentials before invoking this handler.
+// credentials before invoking this handler. bind reports whether the pane's
+// book accepted the grant; when it does not, revoke drops the freshly issued
+// token so the caller never receives an unbound grant.
 func HandleHerdrReissue(sessionID, reqPane string, ok bool, target ReissueTarget,
-	issue func() (string, error), bind func(token, pane, session string, grace time.Duration)) map[string]any {
+	issue func() (string, error),
+	bind func(token, pane, session string, grace time.Duration) bool,
+	revoke func(token string)) map[string]any {
 	if !nodeclient.ValidSessionID(sessionID) {
 		return map[string]any{"error": "invalid session id"}
 	}
@@ -180,6 +184,11 @@ func HandleHerdrReissue(sessionID, reqPane string, ok bool, target ReissueTarget
 	if err != nil {
 		return map[string]any{"error": err.Error()}
 	}
-	bind(token, pane, sessionID, ReissueGrace)
+	if !bind(token, pane, sessionID, ReissueGrace) {
+		if revoke != nil {
+			revoke(token)
+		}
+		return map[string]any{"error": "read-only report grant could not be bound to the pane"}
+	}
 	return map[string]any{"token": token, "bin": target.bin}
 }

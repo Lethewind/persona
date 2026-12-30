@@ -20,13 +20,6 @@ import (
 	"github.com/nwverse/persona/server/extensions/lark/larkauth"
 )
 
-// larkEndpoint keeps the platform endpoint type out of call sites while the same larkauth client remains
-// the only authorization implementation.
-type (
-	larkEndpoint = larkauth.Endpoint
-	larkBotInfo  = larkauth.BotInfo
-)
-
 // Platform is what the Lark app client provides. *larkauth.Client implements it. There is no second token
 // store or refresh service: the app secret stays with the extension and the host keeps user refresh tokens.
 type Platform interface {
@@ -41,19 +34,6 @@ type Host interface {
 	ChannelPress(ctx context.Context, p wire.ChannelPressParams) (wire.ChannelPressResult, error)
 }
 
-// Identity is the host-projected current owner and group policy. The host is the authority on pairing and
-// group access; until the handoff wiring exists, tests and the future program assembly supply it.
-type Identity interface {
-	// OwnerOpenID is the paired owner's Lark open id, or "" when no owner is paired.
-	OwnerOpenID() string
-	// OwnerChatID is the paired owner's private chat id, or "" when the host has not projected it.
-	// It is what lets a button press tell the owner's DM from a group chat.
-	OwnerChatID() string
-	// GroupAllowed reports whether the host currently enables the group chatID. The host owns that
-	// policy; when it cannot project it, the plugin denies group presses instead of inventing state.
-	GroupAllowed(chatID string) bool
-}
-
 // config configures one bot connection for one app. It stays unexported: the future program assembly passes
 // the app identity and host seams through New and the options below.
 type config struct {
@@ -63,7 +43,7 @@ type config struct {
 
 	platform Platform
 	host     Host
-	identity Identity
+	identity func(context.Context, string) (policy, error)
 
 	now            func() time.Time
 	wait           func(ctx context.Context, d time.Duration) error
@@ -143,19 +123,41 @@ type sendCall struct {
 }
 
 // New builds the bot service for one app and its host seams.
-func New(appID, contribution string, platform Platform, host Host, identity Identity, opts ...Option) *Service {
+func New(ctx context.Context, appID, contribution string, platform Platform, host Host, opts ...Option) (*Service, error) {
 	cfg := config{
 		appID:        appID,
 		domain:       "https://open.feishu.cn",
 		contribution: contribution,
 		platform:     platform,
 		host:         host,
-		identity:     identity,
 	}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
-	return newService(cfg)
+	s := newService(cfg)
+	initial, err := s.policy(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.cfg.identity = func(ctx context.Context, card string) (policy, error) {
+		current, err := s.policy(ctx)
+		if err == nil && current.Generation != initial.Generation {
+			err = errPolicy
+		}
+		if err != nil || card == "" || current.Owner == "" {
+			return current, err
+		}
+		key, err := s.receiptForMessage(ctx, card)
+		if err != nil || key == "" {
+			return policy{}, err
+		}
+		doc, _, found, err := s.loadReceipt(ctx, key)
+		if err != nil || !found || doc.Generation != current.Generation || doc.Pair != current.Pair || doc.CardText == "" || doc.MessageID != card {
+			return policy{}, err
+		}
+		return current, nil
+	}
+	return s, nil
 }
 
 func newService(cfg config) *Service {

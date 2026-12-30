@@ -2,17 +2,14 @@ package desktop
 
 import (
 	"context"
-	"strings"
+	"log"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// This file sinks the Claude Desktop *send through the app* open-and-wait
-// state machine that used to live in internal/node/claudedesktop_open.go. The
-// node adapter owns the process/peer probes and the send/refusal effects; the
-// orchestrator owns the deadline, the inbox-grace anchor and the readiness
-// decision, all driven through an injectable clock.
+// Sending through the app: it is asked to open the session, and the claude it
+// starts takes the message once it has an input. The node says what runs the
+// session now and sends; the deadline, the grace for an inbox and the readiness
+// decision are here.
 
 // DesktopOpenProbe is the set of facts about the claude the app started for a
 // session that the readiness decision needs. Unexported fields keep the type
@@ -25,6 +22,14 @@ type DesktopOpenProbe struct {
 	inboxExists   bool
 }
 
+// NewDesktopOpenProbe builds a probe from the node's peer/process view.
+func NewDesktopOpenProbe(live, pluginInput, peerKnown, peerReachable, inboxExists bool) DesktopOpenProbe {
+	return DesktopOpenProbe{
+		live: live, pluginInput: pluginInput, peerKnown: peerKnown,
+		peerReachable: peerReachable, inboxExists: inboxExists,
+	}
+}
+
 // desktopOpenWait bounds the wait for the app to start the session's claude and
 // its input route; desktopInboxGrace is how long a claude seen without an inbox
 // is given to name one before it is taken for one that has none.
@@ -33,78 +38,12 @@ var (
 	desktopInboxGrace = 3 * time.Second
 )
 
-// DefaultOpenWait returns the active wait bound for the desktop app to open a session.
-func DefaultOpenWait() time.Duration { return desktopOpenWait }
-
-// DefaultInboxGrace returns how long a started claude without an inbox is given before refusal.
-func DefaultInboxGrace() time.Duration { return desktopInboxGrace }
-
 // OverrideOpenWaitsForTest overrides the desktop open wait and inbox grace durations for tests.
 func OverrideOpenWaitsForTest(open, grace time.Duration) func() {
 	oldOpen, oldGrace := desktopOpenWait, desktopInboxGrace
 	desktopOpenWait, desktopInboxGrace = open, grace
 	return func() { desktopOpenWait, desktopInboxGrace = oldOpen, oldGrace }
 }
-
-// NewDesktopOpenProbe builds a probe from the node adapter's peer/process view.
-func NewDesktopOpenProbe(live, pluginInput, peerKnown, peerReachable, inboxExists bool) DesktopOpenProbe {
-	return DesktopOpenProbe{
-		live: live, pluginInput: pluginInput, peerKnown: peerKnown,
-		peerReachable: peerReachable, inboxExists: inboxExists,
-	}
-}
-
-// DesktopOpenPort is the node capability surface the open flow depends on.
-type DesktopOpenPort interface {
-	// Routing gate and index/state.
-	Scoped() bool
-	OpensEnabled() bool
-	Index() ClaudeDesktopIndex
-	StateAvailable() bool
-	StateLoaded(ctx context.Context) error
-	StateGet(id string) (DesktopNewState, bool)
-
-	// Clock and timing knobs (read live).
-	Clock() DesktopClock
-	OpenTimeout() time.Duration
-	InboxGrace() time.Duration
-
-	// Ownership/safety and native import/open.
-	OwnerDelivery(ctx context.Context) bool
-	SafeSlash(text string) bool
-	EnsureImport(ctx context.Context, id string) error
-	OpenLink(ctx context.Context, link string) error
-
-	// Process/peer probe and delivery.
-	ProbeOutside(cur string) DesktopOpenProbe
-	TransferSettings(oldID, newID string)
-	SendOutside(ctx context.Context, id, text string, images []proto.Image) (handled bool, err error)
-	OutsideExists(id string) bool
-
-	// Refusals stay node-built (rpc codes/messages).
-	OpenElsewhereRefusal(id string) error
-	PeerCommandRefusal() error
-	OpenTimeoutRefusal() error
-	PeerUnreachableRefusal() error
-	PeerUnsupportedRefusal() error
-
-	// Logging.
-	Logf(format string, args ...any)
-}
-
-// DesktopOpenFlow runs the send-through-desktop-app state machine.
-type DesktopOpenFlow struct {
-	port  DesktopOpenPort
-	clock DesktopClock
-}
-
-// NewDesktopOpenFlow builds the flow for a node adapter.
-func NewDesktopOpenFlow(port DesktopOpenPort) *DesktopOpenFlow {
-	return &DesktopOpenFlow{port: port, clock: port.Clock()}
-}
-
-// setClock overrides the clock (tests only).
-func (f *DesktopOpenFlow) setClock(c DesktopClock) { f.clock = c }
 
 // desktopOpenTranscript resolves the transcript the app's session local runs
 // now by its entry; id when no entry names it.
@@ -144,98 +83,48 @@ func desktopOpenReadiness(probe DesktopOpenProbe, owner, slash bool, anchor time
 	}
 }
 
-// SendThrough sends text to session id through the desktop app when its index
-// or persisted launcher owns it and nothing runs it. Desktop failures are
-// handled refusals, so a retry never starts a terminal claude against the
-// app's transcript.
-func (f *DesktopOpenFlow) SendThrough(ctx context.Context, id, text string, images []proto.Image) (handled bool, err error) {
-	// A scoped node's home may still be the user's real home. Its own offline
-	// sessions continue through the regular route; never inspect or open the
-	// user's desktop sessions while deciding that route.
-	if f.port.Scoped() || !f.port.OpensEnabled() {
-		return false, nil
-	}
-	local := f.port.Index().About[id].Local
-	if local == "" {
-		if !f.port.StateAvailable() {
-			return false, nil
-		}
-		if err := f.port.StateLoaded(ctx); err != nil {
-			return true, err
-		}
-		state, ok := f.port.StateGet(id)
-		if !ok || state.Launcher() != DesktopLauncherName {
-			return false, nil
-		}
-	}
-	if r := f.port.OpenElsewhereRefusal(id); r != nil {
-		return true, r
-	}
-	slash := strings.HasPrefix(strings.TrimSpace(text), "/")
-	owner := f.port.OwnerDelivery(ctx)
-	if slash && (!f.port.SafeSlash(text) || !owner || len(images) > 0) {
-		// Only safe commands from the owner may try the app's native plugin input after opening.
-		return true, f.port.PeerCommandRefusal()
-	}
-	if local == "" {
-		if err := f.port.EnsureImport(ctx, id); err != nil {
-			return true, err
-		}
-		local = f.port.Index().About[id].Local
-		if local == "" {
-			return true, f.port.OpenTimeoutRefusal()
-		}
-	}
-	if err := f.port.OpenLink(ctx, sessionLink(local)); err != nil {
-		f.port.Logf("send %s: could not ask the desktop app to open it: %v", id, err)
-		if ctx.Err() != nil {
-			return true, ctx.Err()
-		}
-		return true, f.port.OpenTimeoutRefusal()
-	}
-	deadline := f.clock.Now().Add(f.port.OpenTimeout())
-	var noInbox time.Time
-	var ready bool
-	lastLive := false
-	for {
-		// The app may go on in a new transcript as it opens the session: the one its entry names now.
-		cur := desktopOpenTranscript(f.port.Index(), local, id)
-		probe := f.port.ProbeOutside(cur)
-		lastLive = probe.live
-		if probe.live {
-			ready, noInbox = desktopOpenReadiness(probe, owner, slash, noInbox, f.clock.Now(), f.port.InboxGrace())
-			if ready {
-				if cur != id {
-					f.port.Logf("send %s: the desktop app went on in %s", id, cur)
-					f.port.TransferSettings(id, cur)
-				}
-				return f.sendOpened(ctx, cur, text, images)
-			}
-		}
-		if f.clock.Now().After(deadline) {
-			if slash && lastLive {
-				return true, f.port.PeerCommandRefusal()
-			}
-			f.port.Logf("send %s: the desktop app did not start it within %s", id, f.port.OpenTimeout())
-			return true, f.port.OpenTimeoutRefusal()
-		}
-		if err := f.clock.Sleep(ctx, desktopOpenPoll); err != nil {
-			return true, err
-		}
-	}
+// Opening is one session the app was asked to open for a message.
+type Opening struct {
+	home, id, local string
+	owner, slash    bool
+	deadline        time.Time
+	noInbox         time.Time // when a claude without a peer was first seen
 }
 
-// sendOpened sends to the claude the app started for session id; the refusal
-// says why when there is none to send to.
-func (f *DesktopOpenFlow) sendOpened(ctx context.Context, id, text string, images []proto.Image) (bool, error) {
-	f.port.Logf("send %s: opened in the desktop app", id)
-	if handled, err := f.port.SendOutside(ctx, id, text, images); handled {
-		return true, err
+// Open asks the app to open session id, whose entry is local. owner says that
+// the message is the owner's, slash that it is a command.
+func Open(ctx context.Context, home, id, local string, owner, slash bool) (*Opening, error) {
+	if err := OpenLink(ctx, sessionLink(local)); err != nil {
+		log.Printf("send %s: could not ask the desktop app to open it: %v", id, err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, OpenTimedOut()
 	}
-	if !f.port.OutsideExists(id) {
-		return true, f.port.PeerUnreachableRefusal() // it was there, and is gone
+	return &Opening{home: home, id: id, local: local, owner: owner, slash: slash, deadline: time.Now().Add(desktopOpenWait)}, nil
+}
+
+// Transcript is the one the opened session runs now: the app may go on in a new
+// one as it opens the session.
+func (o *Opening) Transcript() string {
+	return desktopOpenTranscript(ReadIndex(o.home), o.local, o.id)
+}
+
+// Ready judges what runs the transcript now. When it is not ready to take the
+// message Ready waits for the next look, or refuses once the app had its time.
+func (o *Opening) Ready(ctx context.Context, probe DesktopOpenProbe) (ready bool, err error) {
+	now := time.Now()
+	if ready, o.noInbox = desktopOpenReadiness(probe, o.owner, o.slash, o.noInbox, now, desktopInboxGrace); ready {
+		return true, nil
 	}
-	return true, f.port.PeerUnsupportedRefusal()
+	if now.After(o.deadline) {
+		if o.slash && probe.live {
+			return false, NoCommands()
+		}
+		log.Printf("send %s: the desktop app did not start it within %s", o.id, desktopOpenWait)
+		return false, OpenTimedOut()
+	}
+	return false, pause(ctx, desktopOpenPoll)
 }
 
 // WentOnTranscript is the pure core of desktopWentOn: the transcript the

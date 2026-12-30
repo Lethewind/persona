@@ -36,7 +36,7 @@ func TestChannelUnboundClearsWaitingBeforeRebind(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.channelBook.Store(nil)
-			s.channelInteractionEnded(over, "ended", false)
+			s.channels().CardEnded(ctx, channelPorts{s}, over, "ended", false)
 			b := &BusHub{svc: s, helloed: make(chan struct{})}
 			close(b.helloed)
 			if _, err := b.request(ctx, assistantwire.MethodChannelUnbound, json.RawMessage(`{"channel":"examplechat"}`)); err != nil {
@@ -75,13 +75,13 @@ func TestChannelUnboundWhileQuestionIsBeingSent(t *testing.T) {
 	f.answerApp(AppChannels, ChannelsSend, func(json.RawMessage) (any, error) {
 		return map[string]any{}, s.ChannelUnbound(ctx, ChannelUnbound{Channel: "examplechat"})
 	})
-	s.askInChannel(ctx, "examplechat", proto.Interaction{ID: "old-permission", Kind: proto.IxPermission})
+	s.channels().Ask(ctx, channelPorts{s}, "examplechat", proto.Interaction{ID: "old-permission", Kind: proto.IxPermission})
 	if w := s.channels().Waiting("examplechat"); w.Asks != 0 {
 		t.Fatalf("an in-flight question restored the old binding: %+v", w)
 	}
 	// A genuinely new question after rebinding is still recorded normally.
 	f.answerApp(AppChannels, ChannelsSend, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
-	s.askInChannel(ctx, "examplechat", proto.Interaction{ID: "new-permission", Kind: proto.IxPermission})
+	s.channels().Ask(ctx, channelPorts{s}, "examplechat", proto.Interaction{ID: "new-permission", Kind: proto.IxPermission})
 	if w := s.channels().Waiting("examplechat"); w.Asks != 1 {
 		t.Fatalf("new binding cannot receive questions: %+v", w)
 	}

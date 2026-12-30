@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sysmon"
@@ -34,7 +35,7 @@ func (n *Node) sampleMetrics(ctx context.Context) {
 		}
 		s.Problems, s.Disks = n.health.Problems(start, n.home, n.dir, n.logf), n.health.Disks() // local health and writable disks
 		s.RuntimePools = n.runtimes.runtimePools()
-		s.FrameGateBackpressure = n.termManager().FrameGateBackpressureSample() // lock-free local terminal totals
+		s.FrameGateBackpressure = termhost.FrameGateBackpressureSample() // lock-free local terminal totals
 		took += time.Since(start)
 		if i == 30 { // the cost, once per node start (docs/server/machines.md "Overhead")
 			n.logger.Printf("metrics: a sample takes %v on average", (took / 30).Round(10*time.Microsecond))

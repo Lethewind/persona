@@ -3,10 +3,9 @@ package echomatch
 import (
 	"strings"
 	"testing"
-
-	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -310,7 +309,7 @@ func TestDecoratedSlashAndPlanModeAndClipNoteMatching(t *testing.T) {
 }
 
 func TestEchoWordsIgnoreInterject(t *testing.T) {
-	text := nodeassistant.InterjectNote(false)["text"].(string) + "Inspect the test diagram."
+	text := prompts.RenderInterject(prompts.Interject{Background: false}) + "Inspect the test diagram."
 	if got := string(Words(text)); got != "Inspectthetestdiagram." {
 		t.Fatalf("raw runtime input includes model instructions in echo words: %q", got)
 	}

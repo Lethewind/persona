@@ -177,6 +177,20 @@ func NewLazyThread(cwd string, mtime time.Time, sub bool, readStart func() (time
 	return LazyThread{cwd: cwd, mtime: mtime, sub: sub, readStart: readStart, publicID: publicID}
 }
 
+// StartedWith is the thread's public id, "" unless a start in a directory that here accepts, at began, made it with
+// prompt as its whole first message. A thread resumed in the same directory began earlier. Only a rollout that passes
+// each test is read or registered.
+func (l LazyThread) StartedWith(prompt string, began time.Time, here func(cwd string) bool) string {
+	if l.mtime.Before(began.Add(-time.Second)) || !here(l.cwd) {
+		return ""
+	}
+	at, first := l.readStart()
+	if at.Before(began.Add(-2*time.Second)) || strings.TrimSpace(first) != strings.TrimSpace(prompt) {
+		return ""
+	}
+	return l.publicID()
+}
+
 // SelectNewLazyThreads restores the pre-extraction order: the cheap metadata
 // gate runs before either expensive operation. ReadStart (disk parse) runs only
 // for metadata survivors; the parsed-content gate then runs; PublicID (registry

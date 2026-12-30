@@ -166,3 +166,70 @@ func TestFailedWithdrawalKeepsOrder(t *testing.T) {
 	f.wantHeld("A", "token-A", "live")
 	f.want(f.recover(true), "replay A, replay B")
 }
+
+func TestFallbackResendDuringClockStep(t *testing.T) {
+	f := newInputFixture(t)
+	now := time.Now()
+	a := f.timedFor("live", "A", now, time.Time{})
+	f.forward(&brokenPrint{broken: func() {
+		if err := AcceptBridgeInput(f.journal, resend(t, a, now.Add(-time.Hour)), "next"); err != nil {
+			t.Fatal(err)
+		}
+	}}, a)
+	f.wantHeld("A", "second", "next")
+}
+
+func TestFallbackRestoresDamagedAcceptance(t *testing.T) {
+	f := newInputFixture(t)
+	now := time.Now()
+	j, _, _, err := PrepareBridgeInputs(t.Context(), f.journal, "live", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer j.Close()
+	a := f.timedFor("live", "A", now, time.Time{})
+	name := acceptedFile(f.journal, "A")
+	if err := os.WriteFile(name, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan []byte, 1)
+	ch <- a
+	close(ch)
+	NewSubmitter(j, f.journal, InputPane{}).ForwardFallback(t.Context(), &brokenPrint{}, nil, ch)
+	j.Close()
+	got := f.recover(true)
+	t.Logf("recovered=%q", got)
+	f.want(got, "replay A")
+	if raw, err := os.ReadFile(name + ".damaged"); err != nil || string(raw) != "{" {
+		t.Fatalf("damaged record = %q, error %v", raw, err)
+	}
+}
+
+// The first link found a bad file, but a resend wins before repair takes the directory lock.
+func TestFallbackResendBeforeQuarantine(t *testing.T) {
+	f := newInputFixture(t)
+	now := time.Now()
+	a := f.timedFor("live", "A", now, time.Time{})
+	name := acceptedFile(f.journal, "A")
+	tmp := filepath.Join(acceptedDir(f.journal), ".input-restore")
+	if err := os.Rename(name, tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := readAccepted(f.journal, "A"); ok {
+		t.Fatal("first check unexpectedly found a valid record")
+	}
+	if err := AcceptBridgeInput(f.journal, resend(t, a, now.Add(-time.Hour)), "next"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repairAccepted(f.journal, "A", tmp); err != nil {
+		t.Fatal(err)
+	}
+	f.wantHeld("A", "second", "next")
+	if _, err := os.Stat(name + ".damaged"); !os.IsNotExist(err) {
+		t.Fatalf("quarantined the resend: %v", err)
+	}
+	f.want(f.recover(true), "replay A")
+}

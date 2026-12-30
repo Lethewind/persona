@@ -86,8 +86,12 @@ func (b *Book) mergeReleaseMembers(items []*record.InboxItem, now time.Time, sv 
 		if it.StartedAt.Before(sv.StartedAt) {
 			sv.StartedAt = it.StartedAt
 		}
-		if it.Context != "" && it.Context != sv.Context {
+		// Trust follows the member's body regardless of whether the two bodies already match: a later context
+		// refresh re-appends the member text via ReplaceContextKeepingMergedMembers.
+		if it.Context != "" {
 			sv.JoinTrust(it)
+		}
+		if it.Context != "" && it.Context != sv.Context {
 			combined := sv.Context + "\n\n" + it.Context
 			sv.Context = clipMergeContext(combined)
 			sv.ReplyContextTruncated = sv.ReplyContextTruncated || sv.Context != combined

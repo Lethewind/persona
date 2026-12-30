@@ -134,8 +134,8 @@ func (c *Component) prepareWatchAck(ctx context.Context, watch w.ExternalWatch, 
 		return skip("the owner or Persona already replied after the newest message")
 	case !replyable:
 		return skip("its source cannot reply to it")
-	case item.Source == "larkcli":
-		return skip("lark-cli items need a chosen sender identity, which automatic replies do not support")
+	case c.requiresChosenSender(item.Source):
+		return skip("this source needs a chosen sender identity, which automatic replies do not support")
 	}
 	claimed, err := store.ClaimExternalWatchAck(ctx, watch.ID, item.Source+"\n"+thread, now)
 	if err != nil {

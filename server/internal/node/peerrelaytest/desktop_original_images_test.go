@@ -61,7 +61,7 @@ func writeDesktopClaudeSessionFile(home, sid, sock string) error {
 
 // TestDesktopClaudeSendOutsideAnnotatesValidatedOriginalImagePaths verifies that
 // sending images through the Claude Desktop open-and-send path
-// (desktopOpenDeps.SendOutside) records validated original[<idx>]:<path> metadata
+// (sendThroughDesktopApp) records validated original[<idx>]:<path> metadata
 // once inside the single <attached_images> block while dropping invalid or
 // out-of-bounds original_path values, and keeps subsequent non-desktop sends clean.
 func TestDesktopClaudeSendOutsideAnnotatesValidatedOriginalImagePaths(t *testing.T) {
@@ -130,7 +130,7 @@ func TestDesktopClaudeSendOutsideAnnotatesValidatedOriginalImagePaths(t *testing
 			t.Fatalf("opened link = %q, want %q", link, wantLink)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("expected sendThroughDesktopApp to open desktop link and route via desktopOpenDeps.SendOutside")
+		t.Fatal("expected sendThroughDesktopApp to open desktop link and send into the opened session")
 	}
 
 	inbox.mu.Lock()

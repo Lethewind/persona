@@ -56,7 +56,7 @@ func (n *Node) applyHubModules(features []string) {
 		default:
 		}
 	}
-	n.finishTermStreams(terms, "the machine's terminal engine is unavailable: module engines-extra is switched off")
+	n.terms.End(n.peer, terms, "the machine's terminal engine is unavailable: module engines-extra is switched off")
 	if changed && !n.sessionListingPending.Load() {
 		n.publishSessionsSoon()
 	}

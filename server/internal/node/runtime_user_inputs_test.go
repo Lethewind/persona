@@ -234,14 +234,14 @@ func TestRuntimeUserInputsCompactEventsSingleRPCMatchesFullScan(t *testing.T) {
 
 	const sid = "agy-compact-test"
 	setupEcho := func(n *Node) {
-		n.echoes.expect(echoRecord{
+		n.echoes.Expect(transcriptindex.EchoRecord{
 			SessionID:   sid,
 			ClientMsgID: "cmsg-sup-9",
 			Source:      &proto.MessageSource{Kind: proto.SourceSupervision},
 			Text:        "supervision echoed prompt",
 			SentAt:      t0.Add(time.Second),
 			AfterSeq:    55,
-			In:          echoInRuntime,
+			In:          transcriptindex.EchoInRuntime,
 		})
 	}
 
@@ -351,7 +351,7 @@ func TestRuntimeUserInputsCompactEventsSingleRPCMatchesFullScan(t *testing.T) {
 
 // Regression test for P1-2: compact_events responses omit CompactNotice and may omit TS/FullSize,
 // so compact reads MUST stay strictly read-only on n.echoes — never fuzzy-matching historical
-// duplicate-text turns on unwatched (AfterSeq==0) sessions, never mutating r.Line/r.scanned, and
+// duplicate-text turns on unwatched (AfterSeq==0) sessions, never mutating r.Line/r.Scanned, and
 // still applying Source via exact ClientMsgID or already-matched echo lines.
 func TestRuntimeUserInputsCompactReadOnlyEchoNeverCorruptsUnwatchedHistory(t *testing.T) {
 	const sid = "agy-unwatched-echo"
@@ -359,25 +359,25 @@ func TestRuntimeUserInputsCompactReadOnlyEchoNeverCorruptsUnwatchedHistory(t *te
 	now := time.Now()
 
 	// Unwatched session (AfterSeq == 0): pending duplicate-text supervision send + pending /compact send.
-	n.echoes.expect(echoRecord{
+	n.echoes.Expect(transcriptindex.EchoRecord{
 		SessionID:   sid,
 		ClientMsgID: "m-new",
 		Source:      &proto.MessageSource{Kind: proto.SourceSupervision},
 		Text:        "continue",
 		SentAt:      now,
 		AfterSeq:    0,
-		In:          echoInRuntime,
+		In:          transcriptindex.EchoInRuntime,
 	})
-	n.echoes.expect(echoRecord{
+	n.echoes.Expect(transcriptindex.EchoRecord{
 		SessionID:   sid,
 		ClientMsgID: "m-compact",
 		Text:        "/compact",
 		SentAt:      now,
 		AfterSeq:    0,
-		In:          echoInRuntime,
+		In:          transcriptindex.EchoInRuntime,
 	})
 	// Also seed an already-bound echo line from earlier normal paging.
-	n.echoes.expect(echoRecord{
+	n.echoes.Expect(transcriptindex.EchoRecord{
 		SessionID:   sid,
 		ClientMsgID: "m-bound",
 		Source:      &proto.MessageSource{Kind: proto.SourceSupervision},
@@ -385,7 +385,7 @@ func TestRuntimeUserInputsCompactReadOnlyEchoNeverCorruptsUnwatchedHistory(t *te
 		SentAt:      now.Add(-time.Minute),
 		AfterSeq:    0,
 		Line:        "u-bound",
-		In:          echoInRuntime,
+		In:          transcriptindex.EchoInRuntime,
 	})
 
 	// Compact response has:
@@ -417,14 +417,14 @@ func TestRuntimeUserInputsCompactReadOnlyEchoNeverCorruptsUnwatchedHistory(t *te
 		t.Fatalf("compact read misclassified turns: got %+v, want %+v", idx.Inputs, want)
 	}
 
-	// Verify echo state was NOT mutated: m-new and m-compact must remain unbound with scanned == 0.
-	recNew, ok := n.echoes.record(sid, "m-new")
-	if !ok || recNew.Line != "" || recNew.scanned != 0 {
-		t.Fatalf("compact read mutated m-new echo state: Line=%q scanned=%d", recNew.Line, recNew.scanned)
+	// Verify echo state was NOT mutated: m-new and m-compact must remain unbound with Scanned == 0.
+	recNew, ok := n.echoes.Record(sid, "m-new")
+	if !ok || recNew.Line != "" || recNew.Scanned != 0 {
+		t.Fatalf("compact read mutated m-new echo state: Line=%q Scanned=%d", recNew.Line, recNew.Scanned)
 	}
-	recCompact, ok := n.echoes.record(sid, "m-compact")
-	if !ok || recCompact.Line != "" || recCompact.scanned != 0 {
-		t.Fatalf("compact read advanced /compact echo scanned=%d Line=%q", recCompact.scanned, recCompact.Line)
+	recCompact, ok := n.echoes.Record(sid, "m-compact")
+	if !ok || recCompact.Line != "" || recCompact.Scanned != 0 {
+		t.Fatalf("compact read advanced /compact echo Scanned=%d Line=%q", recCompact.Scanned, recCompact.Line)
 	}
 }
 

@@ -116,7 +116,7 @@ func TestSegmentRestoreActivePassesWhileSendAndLifeHeld(t *testing.T) {
 		secondDone <- err
 	}()
 	waitFor(t, "second send queued behind typing lock", func() bool {
-		_, ok := n.echoes.record(sid, "active-send-2")
+		_, ok := n.echoes.Record(sid, "active-send-2")
 		return ok
 	})
 

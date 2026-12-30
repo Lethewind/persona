@@ -38,7 +38,7 @@ func (it *InboxItem) LinksToTask() bool {
 }
 
 // TaskLinkEligible reports whether its source and kind may be linked to a to-do on their own. A bot's chat only is one
-// when a person writes in it.
+// when a person writes in it, which only the trusted source can show: the thread and the sender id prove nothing alone.
 func (it *InboxItem) TaskLinkEligible() bool {
 	c := it.Connector
 	if it.FromTrustedSource() && (it.Kind == "bot_handoff" || it.Promised()) {
@@ -47,7 +47,7 @@ func (it *InboxItem) TaskLinkEligible() bool {
 	if it.Kind != "bot" {
 		return true
 	}
-	if c == nil || !strings.HasPrefix(c.Thread, "larkcli:chat:") {
+	if c == nil || !it.FromTrustedSource() || !strings.HasPrefix(c.Thread, "larkcli:chat:") {
 		return false
 	}
 	for _, tag := range c.Tags {

@@ -22,10 +22,13 @@ import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.AssistantNotes
 import persona.core.contracts.api.ConversationSwitchState
 import persona.core.contracts.api.DirectionClearAnswer
+import persona.core.contracts.api.DirectionClearPhase
 import persona.core.contracts.api.DirectionClearReceipt
 import persona.core.contracts.api.DirectionClearRefusal
+import persona.core.contracts.api.DirectionClearRefusalCode
 import persona.core.contracts.api.DirectionClearRequest
 import persona.core.contracts.api.DirectionClearTurn
+import persona.core.contracts.api.DirectionClearTurnStatus
 import persona.core.contracts.api.HubCodedFailure
 import persona.core.contracts.api.MemoryFile
 import persona.core.contracts.api.Run
@@ -79,15 +82,15 @@ class DirectionClearControllerTest {
         override val code: String? = null,
     ) : Exception(message), HubCodedFailure
 
-    private fun acceptedReceipt(opId: String, epoch: Long = 4) = DirectionClearAnswer.Receipt(
+    private fun acceptedReceipt(opId: String, epoch: Long = 4, clearFloorSeq: Int = 0) = DirectionClearAnswer.Receipt(
         200,
         DirectionClearReceipt(
             operationId = opId,
             epoch = epoch,
-            phase = "accepted",
+            phase = DirectionClearPhase.Accepted,
             history = "hist-$epoch",
             clearFloorAt = "2026-12-30T10:01:00Z",
-            clearFloorSeq = 0,
+            clearFloorSeq = clearFloorSeq,
         ),
     )
 
@@ -113,14 +116,14 @@ class DirectionClearControllerTest {
 
     @Test fun immediateAcceptUpdatesEpochReloadsChatAndNotifies() = runTest {
         val api = FakeManagement()
-        api.clearQueue += { acceptedReceipt("op-1", epoch = 4) }
+        api.clearQueue += { acceptedReceipt("op-1", epoch = 4, clearFloorSeq = 41) }
         api.probeQueue += { ConversationSwitchState(enabled = true, epoch = 3, directionClear = true) }
         api.probeQueue += { ConversationSwitchState(enabled = true, epoch = 4, directionClear = true) }
         var cleared = 0
-        var chatReloaded = 0
+        val reloadedReceipts = mutableListOf<DirectionClearReceipt>()
         val notices = mutableListOf<String>()
         val ctl = controller(this, onCleared = { cleared++ }, onNotice = { notices += it })
-        ctl.attachChatReload { chatReloaded++ }
+        ctl.attachChatReload { reloadedReceipts += it }
 
         ctl.bind(session, api, eligible = true)
         advanceUntilIdle()
@@ -138,7 +141,9 @@ class DirectionClearControllerTest {
         assertEquals(DirectionClearRequest("mac-1", "op-1", 3L), api.requests.single())
         assertEquals(4L, ctl.epoch)
         assertEquals(1, cleared)
-        assertEquals(1, chatReloaded)
+        assertEquals(1, reloadedReceipts.size)
+        assertEquals("hist-4", reloadedReceipts.single().history)
+        assertEquals(41, reloadedReceipts.single().clearFloorSeq)
         assertEquals(listOf("Direction chat cleared"), notices)
         assertFalse(ctl.busy)
         assertNull(ctl.statusMessage)
@@ -146,8 +151,8 @@ class DirectionClearControllerTest {
 
     @Test fun polls202InProgressWithSameOperationIdUntilAccepted() = runTest {
         val api = FakeManagement()
-        api.clearQueue += { DirectionClearAnswer.Receipt(202, DirectionClearReceipt(operationId = "op-1", epoch = 3, phase = "preparing")) }
-        api.clearQueue += { DirectionClearAnswer.Receipt(202, DirectionClearReceipt(operationId = "op-1", epoch = 3, phase = "active")) }
+        api.clearQueue += { DirectionClearAnswer.Receipt(202, DirectionClearReceipt(operationId = "op-1", epoch = 3, phase = DirectionClearPhase.Preparing)) }
+        api.clearQueue += { DirectionClearAnswer.Receipt(202, DirectionClearReceipt(operationId = "op-1", epoch = 3, phase = DirectionClearPhase.Active)) }
         api.clearQueue += { acceptedReceipt("op-1", epoch = 4) }
         var cleared = 0
         val ctl = controller(this, onCleared = { cleared++ })
@@ -162,6 +167,52 @@ class DirectionClearControllerTest {
         assertEquals(1, cleared)
     }
 
+    @Test fun unknownPhaseOn202ContinuesPollingAndOn200OffersIdempotentRetry() = runTest {
+        val api = FakeManagement()
+        var seq = 0
+        api.clearQueue += {
+            DirectionClearAnswer.Receipt(
+                202,
+                DirectionClearReceipt(operationId = "op-1", epoch = 3, phase = DirectionClearPhase.Unknown("draining")),
+            )
+        }
+        api.clearQueue += { acceptedReceipt("op-1", epoch = 4) }
+        api.clearQueue += {
+            DirectionClearAnswer.Receipt(
+                200,
+                DirectionClearReceipt(operationId = "op-2", epoch = 4, phase = DirectionClearPhase.Unknown("settled_v2")),
+            )
+        }
+        api.clearQueue += { acceptedReceipt("op-2", epoch = 5) }
+        var cleared = 0
+        val ctl = controller(this, onCleared = { cleared++ }, opId = { "op-${++seq}" })
+
+        ctl.bind(session, api, eligible = true)
+        advanceUntilIdle()
+
+        // Unknown 202 phase from a newer hub keeps polling with the same operation ID.
+        ctl.requestClear()
+        advanceUntilIdle()
+        assertEquals(2, api.requests.size)
+        assertEquals("op-1", api.requests[0].operationId)
+        assertEquals("op-1", api.requests[1].operationId)
+        assertEquals(1, cleared)
+
+        // Unknown 200 phase preserves the operation ID for idempotent check-again instead of treating as rejected.
+        ctl.requestClear()
+        advanceUntilIdle()
+        assertTrue(ctl.canRetry)
+        assertEquals(InlineTone.Caution, ctl.statusTone)
+        assertEquals("The clear could not be confirmed yet. Check again to see the status.", ctl.statusMessage)
+
+        ctl.retry()
+        advanceUntilIdle()
+        assertEquals(4, api.requests.size)
+        assertEquals("op-2", api.requests[2].operationId)
+        assertEquals("op-2", api.requests[3].operationId)
+        assertEquals(2, cleared)
+    }
+
     @Test fun confirmationRequiredPromptsAndConfirmResubmitsSameOperationWithToken() = runTest {
         val api = FakeManagement()
         api.clearQueue += {
@@ -169,10 +220,14 @@ class DirectionClearControllerTest {
                 DirectionClearRefusal(
                     operationId = "op-1",
                     epoch = 3,
-                    code = "segment_confirmation_required",
+                    code = DirectionClearRefusalCode.ConfirmationRequired,
                     message = "Confirm active turn",
                     confirmationToken = "tok-confirm",
-                    state = DirectionClearTurn(status = "working", turnId = "turn-abcdef1234567890", expiresAt = "2026-12-30T10:05:00Z"),
+                    state = DirectionClearTurn(
+                        status = DirectionClearTurnStatus.Working,
+                        turnId = "turn-abcdef1234567890",
+                        expiresAt = "2026-12-30T10:05:00Z",
+                    ),
                 ),
             )
         }
@@ -211,9 +266,13 @@ class DirectionClearControllerTest {
                 DirectionClearRefusal(
                     operationId = "op-1",
                     epoch = 3,
-                    code = "segment_confirmation_required",
+                    code = DirectionClearRefusalCode.ConfirmationRequired,
                     confirmationToken = "tok-confirm",
-                    state = DirectionClearTurn(status = "working", turnId = "turn-1", expiresAt = "2026-12-30T10:05:00Z"),
+                    state = DirectionClearTurn(
+                        status = DirectionClearTurnStatus.Working,
+                        turnId = "turn-1",
+                        expiresAt = "2026-12-30T10:05:00Z",
+                    ),
                 ),
             )
         }
@@ -238,9 +297,13 @@ class DirectionClearControllerTest {
                 DirectionClearRefusal(
                     operationId = "op-1",
                     epoch = 3,
-                    code = "segment_confirmation_required",
+                    code = DirectionClearRefusalCode.ConfirmationRequired,
                     confirmationToken = "tok-confirm",
-                    state = DirectionClearTurn(status = "working", turnId = "turn-1", expiresAt = "2026-12-30T10:00:30Z"),
+                    state = DirectionClearTurn(
+                        status = DirectionClearTurnStatus.Working,
+                        turnId = "turn-1",
+                        expiresAt = "2026-12-30T10:00:30Z",
+                    ),
                 ),
             )
         }
@@ -266,21 +329,31 @@ class DirectionClearControllerTest {
         assertEquals("That confirmation expired. Try clearing again.", ctl.statusMessage)
     }
 
-    @Test fun refusalsFormatTurnChangedPendingAndDisableOnIneligible() = runTest {
+    @Test fun refusalsFormatTurnChangedPendingUnknownAndDisableOnIneligible() = runTest {
         val api = FakeManagement()
         api.clearQueue += {
             DirectionClearAnswer.Refused(
                 DirectionClearRefusal(
-                    code = "segment_turn_changed",
+                    code = DirectionClearRefusalCode.TurnChanged,
                     state = DirectionClearTurn(turnId = "turn-xyz987654321"),
                 ),
             )
         }
         api.clearQueue += {
-            DirectionClearAnswer.Refused(DirectionClearRefusal(code = "segment_interaction_pending"))
+            DirectionClearAnswer.Refused(DirectionClearRefusal(code = DirectionClearRefusalCode.InteractionPending))
         }
         api.clearQueue += {
-            DirectionClearAnswer.Refused(DirectionClearRefusal(code = "segment_clear_ineligible", message = "Ended direction"))
+            DirectionClearAnswer.Refused(
+                DirectionClearRefusal(
+                    code = DirectionClearRefusalCode.Unknown("segment_clear_future"),
+                    message = "New hub policy blocked clear",
+                ),
+            )
+        }
+        api.clearQueue += {
+            DirectionClearAnswer.Refused(
+                DirectionClearRefusal(code = DirectionClearRefusalCode.Ineligible, message = "Ended direction"),
+            )
         }
         var refreshed = 0
         val ctl = controller(this, onRefresh = { refreshed++ })
@@ -298,6 +371,12 @@ class DirectionClearControllerTest {
         advanceUntilIdle()
         assertEquals("Answer the waiting question or permission request before clearing.", ctl.statusMessage)
         assertEquals(2, refreshed)
+
+        ctl.requestClear()
+        advanceUntilIdle()
+        assertTrue(ctl.offered)
+        assertEquals(InlineTone.Failed, ctl.statusTone)
+        assertEquals("Couldn't clear the context: New hub policy blocked clear", ctl.statusMessage)
 
         ctl.requestClear()
         advanceUntilIdle()

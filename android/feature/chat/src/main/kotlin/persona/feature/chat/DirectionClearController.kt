@@ -30,8 +30,10 @@ import kotlinx.coroutines.launch
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.DirectionClearAnswer
+import persona.core.contracts.api.DirectionClearPhase
 import persona.core.contracts.api.DirectionClearReceipt
 import persona.core.contracts.api.DirectionClearRefusal
+import persona.core.contracts.api.DirectionClearRefusalCode
 import persona.core.contracts.api.DirectionClearRequest
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.contracts.parseTime
@@ -129,7 +131,7 @@ class DirectionClearController(
     private var pendingOnFailed: (() -> Unit)? = null
     private var probeJob: Job? = null
     private var clearJob: Job? = null
-    private var chatReloadHook: (suspend () -> Unit)? = null
+    private var chatReloadHook: (suspend (DirectionClearReceipt) -> Unit)? = null
 
     val eligible: Boolean get() = targetEligible && targetSession != null && targetApi != null
     val offered: Boolean get() = eligible && probeSettled && directionClear && epoch > 0L
@@ -142,7 +144,7 @@ class DirectionClearController(
     )
 
     /** Attaches the embedded [ChatScreen]'s transcript reload callback while the conversation is mounted. */
-    fun attachChatReload(hook: (suspend () -> Unit)?) {
+    fun attachChatReload(hook: (suspend (DirectionClearReceipt) -> Unit)?) {
         chatReloadHook = hook
     }
 
@@ -373,7 +375,7 @@ class DirectionClearController(
                 when (val answer = api.clearDirection(session, request)) {
                     is DirectionClearAnswer.Receipt -> {
                         if (targetKey != expectedKey) return
-                        when (val outcome = interpretReceipt(answer.receipt, request.operationId)) {
+                        when (interpretReceipt(answer.receipt, request.operationId)) {
                             ReceiptOutcome.Accepted -> {
                                 attempt = null
                                 pendingOnFailed = null
@@ -382,10 +384,21 @@ class DirectionClearController(
                                 busy = false
                                 if (answer.receipt.epoch > 0L) epoch = answer.receipt.epoch
                                 onSuccessNotice(resources.getString(R.string.chat_direction_clear_done))
-                                reloadAfterClear(session, api)
+                                reloadAfterClear(session, api, answer.receipt)
                                 return
                             }
                             ReceiptOutcome.InProgress -> continue
+                            ReceiptOutcome.Unknown -> {
+                                // A newer hub may introduce an intermediate HTTP 202 phase; keep polling it, and
+                                // treat any other unrecognized phase as an uncertain status with idempotent re-check.
+                                if (answer.status == 202) continue
+                                busy = false
+                                canRetry = true
+                                statusTone = InlineTone.Caution
+                                statusMessage = resources.getString(R.string.chat_direction_clear_check)
+                                failPending()
+                                return
+                            }
                             ReceiptOutcome.Rejected -> {
                                 attempt = null
                                 canRetry = false
@@ -449,7 +462,7 @@ class DirectionClearController(
         val turnId = refusal.state?.turnId?.trim().orEmpty()
         val expiresAt = parseTime(refusal.state?.expiresAt)
         val token = refusal.confirmationToken.trim()
-        if (refusal.code == "segment_confirmation_required" &&
+        if (refusal.code == DirectionClearRefusalCode.ConfirmationRequired &&
             request.confirmationToken == null &&
             turnId.isNotEmpty() &&
             expiresAt != null &&
@@ -470,30 +483,54 @@ class DirectionClearController(
         canRetry = false
         busy = false
         statusTone = when (refusal.code) {
-            "segment_confirmation_expired",
-            "segment_turn_changed",
-            "segment_interaction_pending",
-            "segment_clear_epoch_changed",
+            DirectionClearRefusalCode.ConfirmationExpired,
+            DirectionClearRefusalCode.TurnChanged,
+            DirectionClearRefusalCode.InteractionPending,
+            DirectionClearRefusalCode.EpochChanged,
             -> InlineTone.Caution
-            else -> InlineTone.Failed
+            DirectionClearRefusalCode.ConfirmationRequired,
+            DirectionClearRefusalCode.TurnUnverified,
+            DirectionClearRefusalCode.BackgroundWork,
+            DirectionClearRefusalCode.Busy,
+            DirectionClearRefusalCode.InterruptUnconfirmed,
+            DirectionClearRefusalCode.Unsupported,
+            DirectionClearRefusalCode.Ineligible,
+            DirectionClearRefusalCode.Unavailable,
+            DirectionClearRefusalCode.NotLoggedIn,
+            is DirectionClearRefusalCode.Unknown,
+            -> InlineTone.Failed
         }
         statusMessage = formatRefusal(refusal)
         when (refusal.code) {
-            "segment_clear_ineligible", "segment_clear_unsupported" -> {
+            DirectionClearRefusalCode.Ineligible,
+            DirectionClearRefusalCode.Unsupported,
+            -> {
                 directionClear = false
                 probeSettled = true
             }
-            "segment_confirmation_expired",
-            "segment_turn_changed",
-            "segment_clear_epoch_changed",
-            "segment_interaction_pending",
-            "segment_confirmation_required",
+            DirectionClearRefusalCode.ConfirmationExpired,
+            DirectionClearRefusalCode.TurnChanged,
+            DirectionClearRefusalCode.EpochChanged,
+            DirectionClearRefusalCode.InteractionPending,
+            DirectionClearRefusalCode.ConfirmationRequired,
             -> refreshStateAndConversation(session, api)
+            DirectionClearRefusalCode.TurnUnverified,
+            DirectionClearRefusalCode.BackgroundWork,
+            DirectionClearRefusalCode.Busy,
+            DirectionClearRefusalCode.InterruptUnconfirmed,
+            DirectionClearRefusalCode.Unavailable,
+            DirectionClearRefusalCode.NotLoggedIn,
+            is DirectionClearRefusalCode.Unknown,
+            -> Unit
         }
         failPending()
     }
 
-    private suspend fun reloadAfterClear(session: SessionKey, api: AssistantManagement) {
+    private suspend fun reloadAfterClear(
+        session: SessionKey,
+        api: AssistantManagement,
+        receipt: DirectionClearReceipt,
+    ) {
         val expectedKey = targetKey
         try {
             val probed = api.conversationSwitchState(session)
@@ -507,7 +544,7 @@ class DirectionClearController(
         } catch (_: Exception) {
         }
         try {
-            chatReloadHook?.invoke()
+            chatReloadHook?.invoke(receipt)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -548,15 +585,26 @@ class DirectionClearController(
     }
 
     private fun formatRefusal(refusal: DirectionClearRefusal): String = when (refusal.code) {
-        "segment_confirmation_expired" -> resources.getString(R.string.chat_direction_clear_expired)
-        "segment_turn_changed" -> {
+        DirectionClearRefusalCode.ConfirmationExpired -> resources.getString(R.string.chat_direction_clear_expired)
+        DirectionClearRefusalCode.TurnChanged -> {
             val base = resources.getString(R.string.chat_direction_clear_turn_changed)
             val turnId = refusal.state?.turnId?.trim().orEmpty()
             if (turnId.isEmpty()) base
             else "$base ${resources.getString(R.string.chat_direction_clear_current_turn, turnId.takeLast(12))}"
         }
-        "segment_interaction_pending" -> resources.getString(R.string.chat_direction_clear_pending)
-        else -> {
+        DirectionClearRefusalCode.InteractionPending -> resources.getString(R.string.chat_direction_clear_pending)
+        DirectionClearRefusalCode.ConfirmationRequired,
+        DirectionClearRefusalCode.TurnUnverified,
+        DirectionClearRefusalCode.BackgroundWork,
+        DirectionClearRefusalCode.Busy,
+        DirectionClearRefusalCode.InterruptUnconfirmed,
+        DirectionClearRefusalCode.EpochChanged,
+        DirectionClearRefusalCode.Unsupported,
+        DirectionClearRefusalCode.Ineligible,
+        DirectionClearRefusalCode.Unavailable,
+        DirectionClearRefusalCode.NotLoggedIn,
+        is DirectionClearRefusalCode.Unknown,
+        -> {
             val detail = refusal.displayMessage
             if (detail.isEmpty()) resources.getString(R.string.chat_direction_clear_failed_generic)
             else resources.getString(R.string.chat_direction_clear_failed, detail)
@@ -569,12 +617,12 @@ class DirectionClearController(
         else resources.getString(R.string.chat_direction_clear_failed, detail)
     }
 
-    private enum class ReceiptOutcome { Accepted, InProgress, Rejected, Invalid }
+    private enum class ReceiptOutcome { Accepted, InProgress, Rejected, Unknown, Invalid }
 
     private fun interpretReceipt(receipt: DirectionClearReceipt, expectedOpId: String): ReceiptOutcome {
         if (receipt.operationId.isNotEmpty() && receipt.operationId != expectedOpId) return ReceiptOutcome.Invalid
-        return when (receipt.phase) {
-            "accepted" -> {
+        return when (val phase = receipt.phase) {
+            DirectionClearPhase.Accepted -> {
                 val floor = receipt.clearFloorSeq
                 if (receipt.history.isNotEmpty() && floor != null && floor >= 0 && parseTime(receipt.clearFloorAt) != null) {
                     ReceiptOutcome.Accepted
@@ -582,9 +630,13 @@ class DirectionClearController(
                     ReceiptOutcome.Invalid
                 }
             }
-            "preparing", "prepared", "active", "in_doubt" -> ReceiptOutcome.InProgress
-            "rejected" -> ReceiptOutcome.Rejected
-            else -> ReceiptOutcome.Invalid
+            DirectionClearPhase.Preparing,
+            DirectionClearPhase.Prepared,
+            DirectionClearPhase.Active,
+            DirectionClearPhase.InDoubt,
+            -> ReceiptOutcome.InProgress
+            DirectionClearPhase.Rejected -> ReceiptOutcome.Rejected
+            is DirectionClearPhase.Unknown -> if (phase.raw.isEmpty()) ReceiptOutcome.Invalid else ReceiptOutcome.Unknown
         }
     }
 }
@@ -641,7 +693,7 @@ internal fun ChatDirectionClearBridge(
     readOnly: Boolean,
     assistantChat: Boolean,
     hubScope: String,
-    onReloadChat: suspend () -> Unit,
+    onReloadChat: suspend (DirectionClearReceipt?) -> Unit,
     onNotice: (String) -> Unit,
     content: @Composable (controller: DirectionClearController?, ownsDialog: Boolean) -> Unit,
 ) {
@@ -650,7 +702,7 @@ internal fun ChatDirectionClearBridge(
     val currentReload by rememberUpdatedState(onReloadChat)
     if (hosted != null) {
         DisposableEffect(hosted, session) {
-            hosted.attachChatReload { currentReload() }
+            hosted.attachChatReload { receipt -> currentReload(receipt) }
             onDispose { hosted.attachChatReload(null) }
         }
         content(hosted, false)
@@ -672,10 +724,13 @@ internal fun ChatDirectionClearBridge(
         api = api,
         eligible = eligible,
         scopeKey = hubScope,
-        onCleared = { currentReload() },
-        onRefresh = { currentReload() },
+        onRefresh = { currentReload(null) },
         onSuccessNotice = onNotice,
     )
+    DisposableEffect(standalone, session) {
+        standalone.attachChatReload { receipt -> currentReload(receipt) }
+        onDispose { standalone.attachChatReload(null) }
+    }
     val bridge = if (eligible) standalone.composerBridge else null
     CompositionLocalProvider(
         LocalDirectionClearController provides standalone,

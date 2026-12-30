@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -103,6 +104,41 @@ type InboxSettler interface {
 // not a manifest or thing capability: an extension cannot declare it.
 type TrustedInboxSource interface {
 	TrustedInbox()
+}
+
+// InboxReplayProvider is the named capability for an explicit message recovery run. The hub selects the registered
+// source that implements it and keeps the recovery scope and round mutex; the connector owns the read.
+type InboxReplayProvider interface {
+	ReplayMessages(ctx context.Context, chatID, start, end string, messageIDs []string) ([]InboxThing, error)
+}
+
+// InboxSourceRules is the source-owned interpretation of its Inbox identity and reply targets. The hub core only
+// consumes the parsed results; a source without this interface gets no identity-derived reply, hand-off or visibility
+// qualification, even when a thread merely looks like its format. Built-in connectors register it in process;
+// extensions cannot declare it in a manifest.
+type InboxSourceRules interface {
+	// InboxConversationKey returns the thread under which an owner-promise request message is stored for chat/topic.
+	InboxConversationKey(chatID, topicID string) string
+	// InboxMessageTarget parses the chat target a stored connector thread replies to. false when the thread is not a
+	// verifiable conversation target for this source.
+	InboxMessageTarget(thread string) (string, bool)
+	// InboxHandoffText builds the text forwarded to the main conversation for a bot mention; "" when the source does
+	// not support automatic hand-off.
+	InboxHandoffText(context string) string
+	// InboxRequiresChosenSender reports that automatic replies cannot choose the source's sender identity.
+	InboxRequiresChosenSender() bool
+	// InboxToolVisibilityArgs reports that the source's read tools enforce chat/thread argument limits in the hub.
+	InboxToolVisibilityArgs() bool
+	// InboxTriageRules reports that the source declares its own editable triage_rules setting.
+	InboxTriageRules() bool
+	// InboxLatestText returns the newest-message text the triage model sees, or "" when the source keeps the item's
+	// flat preview/context rendering. kind is the Inbox item kind.
+	InboxLatestText(kind, preview, sender, context string) string
+	// InboxCurrentMessages returns the newest timestamped messages extracted from a bundled conversation context.
+	InboxCurrentMessages(context string, at time.Time) []string
+	// InboxCurrentContext returns the context without the background history the source marks in it; all of it when
+	// nothing is marked.
+	InboxCurrentContext(context string) string
 }
 
 // Catalog is an optional collection of subscribable read-only sources. Find it

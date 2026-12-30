@@ -60,6 +60,12 @@ data class ChatSnapshot(
     val liveUpdatedAfterPage: Boolean = false,
     /** Source-authoritative timeline metadata returned by negotiated `timeline_meta=1` reads (#37328). */
     val timelineEntries: List<persona.core.contracts.generated.TimelineEntryMeta> = emptyList(),
+    /** Exclusive transcript lower bound (`clear_floor_seq`) after a direction clear; null when no clear floor is active. */
+    val clearFloorSeq: Int? = null,
+    /** True once the user has explicitly entered before-clear paging mode (`include_before_clear=1`). */
+    val showingBeforeClear: Boolean = false,
+    /** Next `before_seq` cursor while paging above [clearFloorSeq] with `include_before_clear=1`; null when exhausted or inactive. */
+    val beforeClearNextSeq: Int? = null,
 )
 
 /**
@@ -78,6 +84,19 @@ interface ChatRepository {
     fun observe(session: SessionKey): Flow<ChatSnapshot>
 
     suspend fun loadOlder(session: SessionKey)
+    /**
+     * Explicitly enter before-clear paging mode (`include_before_clear=1&before_seq=<clear_floor_seq + 1>`) to load
+     * pre-clear transcript history above the active clear floor. Subsequent [loadOlder] calls preserve this mode until
+     * a new clear boundary or history generation replaces the conversation.
+     */
+    suspend fun loadBeforeClearHistory(session: SessionKey) = Unit
+    /**
+     * Apply an accepted direction-clear boundary (`history` and `clearFloorSeq`) immediately before reloading,
+     * discarding stale pre-clear items/cursors and resetting before-clear paging state.
+     */
+    suspend fun applyDirectionClear(session: SessionKey, history: String, clearFloorSeq: Int) {
+        retryLatest(session)
+    }
     /** Explicitly retries loading the latest `/items` page (cancelling any pending auto-retry backoff). */
     suspend fun retryLatest(session: SessionKey) = Unit
     /** Bounded full-page reread to confirm an apparently empty settled turn without flashing retry banners. */

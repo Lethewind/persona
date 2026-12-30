@@ -2,6 +2,7 @@ package syncsucc
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 
 	"github.com/nwverse/persona/server/internal/capabilitywire"
@@ -43,8 +44,8 @@ func (o *RunOwner) Start(ctx context.Context, store any, rule Rule, id, extID st
 }
 
 // Generation is the owner generation of the program a call came from, 0 when it serves the reserved channel as nobody.
-func (o *RunOwner) Generation(ctx context.Context) int64 {
-	if b := o.bound.Load(); b != nil && b.run != "" && b.run == host.InvocationRun(ctx) {
+func (o *RunOwner) Generation(run string) int64 {
+	if b := o.bound.Load(); b != nil && b.run != "" && b.run == run {
 		return b.generation
 	}
 	return 0
@@ -61,7 +62,23 @@ type ExtensionOwnerReader interface {
 func RemovalGate(store any) func(context.Context, extension.Record) error {
 	reader, ok := store.(ExtensionOwnerReader)
 	if !ok {
-		return MayRemove(func(context.Context) ([]capabilitywire.Tenure, error) { return nil, nil })
+		return MayRemove(func(context.Context) ([]capabilitywire.Tenure, error) {
+			return nil, errors.New("capability owners unavailable")
+		})
 	}
 	return MayRemove(reader.ExtensionCapabilityOwners)
+}
+
+// Dispatch binds a call to the verified process that still holds the saved
+// generation. CallInRun prevents a restarted process taking its place.
+func (o *RunOwner) Dispatch(ctx context.Context, store any, rule Rule, id, extID string, reg *extension.Registry, proc *host.Proc) (uint64, error) {
+	run := proc.Generation()
+	held, err := rule.Holder(ctx, store, "channel")
+	if err != nil {
+		return 0, err
+	}
+	if held.Generation != o.Generation(proc.Run()) || !rule.MayRegister("channel", id, extID, held, reg) {
+		return 0, ErrNotOwner
+	}
+	return run, nil
 }

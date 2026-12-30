@@ -3,6 +3,7 @@ package larkcli
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,5 +79,30 @@ func TestHistoricalOptionsJSON(t *testing.T) {
 	const want = "{" + release + `,"inbox_all_chats":["a","z"],` + owner + `,"inbox_exclude_chats":["c","d"],"inbox_exclude_direct_chats":false,"documents":["a","b"],"wiki_spaces":["a","z"],"owned_all_comments":false,"triage_rules":"check"}`
 	if got := string(c.Options()); got != want {
 		t.Fatalf("published = %s", got)
+	}
+}
+
+// Only a well-formed chat id with a suffix the connector writes is a chat to reply to.
+func TestInboxMessageTargetNeedsAWellFormedChat(t *testing.T) {
+	long := "oc_" + strings.Repeat("a", 198)
+	for thread, want := range map[string]string{
+		"larkcli:chat:oc_example":                    "oc_example",
+		"larkcli:chat:oc_example:thread:omt_1":       "oc_example",
+		"larkcli:chat:oc_example:handoff:om_1":       "oc_example",
+		"larkcli:chat:oc_example:release:abc":        "oc_example",
+		"larkcli:chat:oc_example:threadish:omt_1":    "",
+		"larkcli:chat:oc_example:unknown":            "",
+		"larkcli:chat:oc_bad-id":                     "",
+		"larkcli:chat:oc_":                           "",
+		"larkcli:chat:ou_example":                    "",
+		"larkcli:chat:oc_example other:thread:omt_1": "",
+		"larkcli:chat:" + long:                       "",
+		"larkcli:chat:":                              "",
+		"doc:https://docs.example.com/1:2":           "",
+		"chat:oc_example":                            "",
+	} {
+		if got, ok := (&Connector{}).InboxMessageTarget(thread); got != want || ok != (want != "") {
+			t.Errorf("InboxMessageTarget(%q) = %q %v, want %q", thread, got, ok, want)
+		}
 	}
 }

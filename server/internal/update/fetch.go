@@ -290,27 +290,35 @@ func fetchFile(ctx context.Context, client *http.Client, url, path string, f Fil
 	if resp.StatusCode != http.StatusOK {
 		return httpStatusError{url: url, code: resp.StatusCode}
 	}
-	tmp := path + ".part"
-	out, err := os.Create(tmp)
+	out, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.part")
 	if err != nil {
 		return err
 	}
+	tmp := out.Name()
 	defer os.Remove(tmp)
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(resp.Body, f.Size+1))
+	if err == nil && (n != f.Size || hex.EncodeToString(h.Sum(nil)) != f.SHA256) {
+		if n < f.Size {
+			err = shortError{fmt.Errorf("%s: got %d of %d bytes", url, n, f.Size)} // tried again: a transfer cut short
+		} else {
+			err = fmt.Errorf("%w: %s", errMismatch, f.Name)
+		}
+	}
+	if err == nil {
+		err = out.Sync()
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		return err // cut off: the next attempt starts again
 	}
-	if n != f.Size || hex.EncodeToString(h.Sum(nil)) != f.SHA256 {
-		if n < f.Size {
-			return shortError{fmt.Errorf("%s: got %d of %d bytes", url, n, f.Size)} // tried again: a transfer cut short
-		}
-		return fmt.Errorf("%w: %s", errMismatch, f.Name)
+	if err := os.Rename(tmp, path); err != nil {
+		return err
 	}
-	return os.Rename(tmp, path)
+	syncDir(filepath.Dir(path))
+	return nil
 }
 
 func unpack(gz, bin, want string) error {
@@ -324,18 +332,19 @@ func unpack(gz, bin, want string) error {
 		return err
 	}
 	defer zr.Close()
-	tmp := bin + ".part"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	out, err := os.CreateTemp(filepath.Dir(bin), filepath.Base(bin)+".*.part")
 	if err != nil {
 		return err
 	}
+	tmp := out.Name()
 	defer os.Remove(tmp)
+	if err := out.Chmod(0o755); err != nil {
+		_ = out.Close()
+		return err
+	}
 	h := sha256.New()
 	limit := unpackedBinaryLimit()
 	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(zr, limit+1))
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
 	if err == nil && n > limit {
 		err = fmt.Errorf("%w: %s unpacked exceeds %d bytes", errMismatch, filepath.Base(gz), limit)
 	}
@@ -345,10 +354,20 @@ func unpack(gz, bin, want string) error {
 	if err == nil && hex.EncodeToString(h.Sum(nil)) != want {
 		err = fmt.Errorf("%w: %s unpacked", errMismatch, filepath.Base(gz))
 	}
+	if err == nil {
+		err = out.Sync()
+	}
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, bin)
+	if err := os.Rename(tmp, bin); err != nil {
+		return err
+	}
+	syncDir(filepath.Dir(bin))
+	return nil
 }
 
 // CheckBinary runs the new binary's `version -v`: it must say the release's version, the release channel and its

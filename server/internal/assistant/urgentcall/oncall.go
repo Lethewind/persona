@@ -848,7 +848,6 @@ func (s *Component) processPendingEscalations(ctx context.Context, now time.Time
 		}
 		in := assistantwire.UrgentCallOncallInput{
 			ItemKey:      p.Key,
-			Source:       "larkcli",
 			Trusted:      true,
 			Title:        p.Title,
 			Summary:      p.Summary,

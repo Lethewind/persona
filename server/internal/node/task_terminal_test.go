@@ -169,7 +169,7 @@ func TestTaskTerminalCloseRefusesUnsafeState(t *testing.T) {
 				f.setScreen(target.PaneID, "❯ Owner draft")
 			case "viewer":
 				n.mu.Lock()
-				n.terms = map[string]*termStream{panePrefix + target.PaneID: {}}
+				n.terms.Set(panePrefix+target.PaneID, &termStream{})
 				n.mu.Unlock()
 			case "rebound":
 				n.bindPaneSeen(target.PaneID, sidB, time.Now)

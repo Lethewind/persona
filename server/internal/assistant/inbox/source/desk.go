@@ -44,8 +44,9 @@ type (
 // ledger's.
 type Desk struct {
 	*directory
-	book *ledger.Book
-	host Host
+	book  *ledger.Book
+	host  Host
+	rules SourceRulesFunc
 
 	mu       sync.Mutex
 	states   EntityStates // the running round's
@@ -66,8 +67,8 @@ type Desk struct {
 	settling settling
 }
 
-func NewDesk(book *ledger.Book, host Host) *Desk {
-	return &Desk{directory: NewDirectory(), book: book, host: host, asked: map[string]time.Time{}, baselines: map[string]uint32{},
+func NewDesk(book *ledger.Book, host Host, rules SourceRulesFunc) *Desk {
+	return &Desk{directory: NewDirectory(), book: book, host: host, rules: rules, asked: map[string]time.Time{}, baselines: map[string]uint32{},
 		settling: settling{asked: map[string]time.Time{}, seen: map[string]string{}}}
 }
 

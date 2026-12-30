@@ -24,7 +24,7 @@ func RevisionWithPolicy(v channel.View, version uint64, target *channel.Target, 
 }
 
 func revision(v channel.View, version uint64, target *channel.Target, mode channel.ThreadMode, idleHours int, features map[string]bool, privatePolicy channel.PrivatePolicy, groupPolicy channel.GroupPolicy, overrides []channel.GroupOverride) string {
-	if v.ID == channel.Feishu {
+	if v.Source == channel.SourceBuiltin && v.Kind == channel.KindIM {
 		target = v.Target
 		features = make(map[string]bool, len(v.Features))
 		for _, feature := range v.Features {

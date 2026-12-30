@@ -38,6 +38,8 @@ type segmentDoc struct {
 // receiptDoc is the durable intent and per-segment outcome of one channel.send ref. The fingerprint binds
 // the exact structured payload, so a reused ref with different content is a conflict, never a second send.
 type receiptDoc struct {
+	Pair        string       `json:"pair,omitempty"`
+	Generation  int64        `json:"generation,omitempty"`
 	Ref         string       `json:"ref"`
 	Fingerprint string       `json:"fp"`
 	State       string       `json:"state"`

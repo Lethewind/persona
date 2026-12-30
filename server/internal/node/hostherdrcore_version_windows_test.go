@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
-	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 )
 
 // node.info publishes the shell probe with claudeV.set. Its cached answer must
@@ -38,7 +37,7 @@ func TestHerdrCoreNativeVersionCacheIgnoresShellRefresh(t *testing.T) {
 				if plugins != tc.plugins {
 					t.Fatalf("after shell refresh %d: plugins=%v, want %v (native probes=%d)", i, plugins, tc.plugins, probes)
 				}
-				command := termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, claudeLaunch{Launcher: "claude", Plugins: plugins}, "--session-id "+sidA, shellQuote)
+				command := n.claudeCommandLine(claudeLaunch{Launcher: "claude", Plugins: plugins}, "--session-id "+sidA, shellQuote)
 				if strings.Contains(command, " --plugin-dir ") != tc.plugins {
 					t.Fatalf("plugin flag does not follow native CLI support: %s", command)
 				}

@@ -33,10 +33,10 @@ func family(source string) string {
 	if larkfamily.IsSource(source) {
 		return "lark"
 	}
-	return inboxcontext.OutboundChannelFamily(source)
+	return outboundvoice.ChannelFamily(source)
 }
 
-func (c Conversation) has(it *record.InboxItem) bool {
+func (c Conversation) has(it *record.InboxItem, messageTarget func(source, thread string) (string, bool)) bool {
 	var larkFeed, larkSender, mailAcct, mailFrom, connThread string
 	var larkGroup bool
 	var connTags []connector.Tag
@@ -54,7 +54,7 @@ func (c Conversation) has(it *record.InboxItem) bool {
 		it.Lark != nil, larkFeed, larkSender, larkGroup,
 		it.Mail != nil, mailAcct, mailFrom,
 		it.Connector != nil, connThread, connTags, c.chats,
-		outboundvoice.MessageTarget, outboundvoice.LarkChatFeed, inboxcontext.UnambiguousConnectorSender,
+		messageTarget, outboundvoice.LarkChatFeed, inboxcontext.UnambiguousConnectorSender,
 	)
 }
 
@@ -76,7 +76,7 @@ func (d *Desk) HasBot(c Conversation) (found bool) {
 			if it.Connector != nil {
 				connFamily, connSender = family(it.Source), inboxcontext.UnambiguousConnectorSender(it.Connector.Tags)
 			}
-			return true, c.has(it), larkDirect, larkSender, it.Connector != nil, connFamily, connSender
+			return true, c.has(it, d.MessageTarget), larkDirect, larkSender, it.Connector != nil, connFamily, connSender
 		})
 	})
 	return found
@@ -103,7 +103,7 @@ func (r *Related) note(machine, session string) {
 func (d *Desk) RelatedTo(id string, c *Conversation, cfg *assistantwire.InboxVisibilityConfig, direct func(source string) bool) (to Related, excluded bool) {
 	var pick func(*record.InboxItem) bool
 	if c != nil {
-		pick = c.has
+		pick = func(it *record.InboxItem) bool { return c.has(it, d.MessageTarget) }
 	}
 	excluded = d.book.AnyRelated(id, pick, cfg, func(it *record.InboxItem) bool {
 		if direct(it.Source) && (it.Lark != nil && !it.Lark.IsGroup || it.Kind == kindDM || it.Kind == kindBot) {

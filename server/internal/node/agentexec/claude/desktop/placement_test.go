@@ -30,7 +30,7 @@ func TestPlaceClaudeDesktopUsesInjectedPhysicalResolver(t *testing.T) {
 		return dir
 	}
 	rows := []proto.Session{{Agent: "claude", SourceKind: proto.SourceClaudeDesktop, RepoRoot: realHome}}
-	desktop.PlaceClaudeDesktopWithResolver(rows, nil, linkHome, resolve)
+	desktop.Listing{}.Place(rows, linkHome, resolve)
 	if rows[0].SpaceID != "" {
 		t.Fatalf("physical home became a project: %+v", rows[0])
 	}
@@ -41,7 +41,7 @@ func TestPlaceClaudeDesktopUsesInjectedPhysicalResolver(t *testing.T) {
 	// Without a physical spelling the lexical link home does not contain the
 	// physical root, so the row is placed as before.
 	rows = []proto.Session{{Agent: "claude", SourceKind: proto.SourceClaudeDesktop, RepoRoot: realHome}}
-	desktop.PlaceClaudeDesktopWithResolver(rows, nil, linkHome, func(string) string { return "" })
+	desktop.Listing{}.Place(rows, linkHome, func(string) string { return "" })
 	if rows[0].SpaceID == "" {
 		t.Fatal("a project outside the unresolved home should be placed")
 	}
@@ -56,7 +56,7 @@ func TestPlaceClaudeDesktopDefaultResolverStillPlaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows := []proto.Session{{Agent: "claude", SourceKind: proto.SourceClaudeDesktop, RepoRoot: root}}
-	desktop.PlaceClaudeDesktopWithResolver(rows, nil, home, nil)
+	desktop.Listing{}.Place(rows, home, nil)
 	if want := "codex-project:" + root; rows[0].SpaceID != want {
 		t.Fatalf("default placement = %q, want %s", rows[0].SpaceID, want)
 	}

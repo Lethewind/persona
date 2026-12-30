@@ -424,8 +424,9 @@ func TestRevisionWithPolicyFeishuAndInvariance(t *testing.T) {
 		t.Fatal("target.Title change altered revision")
 	}
 
-	// Feishu channel hashes view.Target and view.Features, ignoring caller's target/features arguments.
+	// Built-in Feishu hashes view.Target and view.Features, ignoring caller's target/features arguments.
 	feishuA := channel.View{
+		Source: channel.SourceBuiltin, Kind: channel.KindIM,
 		ID:       channel.Feishu,
 		Enabled:  true,
 		Target:   &channel.Target{Kind: channel.TargetMain, Title: "Title A"},
@@ -437,6 +438,11 @@ func TestRevisionWithPolicyFeishuAndInvariance(t *testing.T) {
 	revF2 := channelroute.Revision(feishuATitleB, 1, nil, "", 0, map[string]bool{"other": false})
 	if revF1 != revF2 {
 		t.Fatalf("Feishu revision should ignore caller target/features and view target.Title: %q vs %q", revF1, revF2)
+	}
+	plugin := feishuA
+	plugin.Source = channel.SourcePlugin
+	if channelroute.Revision(plugin, 1, target, "", 0, nil) == channelroute.Revision(plugin, 1, nil, "", 0, nil) {
+		t.Fatal("a plugin with the same channel ID must use the caller's target")
 	}
 	feishuFlipped := feishuA
 	feishuFlipped.Features = []channel.Feature{{ID: "cards", On: false}, {ID: "board", On: false}}

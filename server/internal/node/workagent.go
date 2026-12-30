@@ -694,30 +694,25 @@ func (n *Node) workAgentCalls(ctx context.Context, method, id string, a host.Age
 		var sendErr error
 		ctx, timing = runtimeextras.BeginNodeSend(ctx, n.logf, opts.ClientMsgID, "terminal")
 		defer func() { timing.End(sendErr) }()
-		var answer agentexec.SendAnswer
-		// The common delivery receipt makes a retry of the same message number type once, without an Agy-specific
-		// dedup table. It runs before the typing write lock: a retry waits for the first attempt's receipt, and the
-		// first attempt takes the lock only inside the send below.
-		err := n.execution().Deliveries().Once(opts.ClientMsgID, func() error {
-			// After the check of a start's first message (workAgentFirst): a message typed meanwhile could meet the
-			// first one typed again.
+		// The common delivery receipt types the same message number once and replays its queued flag on a retry.
+		queued, err := n.execution().Deliveries().OnceQueuedFlag(opts.ClientMsgID, func() (bool, error) {
+			// A message typed meanwhile could meet the first one typed again (workAgentFirst).
 			unlock := n.execution().Writes().Take(id)
 			defer unlock()
 			timing.Mark("typing_locked", true)
 			if err := opts.checkTerminalCompact(ctx); err != nil {
 				sendErr = err
-				return err
+				return false, err
 			}
 			if sw, isSwitcher := owner.(workAgentSwitchOwner); isSwitcher && opts.ApplySwitch {
 				handled, err := sw.ApplySwitch(ctx, id, opts, msg)
 				if handled {
 					sendErr = err
 					timing.Handed(err)
-					return err
+					return false, err
 				}
 			}
-			var err error
-			answer, err = owner.Send(ctx, agentexec.SessionBinding(id), agentexec.SendRequest{
+			answer, err := owner.Send(ctx, agentexec.SessionBinding(id), agentexec.SendRequest{
 				Delivery: agentexec.Delivery{
 					ClientMsgID: wireids.ClientMsgID(opts.ClientMsgID),
 					Text:        msg.Text,
@@ -730,17 +725,17 @@ func (n *Node) workAgentCalls(ctx context.Context, method, id string, a host.Age
 			})
 			if err != nil {
 				sendErr = err
-				return err
+				return false, err
 			}
 			timing.Handed(nil)
 			n.finishWorkAgentSend(id, a.PaneID, opts, answer.Queued())
-			return nil
+			return answer.Queued(), nil
 		})
 		if err != nil {
 			return nil, err, true
 		}
 		res := map[string]any{"ok": true}
-		if answer.Queued() {
+		if queued {
 			res["queued"] = true
 		}
 		return res, nil, true

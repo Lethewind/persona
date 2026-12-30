@@ -128,7 +128,7 @@ func TestTokenFailureIsDefiniteNotSentAndRetryable(t *testing.T) {
 	s := newService(config{
 		appID: testAppID, domain: feishu.server.URL, contribution: "feishu",
 		platform: &tokenFailPlatform{fakePlatform: &fakePlatform{bot: testBotOpenID}},
-		host:     &fakeHost{}, identity: id, httpClient: feishu.server.Client(),
+		host:     &fakeHost{}, identity: id.read, httpClient: feishu.server.Client(),
 		records: recs, now: time.Now, logf: func(string, ...any) {},
 	})
 	_, err := s.send(context.Background(), sendParams("ref-token", "hi", ""))
@@ -196,7 +196,7 @@ func TestNoOwnerFailureIsRetryableAfterPairing(t *testing.T) {
 	recs := newFakeRecords()
 	s := newService(config{
 		appID: testAppID, domain: feishu.server.URL, contribution: "feishu",
-		platform: &fakePlatform{bot: testBotOpenID}, host: &fakeHost{}, identity: id,
+		platform: &fakePlatform{bot: testBotOpenID}, host: &fakeHost{}, identity: id.read,
 		httpClient: feishu.server.Client(), records: recs, now: time.Now, logf: func(string, ...any) {},
 	})
 	if _, err := s.send(context.Background(), sendParams("ref-owner", "hi", "")); err == nil {

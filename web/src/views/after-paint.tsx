@@ -7,15 +7,22 @@ import { Component, Suspense, type ComponentProps, type ErrorInfo, type ReactNod
 import { reloadForStaleChunk, staleBuild } from "../lib/chunk-recovery";
 import { reportBoundary } from "../lib/error-hook";
 import { lazyPage } from "../lib/lazy-page";
+import { onDemand } from "../lib/on-demand";
 import { lazyOverlay } from "./LazyOverlay";
 import { isChunkError } from "./PageBoundary";
+import type * as Reply from "./chat/CardReplyNote";
+import type * as Divider from "./chat/EngineSwitchDivider";
 import type * as Notice from "./chat/ItemsLoadErrorNotice";
+import { ENGINE_DIVIDER_HEIGHT } from "./chat/virtual/estimate";
 import type * as NavHistory from "./NavHistoryMenu";
 
 /** Where a session dragged over a single chat can be dropped to split the view (App.tsx SingleChatSplitDropDock).
  *  Says nothing when its chunk cannot be had (`ownNotice`): a drag is no request to open something, and a notice at
  *  every drag would pile up. A chunk that cannot be had leaves the page as it was; the next drag asks again. */
 export const SplitDropZones = lazyOverlay(() => import("./SplitDropZones").then((m) => m.SplitDropZones), true);
+
+/** What to do about a turn that ended on a model error (lib/turn-error-help.ts), for its error card. */
+export const turnErrorHelp = onDemand(() => import("../lib/turn-error-help"));
 
 // The items-load error notice and its hint say the newest messages could not be read, which is when the network or the
 // Persona server is likely gone. If their chunk could not be had either (a connection already bad at start), each draws
@@ -27,7 +34,7 @@ export const RETRY_MS = 15_000;
 // One report a page: a long spell offline fails every part, and every retry, in the same way.
 let reported = false;
 
-class AfterPaintBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
+class AfterPaintBoundary extends Component<{ children: ReactNode; fallback?: ReactNode }, { error: unknown }> {
   state: { error: unknown } = { error: null };
   private stop: (() => void) | null = null;
   private failures = 0;
@@ -67,8 +74,9 @@ class AfterPaintBoundary extends Component<{ children: ReactNode }, { error: unk
 
   render() {
     const { error } = this.state;
-    if (error === null) return <Suspense fallback={null}>{this.props.children}</Suspense>;
-    if (isChunkError(error)) return null;
+    const { children, fallback = null } = this.props;
+    if (error === null) return <Suspense fallback={fallback}>{children}</Suspense>;
+    if (isChunkError(error)) return fallback;
     throw error;
   }
 }
@@ -93,6 +101,21 @@ export function NavHistoryTooltip(props: NavHistory.NavHistoryTooltipProps) {
 
 /** Preloads both the history dropdown menu and destination tooltip chunk. */
 export const preloadNavHistoryOverlays = () => Promise.all([NavHistoryMenu.preload(), LazyNavHistoryTooltip.preload()]);
+
+const LazyEngineSwitchDivider = lazyPage<ComponentProps<typeof Divider.EngineSwitchDivider>>(() => import("./chat/EngineSwitchDivider").then((m) => m.EngineSwitchDivider));
+const LazyCardReplyNote = lazyPage<ComponentProps<typeof Reply.CardReplyNote>>(() => import("./chat/CardReplyNote").then((m) => m.CardReplyNote));
+
+/** The line where a conversation moved to another engine (chat/EngineSwitchDivider.tsx). A chat opened before its chunk is
+ *  in keeps the line's height for it, so nothing moves when it comes. */
+export function EngineSwitchDivider(props: ComponentProps<typeof LazyEngineSwitchDivider>) {
+  return <AfterPaintBoundary fallback={<div aria-hidden style={{ height: ENGINE_DIVIDER_HEIGHT }} />}><LazyEngineSwitchDivider {...props} /></AfterPaintBoundary>;
+}
+
+/** The line in place of a message sent from a card (chat/CardReplyNote.tsx), its height kept as the divider's is: under the
+ *  card it answers it is a little lower than on its own. */
+export function CardReplyNote(props: ComponentProps<typeof LazyCardReplyNote>) {
+  return <AfterPaintBoundary fallback={<div aria-hidden className={props.attached ? "-mt-2 h-5" : "h-7"} />}><LazyCardReplyNote {...props} /></AfterPaintBoundary>;
+}
 
 /** Pinned above the chat scroller when the newest page of messages fails or is slow (chat/ItemsLoadErrorNotice.tsx). */
 export function ItemsLoadErrorNotice(props: NoticeProps) {
@@ -123,7 +146,7 @@ export const loadErrorReady = () => LazyNotice.ready() && LazyHint.ready();
  *  asks for with Data Saver on too: they are drawn when the network or the server is failing, when their own fetch
  *  would likely fail as well. */
 export function preloadAfterPaint(only?: "notice"): Promise<unknown> {
-  const parts = only === "notice" ? [LazyNotice, LazyHint] : [SplitDropZones, LazyNotice, LazyHint, NavHistoryMenu, LazyNavHistoryTooltip];
+  const parts = only === "notice" ? [LazyNotice, LazyHint] : [SplitDropZones, LazyNotice, LazyHint, NavHistoryMenu, LazyNavHistoryTooltip, LazyEngineSwitchDivider, LazyCardReplyNote, { preload: turnErrorHelp.load }];
   const all = Promise.all(parts.map((part) => part.preload()));
   all.catch(() => window.addEventListener("online", () => void preloadAfterPaint(only).catch(() => {}), { once: true }));
   return all;

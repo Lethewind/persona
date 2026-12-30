@@ -81,6 +81,8 @@ type host struct {
 	firstControl chan struct{}
 	attachOnce   sync.Once
 	childExited  bool
+	launchAcked  bool
+	childWaited  bool
 	holdReplay   bool
 	inputGrace   time.Duration
 }
@@ -240,7 +242,20 @@ func Run(ctx context.Context, o Options) error {
 	go readPipe("stderr", stderr)
 	exited := make(chan error, 1)
 	// The exit evidence is written before anything learns of the exit, and outlives this runner (recordEnded).
-	go func() { readers.Wait(); err := h.child.Wait(); j.finish(err); h.recordEnded(endedPath); exited <- err }()
+	// Only record exit evidence once the launch has been acknowledged so an aborted Launch never leaves orphaned <conv>.ended.
+	go func() {
+		readers.Wait()
+		err := h.child.Wait()
+		j.finish(err)
+		h.mu.Lock()
+		h.childWaited = true
+		acked := h.launchAcked
+		h.mu.Unlock()
+		if acked {
+			h.recordEnded(endedPath)
+		}
+		exited <- err
+	}()
 	defer func() {
 		// A retained cache can outlive its CLI by an hour. Never signal a reused pid.
 		if (osproc.ProcIdentity{Start: h.meta.ChildStartTime}).StillIs(h.child.Process.Pid) {
@@ -274,6 +289,13 @@ func Run(ctx context.Context, o Options) error {
 			<-exited
 			return err
 		}
+	}
+	h.mu.Lock()
+	h.launchAcked = true
+	waited := h.childWaited
+	h.mu.Unlock()
+	if waited {
+		h.recordEnded(endedPath)
 	}
 	var clients sync.WaitGroup
 	acceptDone := make(chan struct{})

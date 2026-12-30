@@ -528,44 +528,6 @@ func TestADesktopStartIsImportedInAutoMode(t *testing.T) {
 	}
 }
 
-// stampDesktopMode puts the mode on the user lines that name none and keeps every other byte of the transcript.
-func TestStampDesktopModeKeepsTheRestOfTheTranscript(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "s.jsonl")
-	before := `{"type":"custom-title","customTitle":"周报 <整理> & co"}` + "\n" +
-		`{"type":"user","message":{"role":"user","content":"<command-name>/rename</command-name>"}}` + "\n" +
-		`{"type":"user","permissionMode":"acceptEdits","message":{"role":"user","content":"kept"}}` + "\r\n" +
-		`not json` + "\n" +
-		`{"type":"system","content":"<local-command-stdout>x</local-command-stdout>"}` + "\n" +
-		`{"type":"user","message":{"role":"user","content":"last, no newline"}}`
-	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	beforeStat, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := stampDesktopMode(path, "auto"); err != nil {
-		t.Fatal(err)
-	}
-	b, _ := os.ReadFile(path)
-	want := strings.Replace(strings.Replace(before,
-		`{"type":"user","message":{"role":"user","content":"<command`, `{"permissionMode":"auto","type":"user","message":{"role":"user","content":"<command`, 1),
-		`{"type":"user","message":{"role":"user","content":"last`, `{"permissionMode":"auto","type":"user","message":{"role":"user","content":"last`, 1)
-	if string(b) != want {
-		t.Fatalf("stamped:\n%s\nwant:\n%s", b, want)
-	}
-	if st, _ := os.Stat(path); st.Mode().Perm() != beforeStat.Mode().Perm() {
-		t.Errorf("mode %v, want original %v", st.Mode().Perm(), beforeStat.Mode().Perm())
-	}
-
-	if err := os.WriteFile(path, []byte(`{"type":"custom-title","customTitle":"x"}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := stampDesktopMode(path, "auto"); err == nil {
-		t.Fatal("a transcript with no user line was stamped")
-	}
-}
-
 // A new session of the app is written under its folder's name, never its first message or the start's name hint: the
 // transcript's title is the one the app and the lists show, and a long instruction made an unreadable one. The manager
 // names it from that message with the model once the start has ended (assistant/agentnaming/desktop_start_naming.go,

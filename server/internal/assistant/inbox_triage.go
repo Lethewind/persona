@@ -188,10 +188,9 @@ func (b *inboxBook) triagePromptItem(it *record.InboxItem, language string) prom
 	if it.Connector == nil {
 		return p
 	}
-	switch {
-	case it.Source == "larkcli" && it.Kind == KindDM:
-		p.Latest = it.Preview
-	case it.Source != "larkcli" && inboxreconcile.IsConnectorChatKind(it.Kind) && strings.TrimSpace(it.Context) != "":
+	if rules, ok := b.sources.Rules(it.Source); ok {
+		p.Latest = rules.InboxLatestText(it.Kind, it.Preview, it.Sender, it.Context)
+	} else if inboxreconcile.IsConnectorChatKind(it.Kind) && strings.TrimSpace(it.Context) != "" {
 		p.Latest = inboxreconcile.TriageConnectorLatestLine(it.Preview, it.Sender, oneLine, clipRunesTo)
 	}
 	return p

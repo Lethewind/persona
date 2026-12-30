@@ -7,91 +7,66 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 )
 
-type stubRecoveryHost struct {
-	sock string
-	stop func(context.Context) error
-}
-
-func (h *stubRecoveryHost) RecycleSocket() string                 { return h.sock }
-func (h *stubRecoveryHost) RecycleStop(ctx context.Context) error { return h.stop(ctx) }
-
-type stubRecoveryDeps struct {
-	refreshes atomic.Int32
-	starts    atomic.Int32
-	startErr  error
-	alive     atomic.Bool
-	onLog     func(string)
-}
-
-func (d *stubRecoveryDeps) Logf(format string, args ...any) {
-	if d.onLog != nil {
-		d.onLog(fmt.Sprintf(format, args...))
+// recycle is a caller of the recovery: it recycles when it gets the claim, and says how that went.
+func recycle(s *Starter, stop func() error, logf func(string, ...any)) error {
+	finish, err := s.Recycle(context.Background(), "/tmp/herdr.sock", RecycleCooldown, logf)
+	if finish == nil {
+		return err
 	}
+	err = stop()
+	finish(err)
+	return err
 }
-func (d *stubRecoveryDeps) StrictRefresh(context.Context, RecoveryHost) error {
-	d.refreshes.Add(1)
-	return nil
-}
-func (d *stubRecoveryDeps) StartServer(context.Context, RecoveryHost, string) error {
-	d.starts.Add(1)
-	return d.startErr
-}
-func (d *stubRecoveryDeps) Alive(context.Context, string) bool { return d.alive.Load() }
 
 func TestRecoverStartPaneHappyAndCooldown(t *testing.T) {
 	var s Starter
-	deps := &stubRecoveryDeps{}
-	deps.alive.Store(true)
-	var stops atomic.Int32
-	h := &stubRecoveryHost{
-		sock: "/tmp/herdr.sock",
-		stop: func(context.Context) error {
-			stops.Add(1)
-			return nil
-		},
-	}
+	var probe error
+	dialAnswers(t, &probe)
+	quiet := func(string, ...any) {}
+	stops := 0
+	stop := func() error { stops++; return nil }
 
-	if err := RecoverStartPane(deps, context.Background(), &s, h, RecycleCooldown); err != nil {
+	if err := recycle(&s, stop, quiet); err != nil {
 		t.Fatalf("first recycle failed: %v", err)
 	}
-	if stops.Load() != 1 || deps.starts.Load() != 1 || deps.refreshes.Load() != 2 {
-		t.Fatalf("stops=%d starts=%d refreshes=%d, want 1/1/2", stops.Load(), deps.starts.Load(), deps.refreshes.Load())
+	if stops != 1 {
+		t.Fatalf("stops=%d, want 1", stops)
 	}
 
 	// Second call inside cooldown skips another stop/start and succeeds once socket answers.
-	if err := RecoverStartPane(deps, context.Background(), &s, h, RecycleCooldown); err != nil {
+	if err := recycle(&s, stop, quiet); err != nil {
 		t.Fatalf("cooldown path failed: %v", err)
 	}
-	if stops.Load() != 1 || deps.starts.Load() != 1 {
-		t.Fatalf("cooldown must suppress second recycle: stops=%d starts=%d", stops.Load(), deps.starts.Load())
+	if stops != 1 {
+		t.Fatalf("cooldown must suppress second recycle: stops=%d", stops)
 	}
 }
 
 func TestRecoverStartPaneFailedRecycleDoesNotPoisonCooldown(t *testing.T) {
 	var s Starter
-	deps := &stubRecoveryDeps{}
-	var stops atomic.Int32
-	h := &stubRecoveryHost{
-		sock: "/tmp/herdr.sock",
-		stop: func(context.Context) error {
-			if stops.Add(1) == 1 {
-				return errors.New("server is busy")
-			}
-			return nil
-		},
+	probe := error(syscall.ENOENT) // a wait for the server would not end well
+	dialAnswers(t, &probe)
+	quiet := func(string, ...any) {}
+	stops := 0
+	stop := func() error {
+		if stops++; stops == 1 {
+			return errors.New("server is busy")
+		}
+		return nil
 	}
 
-	if err := RecoverStartPane(deps, context.Background(), &s, h, RecycleCooldown); err == nil {
+	if err := recycle(&s, stop, quiet); err == nil {
 		t.Fatal("first recycle must fail when stop fails")
 	}
-	if err := RecoverStartPane(deps, context.Background(), &s, h, RecycleCooldown); err != nil {
+	if err := recycle(&s, stop, quiet); err != nil {
 		t.Fatalf("second recycle after failed stop must not be suppressed by cooldown: %v", err)
 	}
-	if stops.Load() != 2 || deps.starts.Load() != 1 {
-		t.Fatalf("stops=%d starts=%d, want 2/1", stops.Load(), deps.starts.Load())
+	if stops != 2 {
+		t.Fatalf("stops=%d, want 2", stops)
 	}
 }
 
@@ -99,41 +74,28 @@ func TestRecoverStartPaneConcurrentWaiterSharesInFlightFailure(t *testing.T) {
 	var s Starter
 	waiterLogged := make(chan struct{})
 	var waiterOnce sync.Once
-	deps := &stubRecoveryDeps{
-		onLog: func(line string) {
-			if strings.Contains(line, "already in flight") {
-				waiterOnce.Do(func() { close(waiterLogged) })
-			}
-		},
+	logf := func(format string, args ...any) {
+		if strings.Contains(fmt.Sprintf(format, args...), "already in flight") {
+			waiterOnce.Do(func() { close(waiterLogged) })
+		}
 	}
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var stops atomic.Int32
 	stopErr := errors.New("server is busy")
-	h := &stubRecoveryHost{
-		sock: "/tmp/herdr.sock",
-		stop: func(context.Context) error {
-			if stops.Add(1) == 1 {
-				close(entered)
-			}
-			<-release
-			return stopErr
-		},
+	stop := func() error {
+		if stops.Add(1) == 1 {
+			close(entered)
+		}
+		<-release
+		return stopErr
 	}
 
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		errs[0] = RecoverStartPane(deps, context.Background(), &s, h, RecycleCooldown)
-	}()
+	wg.Go(func() { errs[0] = recycle(&s, stop, logf) })
 	<-entered
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		errs[1] = RecoverStartPane(deps, context.Background(), &s, h, RecycleCooldown)
-	}()
+	wg.Go(func() { errs[1] = recycle(&s, stop, logf) })
 	<-waiterLogged
 	close(release)
 	wg.Wait()

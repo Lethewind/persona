@@ -56,8 +56,15 @@ func (b *inboxBook) bare() *source.Pass { return b.sources.At(b.look().Step()) }
 
 // forgetSources gives the inbox a source desk that knows nothing, and what works at that desk.
 func (b *inboxBook) forgetSources() {
-	b.sources = source.NewDesk(b.Book, sourceHost{b})
+	b.sources = source.NewDesk(b.Book, sourceHost{b}, nil)
 	b.sorter = assist.NewSorter(b.Book, b.sources, &b.pace)
+}
+
+// newRuled is New with the Inbox rules lark-cli's connector supplies, which these tests have no extension manager to ask.
+func newRuled(o Options) *Service {
+	s := New(o)
+	s.inbox.sources.SetRulesFunc(ledgertest.SourceRules)
+	return s
 }
 
 func waitNeedsYouIdle(t *testing.T, s *Service) {

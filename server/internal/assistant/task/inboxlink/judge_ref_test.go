@@ -12,7 +12,7 @@ func TestJudgingAndRecheckRejectReplacement(t *testing.T) {
 	first := &record.InboxItem{ID: "github:pr1", Last: "a", Title: "first-title", Source: "github", Kind: "issue",
 		Agent: &record.InboxAgent{TodoID: "task-1"}}
 	b := reachBook(t, first)
-	l := NewLinker(b)
+	l := ruledLinker(b)
 
 	ref := forwardRef(b, first)
 	j, ok := l.Judging(ref)

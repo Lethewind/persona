@@ -79,11 +79,7 @@ func (n *Node) syncHerdrHostBlocked() {
 func (n *Node) endBlockedHerdrStreams(blocked map[string]bool) {
 	n.mu.Lock()
 	v := n.panes.View()
-	var toEnd []struct {
-		id string
-		s  *termStream
-	}
-	for id, s := range n.terms {
+	ended := n.terms.Take(func(id string) bool {
 		sess := ""
 		if pane, ok := strings.CutPrefix(id, "pane:"); ok {
 			sess = n.paneHerdrSession(pane)
@@ -92,26 +88,10 @@ func (n *Node) endBlockedHerdrStreams(blocked map[string]bool) {
 		} else if mapped := n.herdrBlocked.ID(id); mapped != "" {
 			sess = mapped
 		}
-		if blocked[sess] {
-			toEnd = append(toEnd, struct {
-				id string
-				s  *termStream
-			}{id, s})
-			delete(n.terms, id)
-		}
-	}
+		return blocked[sess]
+	})
 	n.mu.Unlock()
-	for _, item := range toEnd {
-		control := item.s.Driver() != nil
-		n.stopTermStream(item.s)
-		if n.peer != nil {
-			_ = n.peer.Notify("terminal.end", map[string]any{
-				"session_id": item.id,
-				"error":      "this herdr session is blocked in Persona settings",
-				"control":    control,
-			})
-		}
-	}
+	n.terms.End(n.peer, ended, "this herdr session is blocked in Persona settings")
 }
 
 // herdrSessionBlocked reports whether named herdr session name is blocked.

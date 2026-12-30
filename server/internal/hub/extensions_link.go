@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/extterminal"
 	"github.com/nwverse/persona/server/internal/hub/federation/voice"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/personas"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/hub/taskcaps"
@@ -87,6 +88,8 @@ type keptAnswer struct {
 
 // keptMost bounds a kept answer.
 const keptMost = 4 << 20
+
+const relayWriteIdleTimeout = 30 * time.Second
 
 func init() {
 	handleBusEvent(extwire.EventReport, func(h *Hub, c *busConn, params json.RawMessage) {
@@ -833,11 +836,11 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 			if signedURLOf(r.Context()) {
 				res.Header.Set("Cache-Control", signedNoStoreHeader)
 			}
-			return nil
+			return context.Cause(r.Context())
 		},
 		Transport:     pool,
 		FlushInterval: -1,
-		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+		ErrorHandler: func(_ http.ResponseWriter, r *http.Request, err error) {
 			if changes {
 				h.inboxAnswers.changed(id)
 			}
@@ -855,7 +858,7 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 	// Go's HTTP/1 server would close the body as the answer starts, while the proxy may still read it:
 	// docs/lessons/server.md, "A reverse proxy behind an HTTP/1 server enables full duplex".
 	_ = http.NewResponseController(w).EnableFullDuplex()
-	proxy.ServeHTTP(w, r)
+	httpauth.ServeRelay(w, r, proxy, relayWriteIdleTimeout)
 	if rec != nil && rec.wroteHeader && rec.status == http.StatusOK && !rec.over && rec.header.Get("Content-Encoding") == "" {
 		h.ext.keptMu.Lock()
 		if h.ext.kept == nil {
@@ -905,14 +908,7 @@ func (h *Hub) writeKept(w http.ResponseWriter, key string) bool {
 	if !ok {
 		return false
 	}
-	for name, v := range k.header {
-		if ch := http.CanonicalHeaderKey(name); ch == "X-Request-Id" || ch == causaltrace.HeaderTraceID {
-			continue
-		}
-		w.Header()[name] = slices.Clone(v)
-	}
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(k.body)
+	httpauth.WriteKeptResponse(w, k.header, k.body)
 	return true
 }
 
@@ -953,7 +949,10 @@ func (k *keptRecorder) Write(p []byte) (int, error) {
 }
 
 // Flush goes through http.ResponseController, as codeWriter.Flush does.
-func (k *keptRecorder) Flush()                      { _ = http.NewResponseController(k.ResponseWriter).Flush() }
+func (k *keptRecorder) FlushError() error {
+	return http.NewResponseController(k.ResponseWriter).Flush()
+}
+func (k *keptRecorder) Flush()                      { _ = k.FlushError() }
 func (k *keptRecorder) Unwrap() http.ResponseWriter { return k.ResponseWriter }
 
 // dialManager opens a relay stream manager id serves HTTP on (extwire.AcceptMethod).

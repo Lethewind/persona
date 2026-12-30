@@ -304,6 +304,77 @@ func TestParseBorderlessCommandPrompt(t *testing.T) {
 	}
 }
 
+// A shell command's real line breaks and quoted spaces are part of its identity: squashing all
+// whitespace let an old approval card answer another command (P1-2 of the ma-review on #50833).
+func TestCommandRevKeepsLinesAndQuotedSpaces(t *testing.T) {
+	// The revision itself distinguishes a two-line command from one line with two arguments.
+	if got, want := commandRev("echo a\necho b"), "echo a\necho b"; got != want {
+		t.Fatalf("commandRev(newline) = %q, want %q", got, want)
+	}
+	if commandRev("echo a\necho b") == commandRev("echo a echo b") {
+		t.Fatalf("two commands share a revision: %q vs %q",
+			commandRev("echo a\necho b"), commandRev("echo a echo b"))
+	}
+	// Whitespace inside quotes is data, not a token separator, and spaces before quotes/escapes stay intact.
+	if got, want := commandRev(`echo "a  b"`), `echo "a  b"`; got != want {
+		t.Fatalf("commandRev(quoted) = %q, want %q", got, want)
+	}
+	if commandRev(`echo "a  b"`) == commandRev(`echo "a b"`) {
+		t.Fatalf("quoted spaces collapsed: %q vs %q",
+			commandRev(`echo "a  b"`), commandRev(`echo "a b"`))
+	}
+	if commandRev(`echo "a" "b"`) == commandRev(`echo "a""b"`) {
+		t.Fatalf("space between quoted args lost: %q vs %q",
+			commandRev(`echo "a" "b"`), commandRev(`echo "a""b"`))
+	}
+	if commandRev(`echo "a\"  b"`) == commandRev(`echo "a\" b"`) {
+		t.Fatalf("escaped quote closed double quotes early: %q vs %q",
+			commandRev(`echo "a\"  b"`), commandRev(`echo "a\" b"`))
+	}
+	if got, want := commandRev(`echo 'a\' 'b'`), `echo 'a\' 'b'`; got != want {
+		t.Fatalf("commandRev(single-quoted backslash) = %q, want %q", got, want)
+	}
+	if commandRev(`echo \a`) == commandRev(`echo\a`) {
+		t.Fatalf("space before backslash lost: %q vs %q",
+			commandRev(`echo \a`), commandRev(`echo\a`))
+	}
+	// Unquoted runs are still one separator, as the pane's wrap reconstruction joins them.
+	if got := commandRev("echo   a\tb"); got != "echo a b" {
+		t.Fatalf("unquoted whitespace not collapsed: %q", got)
+	}
+
+	// Through a parsed dialog the same differences move Rev, while the warning/question stay fixed.
+	screen := func(cmd string) string {
+		var b strings.Builder
+		b.WriteString("────────────────────────────────────────────────\n Bash command\n\n")
+		for _, row := range strings.Split(cmd, "\n") {
+			b.WriteString("   │ ")
+			b.WriteString(row)
+			b.WriteByte('\n')
+		}
+		b.WriteString(" Print the result\n Do you want to proceed?\n ❯ 1. Yes\n   2. No")
+		return b.String()
+	}
+	parseRev := func(cmd string) string {
+		t.Helper()
+		d := ParseDialog(screen(cmd))
+		if d == nil || d.Command != cmd {
+			t.Fatalf("command %q did not parse: %+v", cmd, d)
+		}
+		return d.Rev
+	}
+	multiLine := parseRev("echo a\necho b")
+	singleLine := parseRev("echo a echo b")
+	if multiLine == singleLine {
+		t.Fatalf("two-line and one-line commands share Rev %q", multiLine)
+	}
+	quotedWide := parseRev(`echo "a  b"`)
+	quotedNarrow := parseRev(`echo "a b"`)
+	if quotedWide == quotedNarrow {
+		t.Fatalf("quoted double vs single space share Rev %q", quotedWide)
+	}
+}
+
 func TestBorderlessCommandRevision(t *testing.T) {
 	first := ParseDialog(borderlessBashScreen)
 	changedCommand := ParseDialog(strings.Replace(borderlessBashScreen, "example.tmp", "another.tmp", 1))

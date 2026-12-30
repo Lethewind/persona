@@ -318,6 +318,86 @@ class StorePartsTest(unittest.TestCase):
                 {"kind": "emoji", "key": "OK", "text": "👌"},
             ])
 
+    def test_add_and_upsert_message_updates_edited_post_content_and_parts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(os.path.join(tmp, "larkx.db"))
+            self.addCleanup(store.close)
+            initial = {
+                "id": "m_edit", "chat": "c1", "position": 5, "type": "POST",
+                "text": "[富文本] Working", "markdown": "[富文本] Working",
+                "sender": "u_bot", "at": 100.0, "at_me": False, "at_all": False,
+                "media": [], "mentions": [],
+                "parts": [{"kind": "text", "text": "Working", "block": "paragraph", "block_id": "1"}],
+            }
+            self.assertEqual(store.upsert_message(initial, "Bot", False), (True, False))
+            first_seq = store.message("m_edit")["seq"]
+
+            # Identical duplicate leaves the row untouched and reports updated=False.
+            self.assertEqual(store.upsert_message(dict(initial), "Bot", False), (False, False))
+
+            # In-place edit updates text, markdown, media, mentions, parts, and at_me while keeping seq.
+            edited_parts = [
+                {"kind": "text", "text": "Done", "marks": ["bold"], "block": "paragraph", "block_id": "1"},
+                {"kind": "text", "text": "Final answer for ", "block": "paragraph", "block_id": "2"},
+                {"kind": "mention", "text": "@Alice", "user_id": "7001", "block": "paragraph", "block_id": "2"},
+            ]
+            edited = dict(
+                initial,
+                text="[富文本] Done\nFinal answer for @Alice",
+                markdown="[富文本] Done\n**Final answer** for @Alice",
+                media=[{"kind": "image", "key": "img_final"}],
+                mentions=[{"id": "7001", "label": "@Alice", "start": 29, "end": 35}],
+                parts=edited_parts,
+                at_me=True,
+            )
+            self.assertEqual(store.upsert_message(edited, "Bot", False), (False, True))
+            row = store.message("m_edit")
+            self.assertEqual(row["seq"], first_seq)
+            self.assertEqual(row["text"], edited["text"])
+            self.assertEqual(row["markdown"], edited["markdown"])
+            self.assertEqual(row["media"], edited["media"])
+            self.assertEqual(row["mentions"], edited["mentions"])
+            self.assertEqual(row["parts"], edited_parts)
+            self.assertTrue(row["at_me"])
+            self.assertEqual(len(store.after(0, 10)), 1)
+            rendered = message(FakeConnector(), row, {})
+            self.assertEqual(rendered["text"], edited["text"])
+            self.assertEqual([p["text"] for p in rendered["parts"] if "text" in p],
+                             ["Done", "Final answer for ", "@Alice"])
+
+            # add_message preserves its boolean return contract (False on existing row) while updating type/content.
+            plain_edit = dict(
+                edited, type="TEXT", text="Plain replacement", markdown="",
+                media=[], mentions=[], parts=[], at_me=False,
+            )
+            self.assertFalse(store.add_message(plain_edit, "Bot", False))
+            row = store.message("m_edit")
+            self.assertEqual(
+                (row["type"], row["text"], row["markdown"], row["media"], row["mentions"], row["parts"], row["at_me"]),
+                ("TEXT", "Plain replacement", "", [], [], [], False),
+            )
+
+            # Cross-chat id collision must not overwrite the stored message.
+            self.assertEqual(
+                store.upsert_message(dict(plain_edit, chat="c_other", text="Tampered"), "Bot", False),
+                (False, False),
+            )
+            self.assertEqual(store.message("m_edit")["text"], "Plain replacement")
+
+            # Recall updates the flag without erasing retained content, and later edits cannot un-recall it.
+            self.assertEqual(
+                store.upsert_message(dict(plain_edit, text="", recalled=True), "Bot", False),
+                (False, True),
+            )
+            row = store.message("m_edit")
+            self.assertTrue(row["recalled"])
+            self.assertEqual(row["text"], "Plain replacement")
+            self.assertEqual(
+                store.upsert_message(dict(plain_edit, text="After recall", recalled=False), "Bot", False),
+                (False, False),
+            )
+            self.assertEqual(store.message("m_edit")["text"], "Plain replacement")
+
 
 class FakeConnector:
     def _same_chat_message(self, chat, mid):

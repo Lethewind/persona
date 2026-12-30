@@ -8,7 +8,7 @@ import (
 
 // A pre-upgrade INBOX baseline has no known UIDVALIDITY. Keep its existing lower-page recovery at migration.
 func TestInboxMailFolderBaselineUpgrade(t *testing.T) {
-	d := NewDesk(nil, nil)
+	d := NewDesk(nil, nil, nil)
 	d.KnowBaselines(map[string]uint32{"acc": 9000})
 	b := &Pass{d: d}
 	f := assistantwire.InboxMailFolder{Name: "INBOX", UIDValidity: 12, Messages: []assistantwire.InboxMailSummary{{UID: 50}}}

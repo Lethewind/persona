@@ -131,7 +131,7 @@ func TestAgyOutsideTerminalTakesTheMessage(t *testing.T) {
 	if got[1].path != agyLSService+"CancelCascadeInvocation" || got[1].token != "tok-1" {
 		t.Fatalf("interrupt went as %+v", got[1])
 	}
-	if !n.echoes.known(acpRow) {
+	if !n.echoes.Known(acpRow) {
 		t.Fatal("the send's client_msg_id is not expected in the row's items")
 	}
 

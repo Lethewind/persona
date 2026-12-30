@@ -7,23 +7,16 @@
 # python3 scripts/ci/lower_baselines.py --only node-interface-width lowers the numbers and drops the line of an
 # interface that is gone. Nothing raises them.
 agentexec/modelpool.UpdatePorts                   72
-agentexec/termhost/herdr.BackfillDeps             70
-agentexec/termhost/herdr.FollowDeps               57
 agentexec/modelpool.TerminalPort                  61
 agentexec/claude.ModeReflowPort                   56
-agentexec/termhost/herdr.ResumeDeps               55
 assistant.W122GuestProcessDeps                    47
-agentexec/claude/desktop.DesktopNewPort           42
-agentexec/termhost/herdr.BuildDeps                37
 agentexec/modelpool.StoppedSettingsPort           32
-agentexec/termhost.Deps                           29
 assistant.ProfileDeps                             29
 agentexec/agy.IdleCompactHost                     24
 agentexec/termhost/orcahost.Local                 24
 assistant.CodexApproveDeps                        24
 assistant.W122GuestStartDeps                      24
 taskworkspace/local.Host                          24
-agentexec/claude/desktop.DesktopOpenPort          23
 agentexec/termhost/orcahost.BridgeLocal           22
 assistant.W122InterruptDeps                       12
 assistant.W122GuestOwnerDeps                      20
@@ -67,7 +60,6 @@ assistant.w122ReleaseDeps                         9
 machineops/local.CopyHost                         7
 agentexec/agy.IdleHost                            8
 agentexec/claude.ReadyProbe                       8
-agentexec/termhost/herdr.StartDeps                8
 computerport.CuaHostBridge                        8
 machineops.UsageHost                              8
 machineops.provider                               8
@@ -110,7 +102,6 @@ agentexec/claude.LivePort                         4
 agentexec/claude/desktop.DesktopExecDeps          4
 agentexec/cursor.AssistantRestoreHost             4
 agentexec/termhost/herdr.HerdrWatchDeps           4
-agentexec/termhost/herdr.RecoveryDeps             4
 agentexec/usageledger.QueryEnv                    3
 assistant.CacheSettingsDoc                        4
 assistant.ClaudeSessionFileDeps                   4
@@ -154,7 +145,6 @@ turnresume.WriteGateDeps                          3
 workspace/gitops.PRAdapterPort                    3
 agentexec.TerminalClaimer                         2
 agentexec/claude.PluginAskKeeper                  2
-agentexec/claude/desktop.DesktopClock             2
 agentexec/codex/codexdesktop.ProjectSnapshot      2
 agentexec/codex/codexhistory.StalePass            2
 agentexec/codex/codexspare.Port                   2
@@ -162,7 +152,6 @@ agentexec/codex/codextakeover.PlanStore           2
 agentexec/codex/focusbox.Transport                2
 agentexec/modelpool.OutputSanitizer               2
 agentexec/termhost/herdr.BinaryDeps               2
-agentexec/termhost/herdr.RecoveryHost             2
 agentexec/termhost/orcahost.PinnedBox             2
 assistant.W122CompactMainDeps                     2
 assistant.W122CompactRuntimeConn                  2

@@ -16,8 +16,9 @@ import (
 // TargetKey names a chat.
 type TargetKey = approvaldurable.TargetKey
 
-// TargetKeyOf is the chat it is answered in.
-func TargetKeyOf(it *InboxItem) approvaldurable.TargetKey {
+// TargetKeyOf is the chat it is answered in. target is the source-verified chat parsed from the connector thread;
+// targetKnown says the source rule supplied it (false keeps the generic tag/thread fallback for sources without rules).
+func TargetKeyOf(it *InboxItem, target string, targetKnown bool) approvaldurable.TargetKey {
 	if it == nil {
 		return approvaldurable.TargetKey{}
 	}
@@ -33,7 +34,7 @@ func TargetKeyOf(it *InboxItem) approvaldurable.TargetKey {
 	}
 	acct, kind, conn, target, thread, ok := inboxreconcile.ExtractInboxTargetScope(
 		it.Mail != nil || it.Doc != nil || it.Moment != nil, it.Source, it.Kind,
-		it.Lark != nil, lf, la, lg, lt, ltk, lr, it.Connector != nil, ct, tags, MigratedConnectorID, outboundvoice.MessageTarget, outboundvoice.LarkChatFeed,
+		it.Lark != nil, lf, la, lg, lt, ltk, lr, it.Connector != nil, ct, tags, MigratedConnectorID, target, targetKnown, outboundvoice.LarkChatFeed,
 	)
 	if !ok {
 		return approvaldurable.TargetKey{}
@@ -55,12 +56,13 @@ func (it *InboxItem) waitsOnOwner() bool {
 
 // SendFacts are messages that went out to one chat, under the names its peers have.
 type SendFacts struct {
-	facts []approvaldurable.SendFact
-	peers []approvaldurable.TargetKey
+	facts    []approvaldurable.SendFact
+	peers    []approvaldurable.TargetKey
+	targetOf func(*InboxItem) approvaldurable.TargetKey
 }
 
-func NewSendFacts(facts []approvaldurable.SendFact, peers []approvaldurable.TargetKey) SendFacts {
-	return SendFacts{facts: facts, peers: peers}
+func NewSendFacts(facts []approvaldurable.SendFact, peers []approvaldurable.TargetKey, targetOf func(*InboxItem) approvaldurable.TargetKey) SendFacts {
+	return SendFacts{facts: facts, peers: peers, targetOf: targetOf}
 }
 
 func (f SendFacts) Empty() bool { return len(f.facts) == 0 }
@@ -70,7 +72,7 @@ func (f SendFacts) Reach(from, it *InboxItem) bool {
 	if it == nil || !it.Open() {
 		return false
 	}
-	key, src := TargetKeyOf(it).ChatOnly(), TargetKeyOf(from)
+	key, src := f.targetOf(it).ChatOnly(), f.targetOf(from)
 	return key.Valid() && approvaldurable.MatchTargetKeyAgainstPeers(key, src.Connector(), src.AccountScope(), f.peers)
 }
 
@@ -80,7 +82,7 @@ type SendSettlement = supervisepure.SendSettlementDecision
 // Answer is what the first of the messages that answered it does; false when none did. edited says the user changed
 // g's text. only says no other open item is in that person's chat.
 func (f SendFacts) Answer(it *InboxItem, g *InboxSuggestion, edited, only bool) (SendSettlement, bool) {
-	kind := TargetKeyOf(it).Kind()
+	kind := f.targetOf(it).Kind()
 	for _, fact := range f.facts {
 		if it.OwnSend("") && fact.InboxItemID() == it.ID {
 			continue
@@ -123,18 +125,19 @@ func (it *InboxItem) SettleSent(d SendSettlement, now time.Time) {
 
 // Direct reports whether it is a chat with one person.
 func (f SendFacts) Direct(it *InboxItem) bool {
-	return TargetKeyOf(it).Kind() == connectorwire.TargetKindUserP2P
+	return f.targetOf(it).Kind() == connectorwire.TargetKindUserP2P
 }
 
 // SentMessage is one message that just went out, under every name its chat has, and the line that tells about it.
 type SentMessage struct {
-	event approvaldurable.SendFactEvent
-	peers []approvaldurable.TargetKey
-	note  string
+	event    approvaldurable.SendFactEvent
+	peers    []approvaldurable.TargetKey
+	note     string
+	targetOf func(*InboxItem) approvaldurable.TargetKey
 }
 
-func NewSentMessage(event approvaldurable.SendFactEvent, peers []approvaldurable.TargetKey, note string) SentMessage {
-	return SentMessage{event: event, peers: peers, note: note}
+func NewSentMessage(event approvaldurable.SendFactEvent, peers []approvaldurable.TargetKey, note string, targetOf func(*InboxItem) approvaldurable.TargetKey) SentMessage {
+	return SentMessage{event: event, peers: peers, note: note, targetOf: targetOf}
 }
 
 // Reach reports whether it is open and in the message's chat.
@@ -142,7 +145,7 @@ func (m SentMessage) Reach(it *InboxItem) bool {
 	if it == nil || !it.Open() {
 		return false
 	}
-	key := TargetKeyOf(it).ChatOnly()
+	key := m.targetOf(it).ChatOnly()
 	return key.Valid() && approvaldurable.MatchTargetKeyAgainstPeers(key, m.event.Connector(), m.event.AccountScope(), m.peers)
 }
 
@@ -156,7 +159,7 @@ func (m SentMessage) Settle(it *InboxItem, alone bool, now time.Time) bool {
 	a := SuggestionAttempt(it, g.Version)
 	edited := g.ReplyInstruction != "" || it.ReplyInstruction != nil || a != nil && a.Text != "" && a.Text != g.Text
 	view := supervisepure.NewSendFactView(ev.Delivered(), ev.Identity(), true, ev.TargetKind(), ev.SettledSeq(), ev.At(), ev.ReplyTo(), ev.InboxItemID(), ev.SuggestionVersion(), false)
-	d := it.sendSettlement(view, g, TargetKeyOf(it).Kind(), edited, alone && ev.TargetKind() == connectorwire.TargetKindUserP2P)
+	d := it.sendSettlement(view, g, m.targetOf(it).Kind(), edited, alone && ev.TargetKind() == connectorwire.TargetKindUserP2P)
 	if d.ClearDraft() {
 		it.SettleSent(d, now)
 		return true

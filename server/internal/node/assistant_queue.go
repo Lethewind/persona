@@ -76,7 +76,7 @@ func (n *Node) assistantEditQueueRevision(ctx context.Context, id string, keep [
 
 // inputWaiting applies the bridge's word on what waits for its typing, and on the message it took back.
 func (n *Node) inputWaiting(p *nodeassistant.Process, waiting []string, withdrawn string) {
-	n.echoes.markQueuedStatus(p.ID(), p.BridgeWaits(waiting, withdrawn), false, time.Now()) // other clients drop their copy of it
+	n.echoes.MarkQueuedStatus(p.ID(), p.BridgeWaits(waiting, withdrawn), false, time.Now()) // other clients drop their copy of it
 	n.notifySessionsSoon()
 }
 

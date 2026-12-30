@@ -81,5 +81,18 @@ class AppleSlicesTests(unittest.TestCase):
                 self.assertEqual(executed, [[root / ("check-macos-" + machine)]])
 
 
+class TerminalVtBuildSupportTests(unittest.TestCase):
+    def test_parse_jobs_preserves_default_and_allows_high_core_ci(self):
+        support_spec = importlib.util.spec_from_file_location("terminal_vt_build_support_test", SCRIPTS / "build_support.py")
+        support = importlib.util.module_from_spec(support_spec)
+        support_spec.loader.exec_module(support)
+        self.assertEqual(support.MANIFEST["defaults"]["jobs"], 2)
+        for valid in ("1", "2", "4", "8", "16"):
+            self.assertEqual(support.parse_jobs(valid), valid)
+        for invalid in ("", "0", "-1", "17", "32", "two"):
+            with self.assertRaises(ValueError):
+                support.parse_jobs(invalid)
+
+
 if __name__ == "__main__":
     unittest.main()

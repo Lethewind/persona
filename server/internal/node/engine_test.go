@@ -441,14 +441,14 @@ func TestEngineSwitchEndsTerminalStreams(t *testing.T) {
 	t.Setenv("HC_SOCKET", hc.sock)
 	pushes := hubPipe(t, n)
 	sctx, cancel := context.WithCancel(context.Background())
-	n.setTermStream(sidA, newTestStream(cancel, nil))
+	n.terms.Set(sidA, newTestStream(cancel, nil))
 	if err := n.useEngine(context.Background(), proto.EngineHerdrCore); err != nil {
 		t.Fatal(err)
 	}
 	if sctx.Err() == nil {
 		t.Error("the stream still runs")
 	}
-	if n.termStreamOf(sidA) != nil {
+	if n.terms.Of(sidA) != nil {
 		t.Error("the stream is still listed")
 	}
 	deadline := time.After(2 * time.Second)

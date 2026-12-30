@@ -599,6 +599,9 @@ internal fun rememberChatPageRewindEdit(
             streamingItemIds = if (branchView.viewingHistory) emptySet() else snapshot.streamingItemIds,
             canonicalItemIds = if (branchView.viewingHistory) emptyMap() else snapshot.canonicalItemIds,
             hasOlder = if (branchView.viewingHistory) false else snapshot.hasOlder,
+            clearFloorSeq = if (branchView.viewingHistory) null else snapshot.clearFloorSeq,
+            showingBeforeClear = if (branchView.viewingHistory) false else snapshot.showingBeforeClear,
+            beforeClearNextSeq = if (branchView.viewingHistory) null else snapshot.beforeClearNextSeq,
         )
     }
     val eligibilityOf: (MessageTarget) -> RewindEligibility? = remember(

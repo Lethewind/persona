@@ -20,7 +20,7 @@ assistant_runtime_env_test.go 4
 assistant_runtime_test.go 2
 assistant_supervision_test.go 2
 assistant_tool_search_test.go 1
-assistant_tui_test.go 8
+assistant_tui_test.go 6
 awake_test.go 3
 categories_env_test.go 1
 checkpoint_test.go 1

@@ -13,7 +13,7 @@ func TestToldCINamesTheItemThatWasTold(t *testing.T) {
 	b := ledger.New(reachCore{}, nil, nil, nil, nil, nil, nil)
 	it := &record.InboxItem{ID: "ci", Kind: "ci_failed", Last: "pr-ci:first", Agent: &record.InboxAgent{TodoID: "task"}}
 	b.Publish(it.ID, it)
-	l := NewLinker(b)
+	l := ruledLinker(b)
 	if l.ToldCI("task", "first") {
 		t.Fatal("an item nobody was told of counts as told")
 	}

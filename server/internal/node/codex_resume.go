@@ -321,12 +321,7 @@ func (n *Node) resumeCodexThread(ctx context.Context, id, launcher, text string,
 	}
 	err := n.resumeOtherWith(ctx, id, st, text, images)
 	if err != nil && encryptedCodexFailure(err.Error()) {
-		n.takeovers.mu.Lock()
-		if n.takeovers.failed == nil {
-			n.takeovers.failed = map[string]bool{}
-		}
-		n.takeovers.failed[id] = true
-		n.takeovers.mu.Unlock()
+		n.takeovers.Fail(id)
 		codexResumes.Delete(id)
 		return takeoverRefusal("continue_only")
 	}

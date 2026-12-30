@@ -70,18 +70,24 @@ func channelReceipt(t *testing.T, store channelbook.AdmissionStore, seq int64) d
 	return row
 }
 
+func recordChannelSend(sent *[]map[string]any) appAnswer {
+	return func(p json.RawMessage) (any, error) {
+		var m map[string]any
+		if err := json.Unmarshal(p, &m); err != nil {
+			return nil, err
+		}
+		*sent = append(*sent, m)
+		return map[string]any{}, nil
+	}
+}
+
 func exampleChannelSink(f *fakeHub, maxText int) *[]map[string]any {
 	var sent []map[string]any
 	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
 		return map[string]any{"channels": []channel.View{{ID: "examplechat", Name: "Example Chat", Kind: channel.KindIM, Source: channel.SourcePlugin,
 			Installed: true, State: channel.StateConnected, Capabilities: channel.Capabilities{MaxText: maxText}}}}, nil
 	})
-	f.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		sent = append(sent, m)
-		return map[string]any{}, nil
-	})
+	f.answerApp(AppChannels, ChannelsSend, recordChannelSend(&sent))
 	return &sent
 }
 
@@ -169,12 +175,7 @@ func newTextAskServiceWithResolve(t *testing.T, resolve appAnswer, ixs ...proto.
 		return map[string]any{"channels": []channel.View{{ID: "examplechat", Name: "Example Chat", Kind: channel.KindIM, Source: channel.SourcePlugin,
 			Installed: true, State: channel.StateConnected, Capabilities: channel.Capabilities{Asks: channel.AsksText}}}}, nil
 	})
-	f.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		notes = append(notes, m)
-		return map[string]any{}, nil
-	})
+	f.answerApp(AppChannels, ChannelsSend, recordChannelSend(&notes))
 	f.answerApp(AppInteractions, InteractionsResolve, func(p json.RawMessage) (any, error) {
 		var m map[string]any
 		_ = json.Unmarshal(p, &m)
@@ -255,12 +256,7 @@ func pluginChannelService(t *testing.T, kind channel.Kind, threads bool) (*Servi
 			Source: channel.SourcePlugin, Installed: true, State: channel.StateConnected,
 			Capabilities: channel.Capabilities{MaxText: 4000, Threads: threads}}}}, nil
 	})
-	f.answerApp(AppChannels, ChannelsSend, func(p json.RawMessage) (any, error) {
-		var m map[string]any
-		_ = json.Unmarshal(p, &m)
-		sent = append(sent, m)
-		return map[string]any{}, nil
-	})
+	f.answerApp(AppChannels, ChannelsSend, recordChannelSend(&sent))
 	return newTestService(t, f), f, &sent
 }
 

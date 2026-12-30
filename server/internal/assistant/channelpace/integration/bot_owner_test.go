@@ -426,6 +426,16 @@ func TestAPressedStepIsKeptFromItsOwnerAlonePostgres(t *testing.T) {
 	if r, err := pressing(t, s, sent, "o0", now); err != nil || r.Status != wire.ChannelPressStatusRefused {
 		t.Fatalf("while the bot changed hands: %+v %v", r, err)
 	}
+	if r, err := pressing(t, s, sent, "o0", now); err != nil || r.Status != wire.ChannelPressStatusOver {
+		t.Fatalf("old card revived: %+v %v", r, err)
+	}
+	s.Close()
+	s = w.again(h)
+	s.InteractionAnnounced(t.Context(), assistant.InteractionAnnounced{Interaction: h.card})
+	sent = h.asked(t)
+	if !eventually(t, 10*time.Second, func() bool { return w.kept().OwnerGeneration == now }) {
+		t.Fatal("no replacement card")
+	}
 	store.fail.Store(1)
 	if r, err := pressing(t, s, sent, "o0", now); err != nil || r.Status != wire.ChannelPressStatusRefused {
 		t.Fatalf("not kept: %+v %v", r, err)
@@ -584,5 +594,28 @@ func TestTheBotsAnswersNeedOneConnectionPostgres(t *testing.T) {
 	}
 	if n := h.resolved(5 * time.Second); n != 1 {
 		t.Fatal("the typed answer did not reach the card")
+	}
+}
+
+func TestCurrentProgramCannotPressOldCardPostgres(t *testing.T) {
+	w := newBotWorld(t)
+	from := w.hand(capabilitywire.OwnerExtension)
+	s, h := w.service(channel.AsksButtons)
+	s.InteractionAnnounced(t.Context(), assistant.InteractionAnnounced{Interaction: h.card})
+	sent := h.asked(t)
+	if !eventually(t, 10*time.Second, func() bool { return w.kept().MessageID != "" }) {
+		t.Fatal("no saved card")
+	}
+	ask := sent["ask"].(map[string]any)
+	_, err := s.ChannelPress(t.Context(), func(v any) error {
+		*v.(*assistantwire.ChannelPress) = assistantwire.ChannelPress{Channel: channel.Feishu, MessageID: "different", Token: ask["token"].(string), Button: "allow", Action: "oa_1", OwnerGeneration: from}
+		return nil
+	})
+	if err != nil || h.resolved(100*time.Millisecond) != 0 {
+		t.Fatal("wrong message counted", err)
+	}
+	now := w.hand(capabilitywire.OwnerBuiltin, capabilitywire.OwnerExtension)
+	if r, err := pressing(t, s, sent, "allow", now); err != nil || r.Status != wire.ChannelPressStatusOver || h.resolved(100*time.Millisecond) != 0 {
+		t.Fatalf("previous card counted: %+v %v", r, err)
 	}
 }

@@ -103,7 +103,7 @@ func (s *Service) addInboxTodos(ctx context.Context, targets []inboxTodoTarget, 
 			bulk = append(bulk, inboxBulkTarget{ID: t.ID, Version: t.Version}) // reported as missing / unchanged by the filing
 			continue
 		}
-		td, newTodo, err := s.createTodoForInbox(ctx, t.ID, title, notes, plan, fields, promise, message)
+		td, newTodo, err := s.createTodoForInbox(ctx, it.Source, t.ID, title, notes, plan, fields, promise, message)
 		if err != nil {
 			s.rollbackTodos(ctx, created)
 			return inboxTodoReply{}, err
@@ -262,7 +262,7 @@ func (s *Service) confirmTodo(ctx context.Context, r ledger.Ref, text, due strin
 	if now.Connector != nil {
 		promise = now.Connector.OwnerPromise
 	}
-	td, newTodo, err := s.createTodoForInbox(ctx, r.ID(), title, notes, inboxreconcile.PlanOfDue(due), fields, promise, message)
+	td, newTodo, err := s.createTodoForInbox(ctx, now.Source, r.ID(), title, notes, inboxreconcile.PlanOfDue(due), fields, promise, message)
 	if err != nil {
 		return record.InboxItem{}, err
 	}
@@ -278,7 +278,7 @@ func (s *Service) confirmTodo(ctx context.Context, r ledger.Ref, text, due strin
 
 // A promise's stable task id makes a repeated tap or a restart after task
 // creation retry the filing without creating a second to-do.
-func (s *Service) createTodoForInbox(ctx context.Context, inboxID, title, notes string, plan db.TodoEdit,
+func (s *Service) createTodoForInbox(ctx context.Context, source, inboxID, title, notes string, plan db.TodoEdit,
 	fields db.PersonalTodoFieldsEdit, promise *connectorwire.OwnerPromise, message string) (Todo, bool, error) {
 	row := newPlannedTodo(title, notes, plan)
 	row.InboxItem, row.ItemType = inboxID, db.ItemTypePersonal
@@ -290,7 +290,8 @@ func (s *Service) createTodoForInbox(ctx context.Context, inboxID, title, notes 
 			s.todos.writing.Unlock()
 			return existing, false, nil
 		}
-		if s.ownerPromiseCovered(promise, message, inboxID) {
+		requestItems, _ := s.inbox.sources.PromiseRequestItems(source, promise)
+		if s.ownerPromiseCovered(requestItems, promise, message, inboxID) {
 			s.todos.writing.Unlock()
 			return Todo{}, false, i18n.Err("assistant-owner_promise.covered")
 		}

@@ -309,28 +309,94 @@ class Store:
             self._db.commit()
             return cur.rowcount
 
-    def add_message(self, m, sender_name, mine, *, history_only=False):
-        """Keeps a message once; True when it is new. If an existing message is later seen as recalled or deleted,
-        persists that state while still returning False."""
+    def _apply_existing_update(self, m):
+        """Updates an already-stored message in place when its content or recall/delete state changed.
+        Caller holds self._lock and commits. Returns True when any stored field changed."""
+        msg_id, chat = m["id"], m["chat"]
+        kind = said_kind(m)
+        if kind:
+            self._db.execute(
+                "UPDATE messages SET said_kind = ? WHERE id = ? AND chat = ? AND said_kind != ?"
+                " AND (said_kind = '' OR ? = 'dm')",
+                (kind, msg_id, chat, kind, kind),
+            )
         recalled = 1 if m.get("recalled") else 0
         deleted = 1 if m.get("deleted") else 0
-        inserted = self._do(
-            "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
-            " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, parts, in_topic, history_only,"
-            " said_kind, at_missing)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            m["id"], m["chat"], m.get("position") or 0, m.get("sender") or "", sender_name, 1 if mine else 0,
-            m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
-            1 if m.get("at_me") else 0, 1 if m.get("at_all") else 0, m.get("sender_type") or "",
-            recalled, deleted, json.dumps(m.get("media") or [], ensure_ascii=False),
-            json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
-            json.dumps(m.get("parts") or [], ensure_ascii=False),
-            1 if m.get("in_topic") else 0, int(history_only), said_kind(m), 1 if m.get("at_missing") else 0) > 0
-        if not inserted:
-            self.note_said_kind(m)
-        if not inserted and (recalled or deleted):
-            self._do("UPDATE messages SET recalled = MAX(recalled, ?), deleted = MAX(deleted, ?) WHERE id = ?",
-                     recalled, deleted, m["id"])
+        if recalled or deleted:
+            cur = self._db.execute(
+                "UPDATE messages SET recalled = MAX(recalled, ?), deleted = MAX(deleted, ?)"
+                " WHERE id = ? AND chat = ? AND (recalled < ? OR deleted < ?)",
+                (recalled, deleted, msg_id, chat, recalled, deleted),
+            )
+            return cur.rowcount > 0
+        msg_type = m.get("type") or ""
+        text = m.get("text") or ""
+        markdown = m.get("markdown") or ""
+        media = m.get("media") or []
+        mentions = m.get("mentions") or []
+        parts = m.get("parts") or []
+        if not (text or markdown or media or parts):
+            return False
+        media_json = json.dumps(media, ensure_ascii=False)
+        mentions_json = json.dumps(mentions, ensure_ascii=False)
+        parts_json = json.dumps(parts, ensure_ascii=False)
+        has_at_me = 1 if "at_me" in m else 0
+        at_me = 1 if m.get("at_me") else 0
+        has_at_all = 1 if "at_all" in m else 0
+        at_all = 1 if m.get("at_all") else 0
+        cur = self._db.execute(
+            "UPDATE messages SET type = ?, text = ?, markdown = ?, media = ?, mentions = ?, parts = ?,"
+            " at_me = CASE WHEN ? THEN ? ELSE at_me END,"
+            " at_all = CASE WHEN ? THEN ? ELSE at_all END"
+            " WHERE id = ? AND chat = ? AND recalled = 0 AND deleted = 0"
+            " AND (type != ? OR text != ? OR markdown != ? OR media != ? OR mentions != ? OR parts != ?)",
+            (
+                msg_type, text, markdown, media_json, mentions_json, parts_json,
+                has_at_me, at_me, has_at_all, at_all,
+                msg_id, chat,
+                msg_type, text, markdown, media_json, mentions_json, parts_json,
+            ),
+        )
+        return cur.rowcount > 0
+
+    def update_message(self, m):
+        """Updates an already-stored message in place when its content or recall/delete state changed.
+        Returns True when any stored field changed."""
+        with self._lock:
+            updated = self._apply_existing_update(m)
+            self._db.commit()
+            return updated
+
+    def upsert_message(self, m, sender_name, mine, *, history_only=False):
+        """Keeps a message once and updates content or recall/delete state on subsequent copies.
+        Returns (inserted, updated)."""
+        recalled = 1 if m.get("recalled") else 0
+        deleted = 1 if m.get("deleted") else 0
+        with self._lock:
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO messages (id, chat, position, sender, sender_name, mine, type, text, at, root, parent,"
+                " at_me, at_all, sender_type, recalled, deleted, media, mentions, markdown, parts, in_topic, history_only,"
+                " said_kind, at_missing)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    m["id"], m["chat"], m.get("position") or 0, m.get("sender") or "", sender_name, 1 if mine else 0,
+                    m.get("type") or "", m.get("text") or "", m.get("at") or 0, m.get("root") or "", m.get("parent") or "",
+                    1 if m.get("at_me") else 0, 1 if m.get("at_all") else 0, m.get("sender_type") or "",
+                    recalled, deleted, json.dumps(m.get("media") or [], ensure_ascii=False),
+                    json.dumps(m.get("mentions") or [], ensure_ascii=False), m.get("markdown") or "",
+                    json.dumps(m.get("parts") or [], ensure_ascii=False),
+                    1 if m.get("in_topic") else 0, int(history_only), said_kind(m), 1 if m.get("at_missing") else 0,
+                ),
+            )
+            inserted = cur.rowcount > 0
+            updated = False if inserted else self._apply_existing_update(m)
+            self._db.commit()
+            return inserted, updated
+
+    def add_message(self, m, sender_name, mine, *, history_only=False):
+        """Keeps a message once; True when it is new. If an existing message is later edited, recalled, or deleted,
+        persists that state while still returning False."""
+        inserted, _ = self.upsert_message(m, sender_name, mine, history_only=history_only)
         return inserted
 
     def note_said_kind(self, m):

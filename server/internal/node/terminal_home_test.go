@@ -96,11 +96,11 @@ func TestTerminalControlGivesThePaneItsSizeBack(t *testing.T) {
 	_ = hub.Notify("terminal.resize", map[string]any{"session_id": "s1", "cols": 40, "rows": 20}) // the phone rotates
 	waitFor(t, "the phone's resize", func() bool { return strings.Contains(readLog(log), `"cols":40`) })
 	waitFor(t, "its frame", func() bool { return countFrames(events()) == 2 })
-	stream := n.termStreamOf("s1")
+	stream := n.terms.Of("s1")
 	if stream == nil {
 		t.Fatal("the control is not streaming")
 	}
-	n.terminalUnwatch("s1")
+	n.terms.Unwatch("s1")
 	waitFor(t, "the release", func() bool { return strings.Contains(readLog(log), "released") })
 	got := logAfter(readLog(log), "start ")
 	if len(got) < 3 || got[len(got)-2] != homeResize || got[len(got)-1] != "released" {
@@ -147,7 +147,7 @@ func TestTerminalControlGivesTheSizeBackWhenForgotten(t *testing.T) {
 	if _, err := n.terminalWatch(context.Background(), "s1", &termControl{Cols: 44, Rows: 30}); err != nil {
 		t.Fatal(err)
 	}
-	n.terminalUnwatch("s1")
+	n.terms.Unwatch("s1")
 	waitFor(t, "the release", func() bool { return strings.Contains(readLog(log), "released") })
 	if got := logAfter(readLog(log), "start "); len(got) != 2 || got[0] != `{"cols":120,"rows":40,"type":"terminal.resize"}` {
 		t.Fatalf("no terminal size: herdr got %q, want the layout's size back", got)
@@ -175,7 +175,7 @@ func TestTerminalControlHandedOverKeepsTheFirstSize(t *testing.T) {
 		!strings.Contains(first[2], "--cols 40 --rows 20") {
 		t.Fatalf("handing over: herdr got %q, want the first released with no resize, then the second started", first)
 	}
-	n.terminalUnwatch("s1")
+	n.terms.Unwatch("s1")
 	waitFor(t, "the second release", func() bool { return strings.Count(readLog(log), "released") == 2 })
 	if got := logAfter(readLog(log), "start terminal session control w1:p1 --cols 40"); len(got) != 2 || got[0] != homeResize {
 		t.Fatalf("the second control: herdr got %q, want the size from before the first back", got)
@@ -207,7 +207,7 @@ func TestTerminalWatchObservesAtTheTerminalsSize(t *testing.T) {
 	shell, tty := paneShell(t, 189, 52)
 	bin, log := fakeHomeHerdr(t, shell.Process.Pid)
 	n, _, _ := controlNode(t, bin)
-	t.Cleanup(func() { n.terminalUnwatch("s1") })
+	t.Cleanup(func() { n.terms.Unwatch("s1") })
 	res, err := n.terminalWatch(context.Background(), "s1", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -220,7 +220,7 @@ func TestTerminalWatchObservesAtTheTerminalsSize(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the observe at the new size", func() bool { return strings.Contains(readLog(log), "observe w1:p1 --cols 150 --rows 45") })
-	n.terminalUnwatch("s1")
+	n.terms.Unwatch("s1")
 	if strings.Contains(readLog(log), "--cols 120") {
 		t.Fatalf("observed at the layout's size: %q", readLog(log))
 	}

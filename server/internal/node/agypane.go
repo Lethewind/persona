@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"bytes"
 	"cmp"
 	"context"
@@ -287,24 +289,24 @@ func agyHistoryPageWithRoot(h agyHistory, root *os.Root, p agyPageParams, id str
 // USER_INPUT records written after this send.
 func (n *Node) agyEchoBase(id, pane string) echoAfter {
 	base := agy.PaneResolveEchoBase(n.paneFSMDeps(), id, pane)
-	return echoAfter{seq: base.Seq, in: echoInTranscript, history: base.History}
+	return echoAfter{seq: base.Seq, in: transcriptindex.EchoInTranscript, history: base.History}
 }
 
 // agyEchoItems matches expected sends against a real agy pane transcript (never placeholder agyNotice items) and
 // tags matched lines with their client_msg_id and message source.
 func (n *Node) agyEchoItems(id string, items []proto.Item) []proto.Item {
-	if !n.echoes.known(id) || len(items) == 0 {
+	if !n.echoes.Known(id) || len(items) == 0 {
 		return items
 	}
-	if from, ok := n.echoes.waitingFrom(id, echoInTranscript); ok {
+	if from, ok := n.echoes.WaitingFrom(id, transcriptindex.EchoInTranscript); ok {
 		start := agyAfter(items, from)
 		if start < len(items) {
-			for _, r := range n.echoes.match(id, echoInTranscript, items[start:]) {
+			for _, r := range n.echoes.Match(id, transcriptindex.EchoInTranscript, items[start:]) {
 				n.notifyEcho(r)
 			}
 		}
 	}
-	return n.echoes.tag(id, echoInTranscript, items)
+	return n.echoes.Tag(id, transcriptindex.EchoInTranscript, items)
 }
 
 func (n *Node) agySubagentCall(ctx context.Context, method, id string, raw json.RawMessage) (any, error, bool) {

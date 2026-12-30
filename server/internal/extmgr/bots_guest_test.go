@@ -325,10 +325,10 @@ func TestGuestReplyIsAnchoredOnce(t *testing.T) {
 	needsLarkModule(t)
 	w := newBotWorld(t)
 	w.pair(t)
-	w.allowEveryone(t, 0, topicChat, 20)
+	rev := w.allowEveryone(t, 0, topicChat, 20)
 	turn := w.takeGuest(t, "om_p1", "ou_s", "hello", topicChat, "omt_1")
-	id := string(turn.ID)
-	before := w.api.total()
+	w.allowEveryone(t, rev, topicChat, 21) // An unrelated rate change keeps the native reply valid.
+	id, before := string(turn.ID), w.api.total()
 	if err := w.sendErr(assistantwire.FeishuText, map[string]any{"guest": id, "text": "the answer"}); err != nil {
 		t.Fatal(err)
 	}

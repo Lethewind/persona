@@ -3,7 +3,7 @@ package lark
 import (
 	"context"
 	"encoding/json"
-	"errors"
+
 	"slices"
 	"strconv"
 	"strings"
@@ -134,13 +134,6 @@ func guestKey(chat, conv string) string { return chat + "/" + conv }
 // Guest is feishu.guest: the manager accepted a non-owner's @bot. The call returns once the turn is kept; the guest
 // run starts afterwards. A conversation still answering its last question refuses with assistantwire.CodeGuestBusy.
 func (l *Layer) Guest(ctx context.Context, p assistantwire.FeishuGuestTurn) error {
-	st, err := l.Status(ctx)
-	if err != nil {
-		return err
-	}
-	if !st.Ready {
-		return errors.New("feishu: the bot is not ready")
-	}
 	s := l.chat()
 	key := guestKey(string(p.ChatID), p.Conversation)
 	if busy, err := s.guestBegin(ctx, key, string(p.ChatID), string(p.ID)); err != nil {

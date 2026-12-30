@@ -1463,7 +1463,7 @@ let retryTimer: number | undefined;
 let lastMessage = 0;
 let lastPing = 0;
 let connectStartedAt = 0;
-let handshakeTimer: number | undefined;
+let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
 const HANDSHAKE_LIMIT = 70_000;
 const WAKE_LIMIT = 40_000;
 let stopped = true;
@@ -1586,10 +1586,10 @@ export function connect() {
   ws = sock;
   connectStartedAt = Date.now();
   // A handshake must time out even if the heartbeat only runs after open.
-  handshakeTimer = window.setTimeout(function checkHandshake() {
+  handshakeTimer = setTimeout(function checkHandshake() {
     if (ws !== sock || stopped || !isSocketConnecting(sock)) return;
     const delay = Math.max(connectStartedAt + HANDSHAKE_LIMIT + 1, refusedUntil) - Date.now();
-    if (delay > 0) handshakeTimer = window.setTimeout(checkHandshake, delay);
+    if (delay > 0) handshakeTimer = setTimeout(checkHandshake, delay);
     else connect();
   }, HANDSHAKE_LIMIT + 1);
   restartNotice = false;

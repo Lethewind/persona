@@ -149,7 +149,7 @@ func (n *Node) stoppedOrcaShell(id, pane string, owner *orcaTerminalOwner) bool 
 	}
 	_, kept := n.keptStarts[pane]
 	return (v.Session(pane) == "" || v.Session(pane) == id) && !kept && v.Wait(pane) == nil &&
-		!n.driving[id] && n.terms[id] == nil && n.terms[panePrefix+pane] == nil
+		!n.driving[id] && n.terms.Of(id) == nil && n.terms.Of(panePrefix+pane) == nil
 }
 
 func (n *Node) orcaStoppedTarget(ctx context.Context, h *orcaHost, id, pane string, st sessionState) (orcahost.CloseTerminal, orcaShell, error) {

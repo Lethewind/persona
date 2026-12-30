@@ -2841,6 +2841,11 @@ you split small helpers: moving a few hundred bytes of code measured anywhere fr
 blocks elsewhere, and words weigh most in Japanese. The UI governance counts a control that moves to a lazy file as new,
 so the frame with the button stayed where it was and what it says moved.
 
+Look for words too (#50952): the text of a model error's fix and of a `/loop` draft came with every cold start, because
+their namespaces were listed whole. The functions that read them moved to files of their own, and the words went along.
+What waits for such a chunk must not offer the wrong thing meanwhile: the error card holds its Retry back until
+it knows the fix. A further divider of 2.4 KB freed 39 B, as its lazy frame costs as much, so it stayed.
+
 ## A missing field can be an answer, not a gap (#50607)
 
 Cards had a chain of stand-ins for an empty or generic title: direction, session row, to-do, folder. For a bot's card the

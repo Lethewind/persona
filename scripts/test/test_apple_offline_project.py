@@ -56,10 +56,13 @@ def stage_apple(destination, source=ROOT / 'apple', limit=STAGING_LIMIT):
     shutil.copytree(source, destination, ignore=STAGING_IGNORE)
 
 
-def compiled_sources(project, target):
+def project_objects(project):
     data = subprocess.check_output(['plutil', '-convert', 'json', '-o', '-', str(project / 'project.pbxproj')],
                                    text=True, timeout=30)
-    objects = json.loads(data)['objects']
+    return json.loads(data)['objects']
+
+
+def compiled_sources(objects, target):
     native = next(obj for obj in objects.values() if obj['isa'] == 'PBXNativeTarget' and obj['name'] == target)
     phase = next(objects[ref] for ref in native['buildPhases'] if objects[ref]['isa'] == 'PBXSourcesBuildPhase')
     return [objects[objects[ref]['fileRef']]['path'] for ref in phase['files']]
@@ -128,6 +131,13 @@ class AppleOfflineProjectTests(unittest.TestCase):
                 self.assertIn({'package': 'PersonaWire', 'product': 'PersonaExtensionWire'},
                               project['targets'][host]['dependencies'], host)
 
+    def test_only_composer_hosts_link_persona_chat(self):
+        for project, expected in ((self.base, {'Persona', 'PersonaVision'}), (self.result, {'Persona'})):
+            self.assertEqual(project['packages']['PersonaChat'], {'path': 'Packages/PersonaChat'})
+            consumers = {name for name, target in project['targets'].items()
+                         if any(d.get('package') == 'PersonaChat' for d in target.get('dependencies', []))}
+            self.assertEqual(consumers, expected)
+
     def test_test_host_and_loader_are_canonical(self):
         tests = self.result['targets']['PersonaTests']
         self.assertEqual(tests, self.base['targets']['PersonaTests'])
@@ -166,6 +176,8 @@ class AppleOfflineProjectTests(unittest.TestCase):
                 'path', 'PersonaTests/TypeScaleTests.swift'),
             'test source excludes': lambda project: project['targets']['PersonaTests']['sources'][0]['excludes'].append(
                 'TypeScale*'),
+            'chat host dependency': lambda project: project['targets']['Persona']['dependencies'].remove(
+                {'package': 'PersonaChat'}),
             'host package dependency': lambda project: project['targets']['Persona']['dependencies'].remove(
                 {'package': 'PersonaCore'}),
             'settings package dependency': lambda project: project['targets']['Persona']['dependencies'].remove(
@@ -369,6 +381,8 @@ class AppleOfflineProjectTests(unittest.TestCase):
                 '/* End PBXNativeTarget section */', 1)[0]
             targets = re.findall(r'/\* (Persona\w*) \*/ = \{\n\s*isa = PBXNativeTarget;', native)
             self.assertEqual(sorted(targets), ['Persona', 'PersonaNotify', 'PersonaTests', 'PersonaWidgets'])
+            self.assertNotIn('ComposerBannerCoordinator.swift', pbx)
+            self.assertNotIn('ComposerBannerCoordinatorTests.swift', pbx)
             copy = pbx.split('/* Begin PBXCopyFilesBuildPhase section */', 1)[1].split(
                 '/* End PBXCopyFilesBuildPhase section */', 1)[0]
             for required in ('PersonaWidgets', 'PersonaNotify'):
@@ -377,11 +391,12 @@ class AppleOfflineProjectTests(unittest.TestCase):
                 self.assertNotIn(excluded, copy)
             self.assertIn('TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Persona.app/Persona";', pbx)
             self.assertIn('BUNDLE_LOADER = "$(TEST_HOST)";', pbx)
-            host = {Path(source).name for source in compiled_sources(project, 'Persona')}
+            objects = project_objects(project)
+            host = {Path(source).name for source in compiled_sources(objects, 'Persona')}
             for name in ('ExtensionChartV17', 'ExtensionComponents', 'DataChart'):
                 self.assertIn(f'{name}.swift', host)
             self.assertNotIn('ExtensionChartGeometry.swift', host)
-            tests = {Path(source).name for source in compiled_sources(project, 'PersonaTests')}
+            tests = {Path(source).name for source in compiled_sources(objects, 'PersonaTests')}
             self.assertIn('DataChartSelectionTests.swift', tests)
             self.assertNotIn('ExtensionChartGeometryTests.swift', tests)
             scheme = (project / 'xcshareddata/xcschemes/PersonaOfflineUnitTests.xcscheme').read_text()
@@ -395,7 +410,12 @@ class AppleOfflineProjectTests(unittest.TestCase):
             generated_terminal = subprocess.run(generate_offline, env=environment, capture_output=True,
                                                 text=True, timeout=60)
             self.assertEqual(generated_terminal.returncode, 0, generated_terminal.stdout + generated_terminal.stderr)
-            self.assertEqual(compiled_sources(project, 'PersonaTests'), ['TerminalGridTests.swift'])
+            objects = project_objects(project)
+            self.assertEqual(compiled_sources(objects, 'PersonaTests'), ['TerminalGridTests.swift'])
+            chat_hosts = sorted(obj['name'] for obj in objects.values() if obj['isa'] == 'PBXNativeTarget'
+                                for ref in obj.get('packageProductDependencies', [])
+                                if objects[ref].get('productName') == 'PersonaChat')
+            self.assertEqual(chat_hosts, ['Persona'])
             whole_project = root / 'source/apple/Persona.xcodeproj'
             generated_whole = subprocess.run(['xcodegen', 'generate', '--spec',
                                               str(root / 'source/apple/project.yml'), '--project-root',

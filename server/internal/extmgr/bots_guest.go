@@ -11,9 +11,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/botport"
+	"github.com/nwverse/persona/server/internal/capabilitywire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/extmgr/botguard"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -50,9 +52,9 @@ func (h *Manager) botGuestMessage(api botport.Client, set FeishuBotSettings, ev 
 		h.saveBotSettingsLocked, func(run func()) { run() })
 }
 
-// programGuest is botGuestMessage for what the channel's program hands over, once its owner was asked for. own saves settings
+// programGuest is botGuestMessage for what the channel's program hands over, once its owner was asked for. hold fences settings
 // as the owner the program was started under.
-func (h *Manager) programGuest(m wire.ChannelMessage, own func(context.Context, map[string]any) error) error {
+func (h *Manager) programGuest(m wire.ChannelMessage, hold *capabilitywire.Hold) error {
 	b := &h.bots
 	b.mu.Lock()
 	err := h.loadBotsLocked(context.Background())
@@ -65,7 +67,9 @@ func (h *Manager) programGuest(m wire.ChannelMessage, own func(context.Context, 
 		return err
 	}
 	return h.takeGuest(nil, m, func() error {
-		return h.putBotSettingsLocked(func(ctx context.Context) error { return own(ctx, map[string]any{botSettingsKey: b.set}) })
+		return h.putBotSettingsLocked(func(ctx context.Context) error {
+			return capabilitywire.SaveAsOwner(ctx, h.store, hold, map[string]any{botSettingsKey: b.set})
+		})
 	}, func(run func()) { go run() })
 }
 
@@ -94,6 +98,10 @@ func (h *Manager) takeGuest(api botport.Client, m wire.ChannelMessage, save func
 	}
 	var err error
 	if why == "" {
+		if api == nil {
+			src.Generation = b.owner.Generation
+			src.AccessRevision = set.GroupAccess.Revision
+		}
 		err = h.saveGuestSourceLocked(src, save)
 	}
 	b.mu.Unlock()
@@ -216,10 +224,18 @@ func (h *Manager) useGuestReply(api botport.Client, id string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	src := h.guestSource(id, b.clock().UTC())
-	if src == nil || src.Ended != "" || !b.acceptBotEventLocked(api, "") || !b.set.guestReplyAllowed(*src) {
+	if src == nil || src.Ended != "" || !b.set.guestReplyAllowed(*src) {
 		return false
 	}
 	limit := botSourceReplies
+	if src.Generation != 0 {
+		if api != nil || !b.loaded || !b.set.Enabled || b.owner.Generation != src.Generation || b.owner.Owner != capabilitywire.OwnerExtension {
+			return false
+		}
+		limit = 1
+	} else if !b.acceptBotEventLocked(api, "") {
+		return false
+	}
 	if src.Document != nil {
 		limit = 1 // Drive has no reply idempotency key.
 	}
@@ -227,7 +243,15 @@ func (h *Manager) useGuestReply(api botport.Client, id string) bool {
 		return false
 	}
 	src.Replies++
-	if err := h.saveBotSettingsLocked(); err != nil {
+	save := h.saveBotSettingsLocked
+	if src.Generation != 0 {
+		save = func() error {
+			return h.putBotSettingsLocked(func(ctx context.Context) error {
+				return capabilitywire.SaveAsOwner(ctx, h.store, botport.ChannelHold(channel.Feishu, src.Generation), map[string]any{botSettingsKey: b.set})
+			})
+		}
+	}
+	if err := save(); err != nil {
 		src.Replies--
 		return false
 	}
@@ -277,7 +301,11 @@ func (h *Manager) guestText(ctx context.Context, api botport.Client, id, chatID,
 	text = botcard.GuestSafeText(text, h.hubHosts())
 	var posted string
 	var err error
-	if found.Document != nil {
+	if found.Generation != 0 {
+		var out channel.SendResult
+		out, err = h.channelSendPiece(ctx, channel.Feishu, channel.SendParams{Ref: botGuestKeyPrefix + id, ReplyTo: string(found.MessageID), Text: text, Kind: channel.OutAnswer}, proto.ToneCardRef{})
+		posted = out.MessageID
+	} else if found.Document != nil {
 		posted, err = api.ReplyDocumentComment(ctx, *found.Document, text)
 	} else {
 		posted, err = api.Reply(ctx, string(found.MessageID), botcard.TypeText, botcard.TextContent(text), botGuestKeyPrefix+id, found.InThread)
@@ -294,7 +322,7 @@ func (s FeishuBotSettings) guestReplyAllowed(src assistantwire.FeishuGuestSource
 	if src.Document != nil {
 		return s.Owner != nil && s.Owner.OpenID == string(src.Sender)
 	}
-	return s.guestAccess(string(src.Sender), string(src.ChatID)) == ""
+	return s.guestAccess(string(src.Sender), string(src.ChatID)) == "" && (src.Generation == 0 || s.GroupAccess.Revision == src.AccessRevision)
 }
 
 // guestCotCreate is feishu.cot_create with guest set: one agent message, under the trigger.

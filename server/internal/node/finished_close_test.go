@@ -75,8 +75,8 @@ func TestFinishedHerdrTerminalLooksAgainAfterCapture(t *testing.T) {
 				"foreground_processes": []any{map[string]any{"pid": 1234, "name": "vim", "argv0": "vim"}},
 			}})
 		},
-		"viewer of the pane":    func(n *Node, _ *fakeHerdr) { n.setTermStream(panePrefix+"w1:p1", newTestStream(func() {}, nil)) },
-		"viewer of the session": func(n *Node, _ *fakeHerdr) { n.setTermStream(sidA, newTestStream(func() {}, nil)) },
+		"viewer of the pane":    func(n *Node, _ *fakeHerdr) { n.terms.Set(panePrefix+"w1:p1", newTestStream(func() {}, nil)) },
+		"viewer of the session": func(n *Node, _ *fakeHerdr) { n.terms.Set(sidA, newTestStream(func() {}, nil)) },
 		"Codex start":           func(n *Node, _ *fakeHerdr) { markStarting(n, "w1:p1") },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -253,6 +253,26 @@ func TestFinishedHerdrTerminalSavesTailBeforeClose(t *testing.T) {
 	}
 }
 
+// What a finished terminal still shows is lost with its pane: while the tail cannot be saved, the pane stays.
+func TestFinishedHerdrTerminalKeepsPaneWhenTailSaveFails(t *testing.T) {
+	n, f, _ := keptAgent(t)
+	n.dir = t.TempDir()
+	f.setScreen("w1:p1", "terminal tail")
+	inTheWay := filepath.Join(n.dir, "finished-terminal-tails")
+	writeFile(t, inTheWay, "")
+	t0 := time.Now()
+	staysOpen(t, n, f, t0, 0, testGrace)
+	if !slices.ContainsFunc(f.trace("pane.read"), func(call string) bool { return strings.Contains(call, `"source":"recent"`) }) {
+		t.Fatal("the round never came to saving the tail")
+	}
+	if err := os.Remove(inTheWay); err != nil {
+		t.Fatal(err)
+	}
+	if got := rounds(t, n, t0, 2*testGrace); len(got[0]) != 1 {
+		t.Fatalf("with the tail saved the round closed %q", got)
+	}
+}
+
 // zshInFront answers pane.process_info with a login zsh alone in front.
 func zshInFront(f *fakeHerdr) {
 	f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"foreground_processes": []any{
@@ -335,10 +355,10 @@ func TestFinishedTerminalLeavesBusyPanes(t *testing.T) {
 				map[string]any{"pid": 1, "name": "zsh", "argv0": "-zsh"}, map[string]any{"pid": 2, "name": "vim", "argv0": "vim"}}}})
 		}},
 		{"watched", func(n *Node, f *fakeHerdr, cwd string) {
-			n.setTermStream(panePrefix+"w1:p1", newTestStream(func() {}, nil))
+			n.terms.Set(panePrefix+"w1:p1", newTestStream(func() {}, nil))
 		}},
 		{"watched by session", func(n *Node, f *fakeHerdr, cwd string) {
-			n.setTermStream(sidA, newTestStream(func() {}, nil))
+			n.terms.Set(sidA, newTestStream(func() {}, nil))
 		}},
 		{"kept for a retry", func(n *Node, f *fakeHerdr, cwd string) {
 			n.mu.Lock()

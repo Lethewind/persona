@@ -3,6 +3,7 @@ package kb
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"math/bits"
 	"slices"
 	"strings"
@@ -186,6 +187,16 @@ func fileMayContainTerm(p *v2Parsed, term string) bool {
 	return p.lowerBuf != "" && strings.Contains(p.lowerBuf, term)
 }
 
+func fileMayContainNormalTerm(p *v2Parsed, term string) bool {
+	if strings.Contains(p.raw, term) {
+		return true
+	}
+	if p.lowerBuf != "" && strings.Contains(p.lowerBuf, term) {
+		return true
+	}
+	return p.normBuf != "" && strings.Contains(p.normBuf, term)
+}
+
 // fileMayContainEach reports whether every term appears in p.raw or p.lowerBuf.
 // Unlike fileMayContainAll (sound only for single-line matches), multi-line
 // proximity matches can pair a case-folded line in p.lowerBuf with a lowercase
@@ -354,7 +365,13 @@ func (e *Engine) searchHybrid(ctx context.Context, epoch uint64, report searchRe
 			if x.nearby(stage.ws) {
 				for _, f := range x.files {
 					if f.first != f.end && fileMayContainEach(f.parsed, stage.ws) {
-						stage.scanText(f.rel, newFindText(f.parsed.stat, f.parsed.raw), true)
+						var ft *findText
+						if f.parsed.lowerBuf == "" {
+							ft = &findText{stat: f.parsed.stat, raw: f.parsed.raw, same: true}
+						} else {
+							ft = newFindText(f.parsed.stat, f.parsed.raw)
+						}
+						stage.scanText(f.rel, ft, true)
 					}
 				}
 			}
@@ -383,14 +400,27 @@ func (e *Engine) searchHybrid(ctx context.Context, epoch uint64, report searchRe
 	// Compare disk and memory hits on the same scale. A literal hit on
 	// disk must outrank an inferred alias, regardless of the day's age.
 	diskDay := false
-	for i := range hits {
-		if strict {
+	if strict {
+		for i := range hits {
 			if hits[i].kind == KindChat && strings.Contains(hits[i].Path, "/messages/") {
 				diskDay = true
 			}
 			hits[i].Score = 1
-		} else {
-			hits[i].Score = float64(hits[i].WordHits) / (rrfK + 1)
+		}
+	} else if len(hits) > 0 {
+		slices.SortStableFunc(hits, compareHits)
+		rank := 1
+		for i := range hits {
+			if i > 0 && (hits[i-1].WordHits != hits[i].WordHits || hits[i-1].WindowHits != hits[i].WindowHits) {
+				rank = i + 1
+			}
+			w := min(hits[i].WordHits, max(1, len(relaxed)))
+			if w <= 1 {
+				hits[i].Score = 1.0 / (rrfK + float64(rank))
+			} else {
+				capped := min(w, min(4, max(2, len(relaxed))))
+				hits[i].Score = float64(capped) / (rrfK + float64(rank))
+			}
 		}
 	}
 	hits = x.appendMatches(hits, scores, relaxed, diskDay, max(3, limit/8), coverage)
@@ -438,6 +468,16 @@ func (x *v2Snapshot) appendMatches(hits []tieredHit, scores v2ScoreSet, relaxed 
 		id, overlap int
 		score       float64
 	}
+	normalRelaxed, normalChanged := v2NormalizeTermsChecked(relaxed)
+	rowOverlap := func(id int) int {
+		overlap := countWordHits(x.rowLower(id), relaxed)
+		if normalChanged || x.rowLine(id).flags&v2FlagNormDiff != 0 {
+			if n := countWordHits(x.rowNormal(id), normalRelaxed); n > overlap {
+				overlap = n
+			}
+		}
+		return overlap
+	}
 	top := make([]match, 0, capPerEntity)
 	offer := func(id int, score float64, f *v2File, day bool) {
 		coverage.match(f.rel, f.metadata())
@@ -459,7 +499,7 @@ func (x *v2Snapshot) appendMatches(hits []tieredHit, scores v2ScoreSet, relaxed 
 				if score == worst.score && worst.overlap >= len(relaxed) {
 					return
 				}
-				overlap = countWordHits(x.rowLower(id), relaxed)
+				overlap = rowOverlap(id)
 				if score == worst.score && overlap <= worst.overlap {
 					return
 				}
@@ -478,7 +518,7 @@ func (x *v2Snapshot) appendMatches(hits []tieredHit, scores v2ScoreSet, relaxed 
 			return
 		}
 		if !dayStrict {
-			overlap = countWordHits(x.rowLower(id), relaxed)
+			overlap = rowOverlap(id)
 		}
 		m := match{id: id, overlap: overlap, score: score}
 		top = append(top, m)
@@ -910,12 +950,21 @@ func (x *v2Snapshot) rank(raw string, relaxed []string, exact []int, strict bool
 	lex := x.ensureLex()
 	lexHits := lex.scores(terms, 1)
 	graphHits := x.ensureGraph().scores(q)
+	compounds := v2CompoundTokens(raw)
+	var compoundHits []v2Rank
+	if len(compounds) > 0 {
+		compoundHits = x.rankSubstrings(compounds)
+	}
+	var relaxedHits []v2Rank
+	if len(relaxed) > 1 {
+		relaxedHits = x.rankSubstrings(v2NormalizeTerms(relaxed))
+	}
 
 	var scores v2ScoreSet
-	if len(lexHits) >= len(x.rows)/8 && len(x.rows) >= 256 {
+	if (len(lexHits)+len(relaxedHits)) >= len(x.rows)/8 && len(x.rows) >= 256 {
 		scores.dense = make([]float64, len(x.rows))
 	} else {
-		scores.sparse = make(map[int]float64, len(lexHits)+len(graphHits))
+		scores.sparse = make(map[int]float64, len(lexHits)+len(graphHits)+len(compoundHits)+len(relaxedHits))
 	}
 	add := func(hits []v2Rank) {
 		rank := 1
@@ -928,25 +977,19 @@ func (x *v2Snapshot) rank(raw string, relaxed []string, exact []int, strict bool
 	}
 	add(lexHits)
 	add(graphHits)
-	// Substrings of an identifier can be valid even without a word posting.
-	if len(relaxed) > 1 {
-		const subScore = 1 / (rrfK + 1)
-		for _, term := range relaxed {
-			for i := range x.files {
-				f := &x.files[i]
-				if f.first == f.end {
-					continue
-				}
-				p := f.parsed
-				if !fileMayContainTerm(p, term) {
-					continue
-				}
-				for id := f.first; id < f.end; id++ {
-					if strings.Contains(p.lineLower(int(x.rows[id].lineIdx)), term) {
-						scores.add(id, subScore)
-					}
-				}
+	add(compoundHits)
+	if len(relaxedHits) > 0 {
+		rank := 1
+		for i, h := range relaxedHits {
+			if i > 0 && relaxedHits[i-1].score != h.score {
+				rank = i + 1
 			}
+			matched := int(h.score) / 8
+			scale := 0.5
+			if matched >= 2 {
+				scale = float64(min(matched, 4) - 1)
+			}
+			scores.add(h.id, scale/(rrfK+float64(rank)))
 		}
 	}
 	// For unsegmented text a paraphrase may break every bigram.
@@ -961,7 +1004,19 @@ func (x *v2Snapshot) rank(raw string, relaxed []string, exact []int, strict bool
 	}
 	slices.Sort(chars)
 	if chars = slices.Compact(chars); len(chars) > 2 {
-		add(lex.scores(chars, 2))
+		charHits := lex.scores(chars, 2)
+		hasStrong := len(lexHits) > 0 || len(graphHits) > 0 || len(compoundHits) > 0 || len(relaxedHits) > 0
+		filterCharsOnly := len(q.terms) >= 3 && hasStrong
+		rank := 1
+		for i, h := range charHits {
+			if i > 0 && charHits[i-1].score != h.score {
+				rank = i + 1
+			}
+			if filterCharsOnly && scores.get(h.id) == 0 {
+				continue
+			}
+			scores.add(h.id, 1/(rrfK+float64(rank)))
+		}
 	}
 	// A visible heading provides context only inside its own summary.
 	chatRarity := x.ensureChatRarity()
@@ -981,7 +1036,7 @@ func (x *v2Snapshot) rank(raw string, relaxed []string, exact []int, strict bool
 					continue
 				}
 				if isChat {
-					sc *= chatRarity[id]
+					sc *= 1 + 0.002*(chatRarity[id]-1)
 					dense[id] = sc
 				}
 				if isDerived && strings.HasPrefix(x.rowText(id), "# ") {
@@ -993,7 +1048,7 @@ func (x *v2Snapshot) rank(raw string, relaxed []string, exact []int, strict bool
 		for id, score := range scores.sparse {
 			f := x.rowFile(id)
 			if len(chatRarity) > 0 && strings.HasPrefix(f.rel, KindChat+"/") {
-				score *= chatRarity[id]
+				score *= 1 + 0.002*(chatRarity[id]-1)
 				scores.sparse[id] = score
 			}
 			if strings.HasPrefix(x.rowText(id), "# ") && searchLayerOf(f.rel) == layerDerived {
@@ -1002,11 +1057,277 @@ func (x *v2Snapshot) rank(raw string, relaxed []string, exact []int, strict bool
 		}
 	}
 	for f, score := range titles {
+		hasBodyHit := false
 		for i := f.first; i < f.end; i++ {
-			if !strings.HasPrefix(x.rowText(i), "#") {
-				scores.add(i, score)
+			if !strings.HasPrefix(x.rowText(i), "#") && scores.get(i) > 0 {
+				hasBodyHit = true
+				break
+			}
+		}
+		if hasBodyHit {
+			bonus := 0.25 * score
+			for i := f.first; i < f.end; i++ {
+				if !strings.HasPrefix(x.rowText(i), "#") && scores.get(i) > 0 {
+					scores.add(i, bonus)
+				}
+			}
+			continue
+		}
+		for i := f.first; i < f.end; i++ {
+			if !strings.HasPrefix(x.rowText(i), "# ") {
+				continue
+			}
+			hs := scores.get(i)
+			if hs <= 0 {
+				continue
+			}
+			bonus := 0.25 * hs
+			for j := i + 1; j < f.end; j++ {
+				txt := x.rowText(j)
+				if strings.HasPrefix(txt, "#") {
+					break
+				}
+				if strings.TrimSpace(txt) != "" {
+					scores.add(j, bonus)
+					break
+				}
 			}
 		}
 	}
 	return scores
+}
+
+func v2IsASCIILowerBytes(s string) bool {
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= utf8.RuneSelf || (b >= 'A' && b <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+func v2NormalizeTermsChecked(terms []string) ([]string, bool) {
+	for i, t := range terms {
+		if v2IsASCIILowerBytes(t) {
+			continue
+		}
+		nt := v2Normalize(t)
+		if nt == t {
+			continue
+		}
+		out := make([]string, 0, len(terms))
+		out = append(out, terms[:i]...)
+		if nt != "" && !slices.Contains(out, nt) {
+			out = append(out, nt)
+		}
+		for _, rest := range terms[i+1:] {
+			nr := v2Normalize(rest)
+			if nr != "" && !slices.Contains(out, nr) {
+				out = append(out, nr)
+			}
+		}
+		return out, true
+	}
+	return terms, false
+}
+
+func v2NormalizeTerms(terms []string) []string {
+	out, _ := v2NormalizeTermsChecked(terms)
+	return out
+}
+
+func v2CompoundTokens(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	hasTrigger := false
+	hasNonASCII := false
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if b >= utf8.RuneSelf {
+			hasNonASCII = true
+			break
+		}
+		switch b {
+		case '_', '/', '.', '-', ':':
+			hasTrigger = true
+		}
+	}
+	if !hasNonASCII && !hasTrigger {
+		return nil
+	}
+	normal := v2Normalize(raw)
+	if normal == "" {
+		return nil
+	}
+	var out []string
+	add := func(tok string) {
+		if tok != "" && !slices.Contains(out, tok) {
+			out = append(out, tok)
+		}
+	}
+	isCompoundDelim := func(r rune) bool {
+		switch r {
+		case '_', '/', '.', '-', ':':
+			return true
+		}
+		return false
+	}
+	isSentenceEdge := func(r rune) bool {
+		switch r {
+		case ',', ';', '!', '?', '(', ')', '[', ']', '{', '}', '<', '>', '"', '\'':
+			return true
+		}
+		return false
+	}
+	qualifies := func(tok string) bool {
+		hasDelim := false
+		hasCJK := false
+		hasASCIIAlnum := false
+		alnumCount := 0
+		for _, r := range tok {
+			if isCompoundDelim(r) {
+				hasDelim = true
+				continue
+			}
+			if isCJKRune(r) {
+				hasCJK = true
+				alnumCount++
+				continue
+			}
+			if r < utf8.RuneSelf && v2ASCIIAlnum[r] {
+				hasASCIIAlnum = true
+				alnumCount++
+				continue
+			}
+			if unicode.IsLetter(r) || unicode.IsNumber(r) {
+				alnumCount++
+			}
+		}
+		return alnumCount >= 2 && (hasDelim || (hasCJK && hasASCIIAlnum))
+	}
+	var start int
+	inSeg := false
+	flush := func(end int) {
+		if !inSeg {
+			return
+		}
+		inSeg = false
+		seg := strings.TrimRight(strings.TrimFunc(normal[start:end], isSentenceEdge), ".:")
+		if seg == "" {
+			return
+		}
+		if qualifies(seg) {
+			add(seg)
+		}
+		subStart := -1
+		for i, r := range seg {
+			if isCJKRune(r) {
+				if subStart >= 0 {
+					sub := strings.TrimRight(strings.TrimFunc(seg[subStart:i], isSentenceEdge), ".:")
+					if qualifies(sub) {
+						add(sub)
+					}
+					subStart = -1
+				}
+			} else if subStart < 0 {
+				subStart = i
+			}
+		}
+		if subStart > 0 {
+			sub := strings.TrimRight(strings.TrimFunc(seg[subStart:], isSentenceEdge), ".:")
+			if qualifies(sub) {
+				add(sub)
+			}
+		}
+	}
+	for i, r := range normal {
+		if isCJKQuerySeparator(r) {
+			flush(i)
+			continue
+		}
+		if !inSeg {
+			start = i
+			inSeg = true
+		}
+	}
+	flush(len(normal))
+	return out
+}
+
+func v2RowFieldWeight(f *v2File, normal string, terms []string) int {
+	p := f.parsed
+	if p.isJSON && len(normal) > 0 && (normal[0] == '{' || normal[0] == '"') {
+		if normal[0] == '{' {
+			var fields struct {
+				Title, Name, Summary, Minutes string
+				OneLine                       string `json:"one_line"`
+			}
+			if json.Unmarshal([]byte(normal), &fields) == nil {
+				if hasAny(v2Normalize(fields.Title), terms) || hasAny(v2Normalize(fields.Name), terms) {
+					return 4
+				}
+				if hasAny(v2Normalize(fields.Summary), terms) || hasAny(v2Normalize(fields.Minutes), terms) || hasAny(v2Normalize(fields.OneLine), terms) {
+					return 2
+				}
+				return 1
+			}
+		}
+		key, _, _ := strings.Cut(normal, ":")
+		switch strings.TrimSpace(key) {
+		case `"title"`, `"name"`:
+			return 4
+		case `"summary"`, `"minutes"`, `"one_line"`:
+			return 2
+		}
+		return 1
+	}
+	if len(normal) > 0 && normal[0] == '#' && strings.HasPrefix(strings.TrimLeft(normal, "#"), " ") {
+		return 4
+	}
+	if p.baseField == v2LexSummary {
+		return 2
+	}
+	return 1
+}
+
+func (x *v2Snapshot) rankSubstrings(terms []string) []v2Rank {
+	if len(terms) == 0 || len(x.rows) == 0 {
+		return nil
+	}
+	var hits []v2Rank
+	var active []string
+	for i := range x.files {
+		f := &x.files[i]
+		if f.first == f.end {
+			continue
+		}
+		p := f.parsed
+		active = active[:0]
+		for _, term := range terms {
+			if fileMayContainNormalTerm(p, term) {
+				active = append(active, term)
+			}
+		}
+		if len(active) == 0 {
+			continue
+		}
+		for id := f.first; id < f.end; id++ {
+			normal := p.lineNormal(int(x.rows[id].lineIdx))
+			matched := 0
+			for _, term := range active {
+				if strings.Contains(normal, term) {
+					matched++
+				}
+			}
+			if matched == 0 {
+				continue
+			}
+			w := v2RowFieldWeight(f, normal, active)
+			hits = append(hits, v2Rank{id: id, score: float64(matched*8 + w)})
+		}
+	}
+	sortV2(hits)
+	return hits
 }

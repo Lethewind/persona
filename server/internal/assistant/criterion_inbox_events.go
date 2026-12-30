@@ -29,7 +29,7 @@ func (s *Service) observeCriterionInboxEvents(ctx context.Context, items []*reco
 		}
 		url := it.Connector.URL
 		if url == "" {
-			url = firstPRURL(it)
+			url = s.firstPRURL(it)
 		}
 		if url == "" {
 			continue
@@ -60,8 +60,8 @@ func (s *Service) observeCriterionInboxEvents(ctx context.Context, items []*reco
 	}
 }
 
-func firstPRURL(it *record.InboxItem) string {
-	prs, _, _ := extractInboxTaskURLs(it)
+func (s *Service) firstPRURL(it *record.InboxItem) string {
+	prs, _, _ := s.inboxLinks().Subject(it).TaskURLs(false)
 	if len(prs) > 0 {
 		return prs[0]
 	}

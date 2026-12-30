@@ -34,6 +34,7 @@ PACKAGES = {
     "PersonaClientInfo": {"path": "Packages/PersonaClientInfo"},
     "PersonaAppCore": {"path": "Packages/PersonaAppCore"},
     "PersonaSettings": {"path": "Packages/PersonaSettings"},
+    "PersonaChat": {"path": "Packages/PersonaChat"},
     "PersonaCore": {"path": "Packages/PersonaCore"},
     "PersonaTerminalVT": {"path": "Packages/PersonaTerminalVT"},
     "PersonaScreenKit": {"path": "Packages/PersonaScreenKit"},
@@ -95,6 +96,7 @@ DEPENDENCIES = {
         {"package": "PersonaAppCore"},
         # The host renders charts; the geometry suite runs in SwiftPM, not in PersonaTests.
         {"package": "PersonaSettings"},
+        {"package": "PersonaChat"},
         {"target": "PersonaWidgets"},
         {"target": "PersonaNotify"},
         *({"package": name} for name in (

@@ -185,7 +185,7 @@ func claudeDesktopProjectRoot(cwd string, projects map[string]string) string {
 // environments keep their own identities even when several of them use the same directory.
 func claudeDesktopDirectoryProject(root, home string) (id, name string) {
 	rows := []proto.Session{{Agent: "claude", SourceKind: proto.SourceClaudeDesktop, RepoRoot: root}}
-	placeClaudeDesktop(rows, nil, home)
+	desktop.Listing{}.Place(rows, home, physicalRoot)
 	return rows[0].SpaceID, rows[0].SpaceName
 }
 

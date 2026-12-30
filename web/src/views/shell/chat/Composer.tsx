@@ -24,7 +24,7 @@ import {
   resolvePinnedComposerSavedPrompts,
   type PinnedSavedPromptAction,
 } from "../../chat/composer-saved-prompt-placements";
-import { LOOP_TEXT, loopHint } from "../../../lib/loop-command";
+import { isLoopDraft, LOOP_TEXT } from "../../../lib/loop-command";
 import { credentialOwner } from "../../../lib/api";
 import { registerSignInPreserver } from "../../../lib/sign-in-preservation";
 import { baseName } from "../../../lib/format";
@@ -103,6 +103,8 @@ const AssistantComposerPanel = lazyPage(() => import("../../chat/AssistantCompos
 const ComposerPinnedTool = lazyPage(() => import("./ComposerPinnedTool").then((m) => m.ComposerPinnedTool));
 // The quote tray and its labels only load for a draft that has a quote or comment.
 const QuoteBars = lazyPage(() => import("../../chat/ComposerQuoteBars").then((m) => m.QuoteBars));
+// What a /loop draft will do, in words, loads with the first such draft.
+const loopHintModule = onDemand(() => import("../../../lib/loop-hint"));
 const composerOverlays = onDemand(() => import("../../chat/ComposerOverlays"));
 const loadComposerOverlays = composerOverlays.load;
 let imageScaleMod: Promise<typeof import("../../../lib/image-scale")> | undefined;
@@ -1062,7 +1064,9 @@ function ComposerBody({
   const query = leadingSlashQuery ?? (inlineSlashToken ? inlineSlashToken.query.toLowerCase() : null);
   const commandSlash = leadingSlashQuery !== null;
   // A /loop draft gets a line under the box saying what it will do (only where the menu offers /loop: Claude agents).
-  const loop = commands.some((c) => c.text === LOOP_TEXT) ? loopHint(draft) : null;
+  const loopDraft = isLoopDraft(draft) && commands.some((c) => c.text === LOOP_TEXT);
+  const loopHints = loopHintModule.useModule(loopDraft);
+  const loop = loopDraft ? loopHints?.loopHint(draft) : null;
   // Keep bare "/" focused on commands; a non-empty "/<keyword>" also matches against the active skill catalog.
   const slashSkillActive = Boolean(mention?.skills) && hasSlashSkillQuery(query);
   // A menu already open stays through a composition; none opens in the middle of one (it would cover the candidates).

@@ -39,7 +39,7 @@ the raw `llvm-readelf` output.
   Pinned input archives remain available for offline compilation. Each artifact family keeps its newest
   three content keys.
 - `PERSONA_TERMINAL_VT_OFFLINE=1` disables downloads. The build fails on a missing or invalid input archive.
-- `PERSONA_TERMINAL_VT_JOBS` accepts `1` or `2` and defaults to `2`.
+- `PERSONA_TERMINAL_VT_JOBS` accepts an integer from `1` through `16` and defaults to `2`.
 - Build staging uses `TMPDIR` when set and the ignored build directory otherwise.
   When set, use a writable `TMPDIR` for the run.
 

@@ -63,7 +63,7 @@ func TestPressChatVerification(t *testing.T) {
 	host := &pressHost{result: wire.ChannelPressResult{Status: "answered"}}
 	id := &fakeIdentity{owner: testOwnerOpenID, ownerChat: "oc_dm", groups: map[string]bool{}}
 	s := buildService(t, feishu, newFakeRecords(), host)
-	s.cfg.identity = id
+	s.cfg.identity = id.read
 
 	value := map[string]any{"token": "t", "action": "allow"}
 
@@ -83,12 +83,12 @@ func TestPressChatVerification(t *testing.T) {
 		t.Fatalf("disabled group press must not reach host, calls = %d", len(host.calls))
 	}
 
-	// A group the host enables is allowed.
+	// Enabling a group allows conversations, never approval presses.
 	id.groups["oc_group_1"] = true
 	if _, err := s.handlePayload(context.Background(), cardEventChat(value, testOwnerOpenID, "om3", "oc_group_1")); err != nil {
 		t.Fatal(err)
 	}
-	if len(host.calls) != 2 {
+	if len(host.calls) != 1 {
 		t.Fatalf("enabled group press calls = %d", len(host.calls))
 	}
 }

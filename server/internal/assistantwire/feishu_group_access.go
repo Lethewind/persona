@@ -145,15 +145,18 @@ type FeishuCommentTarget struct {
 // FeishuGuestSource is one guest trigger, kept with the bot's settings: each may get one reply, under its own message. The
 // ids only: never a name, never the words. They are not among the owner's sources, which are capped and kept for 90 days.
 type FeishuGuestSource struct {
-	ID        FeishuGuestID        `json:"id"`
-	ChatID    FeishuChatID         `json:"chat_id"`
-	MessageID ChatMessageID        `json:"message_id"` // the trigger: the reply's only parent
-	Conv      string               `json:"conv"`       // thread id, else root id, else message id
-	Document  *FeishuCommentTarget `json:"document,omitempty"`
-	InThread  bool                 `json:"in_thread,omitempty"`
-	Sender    FeishuOpenID         `json:"sender"`
-	At        time.Time            `json:"at"`
-	Replies   int                  `json:"replies,omitempty"`
-	Cot       bool                 `json:"cot,omitempty"`   // its one agent message was created
-	Ended     string               `json:"ended,omitempty"` // posted | failed | no_reply | expired
+	// Saved only in the host's guest_sources. A turn cannot outlive its authorization.
+	AccessRevision int64                `json:"access_revision,omitempty"`
+	Generation     int64                `json:"generation,omitempty"`
+	ID             FeishuGuestID        `json:"id"`
+	ChatID         FeishuChatID         `json:"chat_id"`
+	MessageID      ChatMessageID        `json:"message_id"` // the trigger: the reply's only parent
+	Conv           string               `json:"conv"`       // thread id, else root id, else message id
+	Document       *FeishuCommentTarget `json:"document,omitempty"`
+	InThread       bool                 `json:"in_thread,omitempty"`
+	Sender         FeishuOpenID         `json:"sender"`
+	At             time.Time            `json:"at"`
+	Replies        int                  `json:"replies,omitempty"`
+	Cot            bool                 `json:"cot,omitempty"`   // its one agent message was created
+	Ended          string               `json:"ended,omitempty"` // posted | failed | no_reply | expired
 }

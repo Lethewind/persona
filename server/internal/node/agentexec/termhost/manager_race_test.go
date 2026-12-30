@@ -28,7 +28,7 @@ func TestTerminalControlErrorDiscardsBufferedFrames(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		d := newTestTermDeps("")
+		d := newTestTerminals("")
 		var mu sync.Mutex
 		var frames []string
 		d.onFrame = func(ev recordedTermEvent) {
@@ -37,7 +37,7 @@ func TestTerminalControlErrorDiscardsBufferedFrames(t *testing.T) {
 			frames = append(frames, string(raw))
 			mu.Unlock()
 		}
-		m := NewManager(d)
+		m := d.manager()
 
 		wantErr := errors.New("control startup failed")
 		ctlr := &failingTermController{
@@ -78,7 +78,7 @@ func TestControlLoopNoFramesOrSendCallsAfterTerminalEndOnLeaseExpiry(t *testing.
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		d := newTestTermDeps("")
+		d := newTestTerminals("")
 		var mu sync.Mutex
 		var events []string
 		var framesBeforeEnd []string
@@ -102,7 +102,7 @@ func TestControlLoopNoFramesOrSendCallsAfterTerminalEndOnLeaseExpiry(t *testing.
 			ended.Store(true)
 			endOnce.Do(func() { close(endSeen) })
 		}
-		m := NewManager(d)
+		m := d.manager()
 
 		sctx, scancel := context.WithCancel(ctx)
 		s := newLeasedStream(scancel, nil, NewSize(0, 0), 0, lease)
@@ -118,7 +118,7 @@ func TestControlLoopNoFramesOrSendCallsAfterTerminalEndOnLeaseExpiry(t *testing.
 			},
 		}
 		s.setControl(ctrl)
-		d.SetTermStream("s1", s)
+		d.streams.Set("s1", s)
 
 		firstFlushFrame := true
 		gate = newFrameGate(nil, func(f host.Frame) {
@@ -134,8 +134,7 @@ func TestControlLoopNoFramesOrSendCallsAfterTerminalEndOnLeaseExpiry(t *testing.
 				close(inFlushSend)
 				<-releaseFlushSend
 			}
-			rawJSON, _ := d.Marshal(map[string]any{"session_id": "s1", "data": f.Data})
-			d.NotifyTerminalFrame(rawJSON)
+			_ = m.link.peer.Notify(FrameEvent, map[string]any{"session_id": "s1", "data": f.Data})
 		})
 		gate.SetGap(gap)
 

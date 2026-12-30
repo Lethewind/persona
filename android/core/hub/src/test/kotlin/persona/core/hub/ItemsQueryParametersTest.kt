@@ -136,4 +136,47 @@ class ItemsQueryParametersTest {
         } catch (_: IllegalArgumentException) {
         }
     }
+
+    @Test fun includeBeforeClearEmitsParameterBeforeCursorAndPreservesFoldOptions() {
+        assertEquals(
+            listOf(
+                "lazy_images" to "1", "turns" to "2", "fold_work" to "1",
+                "include_before_clear" to "1", "before_seq" to "42",
+            ),
+            params(ItemsQuery(beforeSeq = 42, includeBeforeClear = true)),
+        )
+        assertEquals(
+            listOf(
+                "lazy_images" to "1", "turns" to "2", "fold_work" to "1",
+                "timeline_meta" to "1", "fold_classes" to "patrol_followup",
+                "include_before_clear" to "1", "before_seq" to "20",
+            ),
+            params(
+                ItemsQuery(
+                    beforeSeq = 20,
+                    timelineMeta = true,
+                    foldClasses = setOf(persona.core.contracts.generated.TimelineEntryClass.PatrolFollowup),
+                    includeBeforeClear = true,
+                ),
+            ),
+        )
+    }
+
+    @Test fun includeBeforeClearRequiresBeforeSeqAndRejectsLatestIncrementalOrRange() {
+        try {
+            ItemsQuery(includeBeforeClear = true)
+            throw AssertionError("expected require failure")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            ItemsQuery(afterSeq = 10, includeBeforeClear = true)
+            throw AssertionError("expected require failure")
+        } catch (_: IllegalArgumentException) {
+        }
+        try {
+            ItemsQuery(fromSeq = 1, throughSeq = 5, includeBeforeClear = true)
+            throw AssertionError("expected require failure")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
 }

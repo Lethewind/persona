@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/wireids"
 	"pgregory.net/rapid"
 )
@@ -63,7 +64,7 @@ func TestForwardsSkipsWhatTheOwnerWrote(t *testing.T) {
 		b.Publish(it.ID, it)
 	}
 	got := map[string]bool{}
-	for _, f := range NewLinker(b).Forwards("Alice", func(Subject) bool { return true }) {
+	for _, f := range ruledLinker(b).Forwards("Alice", func(Subject) bool { return true }) {
 		got[f.Item().ID] = true
 	}
 	if len(got) != 1 || !got["ext:mr881-ci"] {
@@ -81,9 +82,31 @@ func TestForwardsLeaveClaimedCIFailures(t *testing.T) {
 	} {
 		book.Publish(it.ID, it)
 	}
-	got := NewLinker(book).Forwards("", func(Subject) bool { return true })
+	got := ruledLinker(book).Forwards("", func(Subject) bool { return true })
 	if len(got) != 1 || got[0].Item().ID != "notified" {
 		t.Fatalf("%d items go to the task, want the connector's notification alone", len(got))
+	}
+}
+
+// Forwards runs while the items are held, so it reads the text of those that may go only.
+func TestForwardsReadsOnlyWhatMayGo(t *testing.T) {
+	done := time.Unix(1800000000, 0).UTC()
+	book := ledger.New(reachCore{}, nil, nil, nil, nil, nil, nil)
+	for _, it := range []*record.InboxItem{
+		{ID: "excluded", Source: "excluded", VisibilityExcluded: true},
+		{ID: "filed", Source: "filed", DoneAt: &done, DoneBy: "read"},
+		{ID: "own", Source: "own", Sender: "Alice"},
+		{ID: "open", Source: "open", Sender: "Bob"},
+	} {
+		book.Publish(it.ID, it)
+	}
+	var read []string
+	l := NewLinker(book, func(source string) (connectorwire.InboxSourceRules, bool) {
+		read = append(read, source)
+		return nil, false
+	})
+	if got := l.Forwards("Alice", func(Subject) bool { return true }); len(got) != 1 || !slices.Equal(read, []string{"open"}) {
+		t.Fatalf("%d items go, having read %v, want the open one alone", len(got), read)
 	}
 }
 
@@ -117,7 +140,7 @@ func forwardedOnce(tried map[[3]string]bool, denied string, rows ...*record.Inbo
 	for _, it := range rows {
 		b.Publish(it.ID, it)
 	}
-	l, to, got := NewLinker(b), map[string]string{}, map[string]string{}
+	l, to, got := ruledLinker(b), map[string]string{}, map[string]string{}
 	picked := l.Forwards("", func(s Subject) bool {
 		m, ok := idx.MatchForward(s, nil)
 		to[s.ID()] = m.TaskID()
@@ -262,7 +285,7 @@ func TestMentionCopiesPerRecipient(t *testing.T) {
 				if (err != nil) != store.failGet {
 					t.Fatal("unexpected read", err)
 				}
-				ForwardPerTask(NewLinker(book), "", &receipts, err == nil, func(s Subject) []ForwardMatch {
+				ForwardPerTask(ruledLinker(book), "", &receipts, err == nil, func(s Subject) []ForwardMatch {
 					return idx.Recipients(s, nil)
 				}, ForwardMatch.TaskID, func(f Forward, m ForwardMatch) bool {
 					return !blocked || m.TaskID() != "a" || f.Item().ID != other.ID
@@ -386,7 +409,7 @@ func mentionDeliveryCounts(t *testing.T, rows ...*record.InboxItem) func() [2]in
 	var counts [2]int
 	tasks := []string{"a", "b"}
 	return func() [2]int {
-		ForwardPerTask(NewLinker(book), "", &receipts, true, func(Subject) []int { return []int{0, 1} },
+		ForwardPerTask(ruledLinker(book), "", &receipts, true, func(Subject) []int { return []int{0, 1} },
 			func(i int) string { return tasks[i] }, func(Forward, int) bool { return true }, func(f Forward, i int) {
 				it, task := f.Item(), tasks[i]
 				ok, _, err := receipts.Claim(t.Context(), nil, it.ID, task, it.Last, tasks...)
@@ -468,7 +491,7 @@ func TestMentionDeliveryProperty(t *testing.T) {
 					}
 					tried[i] = true
 				}
-				ForwardPerTask(NewLinker(book), "", &receipts, !unread, func(s Subject) []int {
+				ForwardPerTask(ruledLinker(book), "", &receipts, !unread, func(s Subject) []int {
 					var ids []int
 					for i := range tasks {
 						if matches[s.ID()]&(1<<i) != 0 {

@@ -82,6 +82,29 @@ func TestRunningPersonaClaudeResumesInItsMode(t *testing.T) {
 	}
 }
 
+// A running Claude started without live replies resumes without them after a node restart, and keeps its hooks and its
+// read-only guard; any other gets the live replies plugin again.
+func TestRunningPersonaClaudeResumesWithItsLiveReplies(t *testing.T) {
+	n, home := testNode(t)
+	n.dir = personaDir(home)
+	mustNoErr(t, n.writeClaudeConfig())
+	hooks, live := filepath.Join(n.dir, "claude-hooks"), filepath.Join(n.dir, liveRepliesDir)
+	for id, skip := range map[string]bool{startID: true, sidB: false} {
+		n.state.put(id, sessionState{Pane: "w1:p2", Launcher: "claude", Cwd: home, StartedAt: time.Now(), DispatchReadonly: true, SkipLiveReplies: skip})
+		u := n.claimResumes([]host.Agent{{Agent: "claude", PaneID: "w1:p2", Cwd: home, AgentSession: &host.AgentSession{Kind: "id", Value: id}}}).Starts()[0]
+		spec, _ := u.Launch()
+		spec, err := n.resolveClaudeResume(context.WithValue(t.Context(), claudePluginsChecked{}, "2.1.150"), u, spec)
+		mustNoErr(t, err)
+		argv, ok := n.claudeResumeArgv(spec, id)
+		if !ok || strings.Contains(argv[1], live) == skip || spec.SkipLiveReplies != skip {
+			t.Errorf("live replies off %v: %q", skip, argv)
+		}
+		if spec.Hooks != hooks || !strings.Contains(argv[1], " --plugin-dir "+hooks) || !strings.Contains(argv[1], " --plugin-dir "+n.readonlyHooksPlugin(hooks)) {
+			t.Errorf("live replies off %v lost its hooks: %q", skip, argv)
+		}
+	}
+}
+
 // The resume command follows the mode the Agent runs in: the owner's pick from Persona, and what a hook reports after
 // shift+tab or an approved plan. A hook never gives a mode to a Claude started without one.
 func TestClaudeResumeFollowsItsMode(t *testing.T) {

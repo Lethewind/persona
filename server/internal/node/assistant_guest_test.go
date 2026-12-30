@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"bufio"
 	"context"
 	"encoding/json"
@@ -801,16 +803,16 @@ func TestANewConversationsFirstMessageIDIsTiedOnceItStarted(t *testing.T) {
 		t.Fatalf("answer %v", out)
 	}
 	t.Cleanup(func() { n.stopAssistant(id) })
-	r, ok := n.echoes.record(id, "start-x")
+	r, ok := n.echoes.Record(id, "start-x")
 	if !ok || r.Text != text || r.AfterSeq != 0 || r.SentAt.Before(before) || r.SentAt.After(time.Now()) {
 		t.Fatalf("its first message is not expected under its id: %+v %v", r, ok)
 	}
 	line := []proto.Item{{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: text, TS: time.Now()},
 		{ID: "u1#1", Seq: 1, Role: "user", Kind: proto.KindImage, TS: time.Now()}}
-	if found := n.echoes.match(id, echoInTranscript, line); len(found) != 1 || found[0].Line != "u1" {
+	if found := n.echoes.Match(id, transcriptindex.EchoInTranscript, line); len(found) != 1 || found[0].Line != "u1" {
 		t.Fatalf("its first line was not found: %+v", found)
 	}
-	for _, it := range n.echoes.tag(id, echoInTranscript, line) {
+	for _, it := range n.echoes.Tag(id, transcriptindex.EchoInTranscript, line) {
 		if it.ClientMsgID != "start-x" {
 			t.Fatalf("an item of its first line carries %q", it.ClientMsgID)
 		}
@@ -831,7 +833,7 @@ func TestNewSessionIDFirstMessageID(t *testing.T) {
 		t.Fatalf("answer %v: %v", out, err)
 	}
 	t.Cleanup(func() { n.stopAssistant(id) })
-	if r, ok := n.echoes.record(id, "followup-x"); !ok || r.Text != "Draft the email to the vendor." || r.AfterSeq != 0 {
+	if r, ok := n.echoes.Record(id, "followup-x"); !ok || r.Text != "Draft the email to the vendor." || r.AfterSeq != 0 {
 		t.Fatalf("its first message is not expected under its id: %+v %v", r, ok)
 	}
 	out, err = n.handle(context.Background(), "assistant.send", params)
@@ -839,8 +841,8 @@ func TestNewSessionIDFirstMessageID(t *testing.T) {
 		t.Fatalf("asked again: %v %v", out, err)
 	}
 	items := echoItems(t, userLine("first", time.Now(), "Draft the email to the vendor."))
-	n.echoes.match(id, echoInTranscript, items)
-	sameTags(t, n.echoes.tag(id, echoInTranscript, items), map[string]string{"first#0": "followup-x"})
+	n.echoes.Match(id, transcriptindex.EchoInTranscript, items)
+	sameTags(t, n.echoes.Tag(id, transcriptindex.EchoInTranscript, items), map[string]string{"first#0": "followup-x"})
 }
 
 // Regression test for local Claude Code enforcement gates with a 12-tool meeting room (above the 8-tool ordinary

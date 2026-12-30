@@ -533,6 +533,7 @@
     <string name="chat_direction_clear_dismiss">閉じる</string>
     <string name="chat_direction_clear_failed">コンテキストをクリアできませんでした：%1$s</string>
     <string name="chat_direction_clear_failed_generic">コンテキストをクリアできませんでした。もう一度お試しください。</string>
+    <string name="chat_direction_show_earlier_history">これまでの履歴を表示</string>
     <string name="chat_tasks_origin_gone">元の記録は現在のリストにありません</string>
     <string name="chat_tasks_load_failed">関連する記録を読み込めませんでした。作業の過程を展開してもう一度お試しください</string>
     <string name="chat_tasks_record_gone">関連する記録は現在のリストにありません</string>

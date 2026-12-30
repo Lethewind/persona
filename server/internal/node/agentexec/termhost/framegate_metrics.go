@@ -20,7 +20,7 @@ func newFrameGateWithCounters(stop <-chan struct{}, send func(host.Frame), count
 
 // FrameGateBackpressureSample returns the node's lock-free, privacy-free gate
 // totals for the existing internal machine-metrics notification.
-func (m *Manager) FrameGateBackpressureSample() *proto.FrameGateBackpressure {
+func FrameGateBackpressureSample() *proto.FrameGateBackpressure {
 	return &proto.FrameGateBackpressure{
 		BacklogTotal: processGateCounters.backlog.Load(),
 		RefreshTotal: processGateCounters.refresh.Load(),

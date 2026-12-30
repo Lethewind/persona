@@ -17,7 +17,6 @@ import (
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/nodeclient"
-	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
@@ -221,160 +220,102 @@ done
 shift
 `
 
-// RunnerPorts are the node-owned boundaries RunStartFile and the exec/hook
-// phase need. Every effect (platform launcher rewrite, sandbox wrapping, hook
-// application, op-guard env, model-source env, symlink guard) stays in the
-// node root.
-// RunnerPorts is the node-bound port set. The underlying type stays
-// unexported behind this alias (codexdiscovery.Process pattern) so the
-// library adds no exported-field record while the node builds keyed ports.
-type RunnerPorts = runnerPorts
-
-type runnerPorts struct {
-	// StartProgram applies the platform launcher rewrite (Windows .cmd).
-	StartProgram func(path string, hasPrompt bool, env []string) (string, []string, error)
-	// ShellProgram and ShellFlag resolve the login shell and its flag.
-	ShellProgram func() string
-	ShellFlag    func(shell string) string
-	// NativeScript is the POSIX script the native start runs under the shell.
-	NativeScript string
-	// OpGuardActive reports whether the op guard applies for nodeDir.
-	OpGuardActive  func(nodeDir string) bool
-	OpGuardEnv     func(env []string, nodeDir string) []string
-	OpGuardList    func(nodeDir string) []string
-	OpGuardCarrier func() string
-	OpGuardBinDir  func(nodeDir string) string
-	// NodeDataDir is the node runtime directory.
-	NodeDataDir func() string
-	// ModelSourceEnv builds the source environment entries.
-	ModelSourceEnv func(source modelhttp.Source, bin string) []string
-	// AdoptSourceHosts adopts and returns the hosts assignment.
-	AdoptSourceHosts func(hosts string) string
-	// EnvNames lists the NAME keys of env entries.
-	EnvNames func(env []string) []string
-	// CodexModelSource rewrites argv/env for the model-source wrapper.
-	CodexModelSource func(argv, env []string, cwd, home string) ([]string, []string)
-	// GuardSymlinks verifies writable symlink targets before exec.
-	GuardSymlinks func(ctx context.Context, argv, env []string, cwd, home string) error
-	// IdentityDataDir resolves the user's data dir for the sandbox.
-	IdentityDataDir func(home string) string
-	// InnerSandboxReason computes the codex-inner sandbox status reason.
-	InnerSandboxReason func(argv, env []string, cwd, home string) *sandbox.StatusReason
-	// WrapAgent wraps the run in the agent sandbox.
-	WrapAgent func(where, home, dir, cwd string, settings []string, inner func() *sandbox.StatusReason, argv, env []string, logf func(string, ...any)) ([]string, []string, sandbox.AgentStatus)
-	// HookConfigured reports whether the launch-exec hook is active.
-	HookConfigured func(env []string) bool
-	// HookApply runs the launch-exec hook.
-	HookApply func(ctx context.Context, where, agent, agentID string, reqExe string, reqArgv, reqEnv []string, cwd, home, dataDir string) (string, []string, []string, bool, error)
-	// HookEnvVar is the hook's environment variable name.
-	HookEnvVar string
-	// ProbeNoDaemon reports whether exe supports --no-daemon.
-	ProbeNoDaemon func(ctx context.Context, exe string, env []string) bool
-	// CommandLineCheck validates the final native command line.
-	CommandLineCheck func(argv []string) error
-	// HasReadOnlyNetworkArgs reports the complete read-only network CLI profile.
-	HasReadOnlyNetworkArgs func(argv []string) bool
-	// HerdrNativeExecutable and HerdrFallbackArgv handle the native core path.
-	HerdrNativeExecutable func(name string) string
-	HerdrFallbackArgv     func(path string, argv []string) ([]string, error)
-	// AgentEnvName is the HERDR_AGENT environment variable name.
-	AgentEnvName func() string
-	// Exec replaces the process (osproc.Exec).
-	Exec func(path string, argv, env []string) error
+// Launch is the process that one claimed start file becomes: its program, argv and environment. `personad codex-start`
+// changes it step by step (codex_start.go, runStartFile) and is then replaced by it.
+type Launch struct {
+	file   StartFile
+	codex  bool
+	native bool // Herdr App runs the program itself, with no shell of the user's around it
+	path   string
+	argv   []string
+	env    []string
+	// explicit are the entries this start sets: the login shell's rc files may set the same names, and these win.
+	explicit []string
 }
 
-// RunStartFile executes one claimed start file. It is the faithful move of the
-// node runStartFile body with every node/OS boundary in ports.
-func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
-	words := f.Argv
-	env := os.Environ()
-	var explicit []string
+// Enter changes to f's directory and starts its launch from this process's environment. agentVar names the variable
+// that tells herdr which agent a pane runs.
+func Enter(f StartFile, codex bool, agentVar string) (*Launch, error) {
+	l := &Launch{file: f, codex: codex, native: os.Getenv("PERSONA_HERDR_NATIVE") == "1", argv: slices.Clone(f.Argv), env: os.Environ()}
 	if f.Dir != "" {
 		if err := os.Chdir(f.Dir); err != nil {
-			return fmt.Errorf("%s %v", StartErrorPrefix, err)
+			return nil, fmt.Errorf("%s %v", StartErrorPrefix, err)
 		}
 		if _, set := os.LookupEnv("PWD"); set || runtime.GOOS != "windows" && filepath.IsAbs(f.Dir) {
-			env = withoutEnvKeys(env, []string{"PWD"})
-			env = append(env, "PWD="+f.Dir)
-			explicit = append(explicit, "PWD="+f.Dir)
+			l.SetEnv("PWD=" + f.Dir)
 		}
 	}
 	if f.Agent != "" {
-		agentEnv := p.AgentEnvName()
-		env = withoutEnvKeys(env, []string{agentEnv})
-		env = append(env, agentEnv+"="+f.Agent)
-		explicit = append(explicit, agentEnv+"="+f.Agent)
+		l.SetEnv(agentVar + "=" + f.Agent)
 	}
-	if f.Source.Role != "" {
-		bin, _ := os.Executable()
-		sourceEnv := p.ModelSourceEnv(f.Source, bin)
-		env = append(withoutEnvKeys(env, p.EnvNames(sourceEnv)), sourceEnv...)
-		explicit = append(explicit, sourceEnv...)
-		if hosts := p.AdoptSourceHosts(f.SourceHosts); hosts != "" {
-			hostsEnv := modelhttp.SourceHostsEnv
-			env = append(withoutEnvKeys(env, []string{hostsEnv}), hosts)
-			explicit = append(explicit, hosts)
-		}
+	return l, nil
+}
+
+// SetEnv sets NAME=value entries for the launched program, whatever the user's rc files set.
+func (l *Launch) SetEnv(entries ...string) {
+	names := make([]string, 0, len(entries))
+	for _, kv := range entries {
+		name, _, _ := strings.Cut(kv, "=")
+		names = append(names, name)
 	}
-	for len(words) > 0 && shellcmd.AssignRe.MatchString(words[0]) {
-		if name, _, ok := strings.Cut(words[0], "="); ok {
-			env = withoutEnvKeys(env, []string{name})
-		}
-		env = append(env, words[0])
-		explicit = append(explicit, words[0])
-		words = words[1:]
+	l.env = append(withoutEnvKeys(l.env, names), entries...)
+	l.explicit = append(l.explicit, entries...)
+}
+
+// TakeAssignments moves the assignments in front of the command (`A=1 codex …`) to the environment, then marks a Codex
+// start and gives it its reporting token.
+func (l *Launch) TakeAssignments() error {
+	for len(l.argv) > 0 && shellcmd.AssignRe.MatchString(l.argv[0]) {
+		l.SetEnv(l.argv[0])
+		l.argv = l.argv[1:]
 	}
-	if len(words) == 0 {
+	if len(l.argv) == 0 {
 		return errors.New(StartErrorPrefix + " no command")
 	}
-	if codex {
-		env = append(withoutEnvKeys(env, []string{"PERSONA_CODEX_START"}), StartMarker)
-		explicit = append(explicit, StartMarker)
-		env = withoutEnvKeys(env, []string{nodeclient.ReadonlyReportTokenEnv})
-		if f.ReadonlyReportToken != "" {
-			entry := nodeclient.ReadonlyReportTokenEnv + "=" + f.ReadonlyReportToken
-			env = append(env, entry)
-			explicit = append(explicit, entry)
+	if l.codex {
+		l.SetEnv(StartMarker)
+		l.env = withoutEnvKeys(l.env, []string{nodeclient.ReadonlyReportTokenEnv})
+		if l.file.ReadonlyReportToken != "" {
+			l.SetEnv(nodeclient.ReadonlyReportTokenEnv + "=" + l.file.ReadonlyReportToken)
 		}
 	}
-	if p.NodeDataDir != nil && p.OpGuardActive != nil {
-		if nodeDir := p.NodeDataDir(); p.OpGuardActive(nodeDir) {
-			env = p.OpGuardEnv(env, nodeDir)
-			explicit = append(explicit, p.OpGuardList(nodeDir)...)
-			carrier := p.OpGuardCarrier()
-			explicit = append(explicit, carrier+"="+p.OpGuardBinDir(nodeDir))
-		}
+	return nil
+}
+
+// Guard gives the program the environment that guarded makes of its own. entries are what that adds and the user's rc
+// files must not change.
+func (l *Launch) Guard(guarded func(env []string) []string, entries ...string) {
+	l.env = guarded(l.env)
+	l.explicit = append(l.explicit, entries...)
+}
+
+// Resolve finds the program: on PATH, by nativeProgram in Herdr App, or a `codex` that only shell's rc files know. A
+// visitor's Codex starts without the MCP servers of the user's.
+func (l *Launch) Resolve(shell LoginShell, nativeProgram func(name string) string) error {
+	name := l.argv[0]
+	path, err := exec.LookPath(name)
+	if l.native {
+		path, err = nativeProgram(name), nil
 	}
-	path, err := exec.LookPath(words[0])
-	native := os.Getenv("PERSONA_HERDR_NATIVE") == "1"
-	if native {
-		path = p.HerdrNativeExecutable(words[0])
-		err = nil
-	}
-	if err != nil && words[0] == "codex" && runtime.GOOS != "windows" && p.ShellProgram != nil {
-		if _, shellErr := exec.LookPath(p.ShellProgram()); shellErr == nil {
-			path, err = words[0], nil
-		}
+	if err != nil && name == "codex" && runtime.GOOS != "windows" && shell.found() {
+		path, err = name, nil
 	}
 	if err != nil {
-		return fmt.Errorf("%s %s not found in PATH", StartErrorPrefix, words[0])
+		return fmt.Errorf("%s %s not found in PATH", StartErrorPrefix, name)
 	}
-	startProgram := p.StartProgram
-	if startProgram == nil {
-		startProgram = StartProgram
-	}
-	path, env, err = startProgram(path, f.Prompt != "", env)
-	if err != nil {
+	if l.path, l.env, err = StartProgram(path, l.file.Prompt != "", l.env); err != nil {
 		return fmt.Errorf("%s %v", StartErrorPrefix, err)
 	}
-	argv := slices.Clone(words)
-	if f.Visitor && codex {
+	if !l.codex {
+		return nil
+	}
+	if l.file.Visitor {
 		// Resolve in this process, with the actual terminal environment and cwd.
 		// No prompt or credential is passed as an argument to the inventory call.
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, path, "mcp", "list", "--json")
-		cmd.Env = env
+		cmd := exec.CommandContext(ctx, l.path, "mcp", "list", "--json")
+		cmd.Env = l.env
 		data, err := cmd.Output()
 		if err != nil {
 			return errors.New("cannot determine Codex visitor tools")
@@ -383,92 +324,131 @@ func RunStartFile(f StartFile, codex bool, p RunnerPorts) error {
 		if err != nil {
 			return err
 		}
-		argv = slices.Insert(argv, 1, restrictions...)
+		l.argv = slices.Insert(l.argv, 1, restrictions...)
 	}
-	if codex {
-		argv = terminalArgs(argv)
-	}
-	readonlyWindows := runtime.GOOS == "windows" && p.HasReadOnlyNetworkArgs != nil && p.HasReadOnlyNetworkArgs(argv)
-	if (f.IsolateHooks && OwnProcess(argv) == "" || readonlyWindows) && !OnRemote(argv) && !slices.Contains(argv, "--no-daemon") {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		probe := exec.CommandContext(ctx, path, "--help")
-		// The probe only answers capability questions; the reporting credential
-		// stays out of every spawned process that does not need it.
-		probe.Env = withoutEnvKey(env, nodeclient.ReadonlyReportTokenEnv)
-		help, err := probe.Output()
-		cancel()
-		if err == nil && strings.Contains(string(help), "--no-daemon") {
-			argv = append([]string{argv[0], "--no-daemon"}, argv[1:]...)
-		}
-	}
-	if filepath.Base(words[0]) == "codex" && (filepath.IsAbs(words[0]) || runtime.GOOS == "windows") && p.CodexModelSource != nil {
-		home, _ := os.UserHomeDir()
-		cwd, _ := os.Getwd()
-		argv, env = p.CodexModelSource(argv, env, cwd, home)
-	}
-	if f.Prompt != "" {
-		argv = append(argv, "--", f.Prompt)
-	}
-	if filepath.Base(argv[0]) == "codex" && p.GuardSymlinks != nil {
-		home, _ := os.UserHomeDir()
-		cwd, _ := os.Getwd()
-		if err := p.GuardSymlinks(context.Background(), argv, env, cwd, home); err != nil {
-			return fmt.Errorf("%s %w", StartErrorPrefix, err)
-		}
-	}
-	path, argv, env, _, err = ExecWithHook(context.Background(), path, argv, env, explicit, p)
-	if err != nil {
-		return fmt.Errorf("%s %w", StartErrorPrefix, err)
-	}
-	cmdLineCheck := p.CommandLineCheck
-	if cmdLineCheck == nil {
-		cmdLineCheck = CheckCommandLine
-	}
-	if err := cmdLineCheck(argv); err != nil {
-		return fmt.Errorf("%s %w", StartErrorPrefix, err)
-	}
-	if native {
-		argv, err = p.HerdrFallbackArgv(path, argv)
-		if err != nil {
-			return err
-		}
-		path = argv[0]
-		if err := cmdLineCheck(argv); err != nil {
-			return fmt.Errorf("%s %w", StartErrorPrefix, err)
-		}
-	}
-	execFn := p.Exec
-	if execFn == nil {
-		execFn = osproc.Exec
-	}
-	return execFn(path, argv, env)
+	l.argv = terminalArgs(l.argv)
+	return nil
 }
 
-// ProbeNoDaemon runs `exe --help` and reports whether it advertises
-// --no-daemon.
-func ProbeNoDaemon(ctx context.Context, exe string, env []string) bool {
+// KeepOwnProcess asks for a Codex process of its own (--no-daemon) where the CLI has that: for a start that isolates its
+// hooks and, on Windows, one whose argv has the read-only network profile.
+func (l *Launch) KeepOwnProcess(readOnlyNetwork func(argv []string) bool) {
+	readonlyWindows := runtime.GOOS == "windows" && readOnlyNetwork(l.argv)
+	if (l.file.IsolateHooks && OwnProcess(l.argv) == "" || readonlyWindows) && !OnRemote(l.argv) && !slices.Contains(l.argv, "--no-daemon") {
+		// The probe only answers capability questions; the reporting credential
+		// stays out of every spawned process that does not need it.
+		if probeNoDaemon(context.Background(), l.path, withoutEnvKey(l.env, nodeclient.ReadonlyReportTokenEnv)) {
+			l.argv = slices.Insert(l.argv, 1, "--no-daemon")
+		}
+	}
+}
+
+// TakeSource rewrites a stock Codex for the model source this start carries.
+func (l *Launch) TakeSource(rewrite func(argv, env []string, cwd, home string) ([]string, []string)) {
+	if filepath.Base(l.argv[0]) == "codex" && (filepath.IsAbs(l.argv[0]) || runtime.GOOS == "windows") {
+		cwd, home := place()
+		l.argv, l.env = rewrite(l.argv, l.env, cwd, home)
+	}
+}
+
+// AddMessage puts the first message after "--", then has check refuse a Codex that could not run here with it.
+func (l *Launch) AddMessage(check func(ctx context.Context, argv, env []string, cwd, home string) error) error {
+	if l.file.Prompt != "" {
+		l.argv = append(l.argv, "--", l.file.Prompt)
+	}
+	if !directCodex(l.argv) {
+		return nil
+	}
+	cwd, home := place()
+	if err := check(context.Background(), l.argv, l.env, cwd, home); err != nil {
+		return fmt.Errorf("%s %w", StartErrorPrefix, err)
+	}
+	return nil
+}
+
+// Command is what replaces this process: the launch inside b, in the form Herdr App can run when it runs the program
+// itself. fits refuses a command line that the system would cut.
+func (l *Launch) Command(shell LoginShell, b Boundary, fits func(argv []string) error, nativeArgv func(path string, argv []string) ([]string, error)) (string, []string, []string, error) {
+	path, argv, env, _, err := ExecWithHook(context.Background(), l.path, l.argv, l.env, l.explicit, shell, b)
+	if err != nil {
+		return "", nil, nil, fmt.Errorf("%s %w", StartErrorPrefix, err)
+	}
+	if err := fits(argv); err != nil {
+		return "", nil, nil, fmt.Errorf("%s %w", StartErrorPrefix, err)
+	}
+	if l.native {
+		if argv, err = nativeArgv(path, argv); err != nil {
+			return "", nil, nil, err
+		}
+		path = argv[0]
+		if err := fits(argv); err != nil {
+			return "", nil, nil, fmt.Errorf("%s %w", StartErrorPrefix, err)
+		}
+	}
+	return path, argv, env, nil
+}
+
+// LoginShell is the user's shell that a stock `codex` runs in, for what its rc files set. The zero LoginShell is none.
+type LoginShell struct {
+	path, flag, script string
+	missing            error
+}
+
+// NewLoginShell finds program, the user's shell. flag is how a shell runs a script, and restorePath what puts back the
+// PATH its rc files changed.
+func NewLoginShell(program string, flag func(shell string) string, restorePath string) LoginShell {
+	path, err := exec.LookPath(program)
+	if err != nil {
+		return LoginShell{missing: err}
+	}
+	return LoginShell{path: path, flag: flag(path), script: NativeStartScript(restorePath)}
+}
+
+func (s LoginShell) found() bool { return s.path != "" }
+
+// run is argv in the shell at cwd, with explicit set again after its rc files, and env with what carries them there.
+func (s LoginShell) run(cwd string, argv, env, explicit []string) ([]string, []string) {
+	carriers, extraEnv := ShellEnvCarriers(explicit)
+	run := append([]string{s.path, s.flag, s.script, "persona-codex-start", cwd}, carriers...)
+	return append(run, argv...), append(slices.Clone(env), extraEnv...)
+}
+
+// Boundary is what a stock Codex is started inside of: the launch-exec hook when one is set, else the agent sandbox.
+type Boundary interface {
+	// HookVar names the variable of env that sets a launch-exec hook, "" when none is set.
+	HookVar(env []string) string
+	// Hook hands a launch to that hook; wrapped when it made it another process's.
+	Hook(ctx context.Context, exe string, argv, env []string) (outExe string, outArgv, outEnv []string, wrapped bool, err error)
+	// Sandbox is run and env inside the agent sandbox, or as they are, for the Codex argv describes.
+	Sandbox(argv, run, env []string) ([]string, []string, sandbox.AgentStatus)
+}
+
+func directCodex(argv []string) bool { return len(argv) > 0 && filepath.Base(argv[0]) == "codex" }
+
+func place() (cwd, home string) {
+	home, _ = os.UserHomeDir()
+	cwd, _ = os.Getwd()
+	return cwd, home
+}
+
+// probeNoDaemon runs `exe --help` and reports whether it advertises --no-daemon.
+func probeNoDaemon(ctx context.Context, exe string, env []string) bool {
 	if exe == "" {
 		return false
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	pctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	probe := exec.CommandContext(pctx, exe, "--help")
+	probe := exec.CommandContext(ctx, exe, "--help")
 	probe.Env = env
 	help, err := probe.Output()
 	return err == nil && strings.Contains(string(help), "--no-daemon")
 }
 
-// EnsureNoSharedDaemon blocks a shared/remote daemon while the launch-exec hook
-// is active and inserts --no-daemon when the CLI supports it.
-func EnsureNoSharedDaemon(ctx context.Context, exe string, argv, env []string, p RunnerPorts) ([]string, error) {
-	if !p.HookConfigured(env) {
-		return argv, nil
-	}
+// EnsureNoSharedDaemon refuses a Codex that would run in a shared or remote daemon, where the launch-exec hook that
+// hookVar sets could not reach it, and asks for a process of its own when the CLI has that.
+func EnsureNoSharedDaemon(ctx context.Context, exe string, argv, env []string, hookVar string) ([]string, error) {
 	if OnRemote(argv) {
-		return nil, fmt.Errorf("codex --remote connects to an external app-server and cannot run while %s is active", p.HookEnvVar)
+		return nil, fmt.Errorf("codex --remote connects to an external app-server and cannot run while %s is active", hookVar)
 	}
 	if OwnProcess(argv) != "" {
 		return argv, nil
@@ -476,35 +456,23 @@ func EnsureNoSharedDaemon(ctx context.Context, exe string, argv, env []string, p
 	if len(argv) == 0 {
 		return nil, errors.New("codex argv is empty")
 	}
-	if p.ProbeNoDaemon(ctx, exe, env) {
-		out := make([]string, 0, len(argv)+1)
-		out = append(out, argv[0], "--no-daemon")
-		out = append(out, argv[1:]...)
-		return out, nil
+	if probeNoDaemon(ctx, exe, env) {
+		return slices.Insert(slices.Clone(argv), 1, "--no-daemon"), nil
 	}
-	return nil, fmt.Errorf("codex would connect to the shared app-server daemon and does not support --no-daemon while %s is active", p.HookEnvVar)
+	return nil, fmt.Errorf("codex would connect to the shared app-server daemon and does not support --no-daemon while %s is active", hookVar)
 }
 
 // Exec wraps the direct Codex launch in the sandbox when appropriate.
-func Exec(path string, argv, env, explicit []string, p RunnerPorts) (string, []string, []string, sandbox.AgentStatus) {
-	if len(argv) == 0 || filepath.Base(argv[0]) != "codex" {
+func Exec(path string, argv, env, explicit []string, shell LoginShell, b Boundary) (string, []string, []string, sandbox.AgentStatus) {
+	if !directCodex(argv) {
 		return path, argv, env, sandbox.AgentStatus{State: sandbox.AgentOff}
 	}
-	home, _ := os.UserHomeDir()
-	cwd, _ := os.Getwd()
-	inner := func() *sandbox.StatusReason { return p.InnerSandboxReason(argv, env, cwd, home) }
 	run := append([]string{path}, argv[1:]...)
-	if argv[0] == "codex" && runtime.GOOS != "windows" {
-		if shell, err := exec.LookPath(p.ShellProgram()); err == nil {
-			run = []string{shell, p.ShellFlag(shell), p.NativeScript, "persona-codex-start", cwd}
-			carriers, extraEnv := ShellEnvCarriers(explicit)
-			env = append(env, extraEnv...)
-			run = append(run, carriers...)
-			run = append(run, argv...)
-		}
+	if argv[0] == "codex" && runtime.GOOS != "windows" && shell.found() {
+		cwd, _ := place()
+		run, env = shell.run(cwd, argv, env, explicit)
 	}
-	logf := func(format string, a ...any) { StartNotef(os.Stderr, format, a...) }
-	wrapped, wenv, st := p.WrapAgent("codex-start", home, p.IdentityDataDir(home), cwd, nil, inner, run, env, logf)
+	wrapped, wenv, st := b.Sandbox(argv, run, env)
 	if wrapped[0] == path {
 		return path, argv, env, st
 	}
@@ -514,49 +482,46 @@ func Exec(path string, argv, env, explicit []string, p RunnerPorts) (string, []s
 // ExecWithHook enforces the shared-daemon guard and applies the launch-exec
 // hook for direct Codex launches. Managed launchers are left unwrapped so
 // `personad launch` reads launch.key and runs the hook itself.
-func ExecWithHook(ctx context.Context, path string, argv, env, explicit []string, p RunnerPorts) (string, []string, []string, sandbox.AgentStatus, error) {
-	if len(argv) == 0 || filepath.Base(argv[0]) != "codex" {
+func ExecWithHook(ctx context.Context, path string, argv, env, explicit []string, shell LoginShell, b Boundary) (string, []string, []string, sandbox.AgentStatus, error) {
+	refused := func(err error) (string, []string, []string, sandbox.AgentStatus, error) {
+		return "", nil, nil, sandbox.AgentStatus{}, err
+	}
+	if !directCodex(argv) {
 		return path, argv, env, sandbox.AgentStatus{State: sandbox.AgentOff}, nil
 	}
-	if p.HookConfigured(env) {
+	if hookVar := b.HookVar(env); hookVar != "" {
 		// The launch-exec hook receives the complete launch environment and can
 		// rewrite the launched process. A reporting token is a credential issued
 		// for this session's local MCP helper, so the hook boundary must fail
 		// closed instead of exposing it. The node normally disables local
 		// reporting while a hook is active; this guards a stale start file too.
-		if err := hookReadonlyReportTokenError(env, explicit, p.HookEnvVar); err != nil {
-			return "", nil, nil, sandbox.AgentStatus{}, err
+		if err := hookReadonlyReportTokenError(env, explicit, hookVar); err != nil {
+			return refused(err)
 		}
 		probeEnv := withoutEnvKey(env, nodeclient.ReadonlyReportTokenEnv)
-		guarded, err := EnsureNoSharedDaemon(ctx, path, argv, probeEnv, p)
+		guarded, err := EnsureNoSharedDaemon(ctx, path, argv, probeEnv, hookVar)
 		if err != nil {
-			return "", nil, nil, sandbox.AgentStatus{}, err
+			return refused(err)
 		}
 		argv = guarded
-		home, _ := os.UserHomeDir()
-		cwd, _ := os.Getwd()
-		reqExplicit := withoutEnvKey(explicit, nodeclient.ReadonlyReportTokenEnv)
 		reqExe, reqArgv, reqEnv := path, argv, probeEnv
 		if !filepath.IsAbs(reqExe) && runtime.GOOS != "windows" {
-			shell, err := exec.LookPath(p.ShellProgram())
-			if err != nil {
-				return "", nil, nil, sandbox.AgentStatus{}, fmt.Errorf("codex executable %q could not be resolved for %s: %w", path, p.HookEnvVar, err)
+			if !shell.found() {
+				return refused(fmt.Errorf("codex executable %q could not be resolved for %s: %w", path, hookVar, shell.missing))
 			}
-			carriers, extraEnv := ShellEnvCarriers(reqExplicit)
-			reqEnv = append(slices.Clone(probeEnv), extraEnv...)
-			reqArgv = append([]string{shell, p.ShellFlag(shell), p.NativeScript, "persona-codex-start", cwd}, carriers...)
-			reqArgv = append(reqArgv, argv...)
-			reqExe = shell
+			cwd, _ := place()
+			reqArgv, reqEnv = shell.run(cwd, argv, probeEnv, withoutEnvKey(explicit, nodeclient.ReadonlyReportTokenEnv))
+			reqExe = shell.path
 		}
-		hookExe, hookArgv, hookEnv, wrapped, err := p.HookApply(ctx, "codex-start", "codex", "", reqExe, reqArgv, withoutEnvKey(reqEnv, nodeclient.ReadonlyReportTokenEnv), cwd, home, p.IdentityDataDir(home))
+		hookExe, hookArgv, hookEnv, wrapped, err := b.Hook(ctx, reqExe, reqArgv, withoutEnvKey(reqEnv, nodeclient.ReadonlyReportTokenEnv))
 		if err != nil {
-			return "", nil, nil, sandbox.AgentStatus{}, err
+			return refused(err)
 		}
 		if wrapped {
 			return hookExe, hookArgv, withoutEnvKey(hookEnv, nodeclient.ReadonlyReportTokenEnv), sandbox.AgentStatus{State: sandbox.AgentActive}, nil
 		}
 	}
-	finalPath, finalArgv, finalEnv, st := Exec(path, argv, env, explicit, p)
+	finalPath, finalArgv, finalEnv, st := Exec(path, argv, env, explicit, shell, b)
 	return finalPath, finalArgv, finalEnv, st, nil
 }
 

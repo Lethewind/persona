@@ -154,6 +154,18 @@ class HubChatRepository(
         val pendingUnanchoredIncremental = mutableSetOf<Long>()
         /** Source-authoritative timeline metadata keyed by entry ID, replaced on latest/reload and merged on older pages. */
         val timelineEntries = LinkedHashMap<String, persona.core.contracts.generated.TimelineEntryMeta>()
+        /** Exclusive transcript lower bound (`clear_floor_seq`) after a direction clear; null when inactive. Guarded by [lock]. */
+        var clearFloorSeq: Int? = null
+        /** History generation owning [clearFloorSeq]. Guarded by [lock]. */
+        var clearFloorHistory: String? = null
+        /** Retired pre-clear history ID ignored on late frames so stale pushes never roll back a committed clear. Guarded by [lock]. */
+        var retiredClearHistory: String? = null
+        /** True once the user explicitly enters before-clear paging (`include_before_clear=1`). Guarded by [lock]. */
+        var showingBeforeClear: Boolean = false
+        /** Next `before_seq` cursor for continuation pages in before-clear mode; null when exhausted or inactive. Guarded by [lock]. */
+        var beforeClearNextSeq: Int? = null
+        /** Memory-only pre-clear transcript items (`seq <= clearFloorSeq`); never written to the default disk cache. Guarded by [lock]. */
+        var beforeClearItems: List<Item> = emptyList()
     }
 
     private data class PendingPageMeta(
@@ -164,6 +176,10 @@ class HubChatRepository(
         val hasItems: Boolean = false,
         val timelineEntries: List<persona.core.contracts.generated.TimelineEntryMeta>? = null,
         val replaceTimelineEntries: Boolean = false,
+        val clearFloorSeq: Int? = null,
+        val clearFloorHistory: String? = null,
+        val updateClearFloor: Boolean = false,
+        val authoritativeReload: Boolean = false,
     )
 
     private val entries = LinkedHashMap<SessionKey, Entry>(64, 0.75f, true)
@@ -197,13 +213,30 @@ class HubChatRepository(
     }
 
     /** Latest / `before_seq` list query carrying the session's background-fold policy; never used for after_seq/range. */
-    private fun listQuery(session: SessionKey, beforeSeq: Int? = null): ItemsQuery =
+    private fun listQuery(
+        session: SessionKey,
+        beforeSeq: Int? = null,
+        includeBeforeClear: Boolean = false,
+    ): ItemsQuery =
         when (val policy = backgroundFoldPolicy[session]) {
             is persona.core.contracts.api.BackgroundFoldRequest.Timeline ->
-                ItemsQuery(beforeSeq = beforeSeq, timelineMeta = true, foldClasses = policy.foldClasses)
+                ItemsQuery(
+                    beforeSeq = beforeSeq,
+                    timelineMeta = true,
+                    foldClasses = policy.foldClasses,
+                    includeBeforeClear = includeBeforeClear,
+                )
             is persona.core.contracts.api.BackgroundFoldRequest.Legacy ->
-                ItemsQuery(beforeSeq = beforeSeq, foldBackground = policy.enabled)
-            null -> ItemsQuery(beforeSeq = beforeSeq, foldBackground = false)
+                ItemsQuery(
+                    beforeSeq = beforeSeq,
+                    foldBackground = policy.enabled,
+                    includeBeforeClear = includeBeforeClear,
+                )
+            null -> ItemsQuery(
+                beforeSeq = beforeSeq,
+                foldBackground = false,
+                includeBeforeClear = includeBeforeClear,
+            )
         }
 
     override suspend fun loadBackgroundFoldPage(session: SessionKey, fromSeq: Int, throughSeq: Int): ItemsResponse =
@@ -216,6 +249,22 @@ class HubChatRepository(
                     is ItemsEvent -> existing(SessionKey(event.machineId, event.sessionId))?.let { entry ->
                         entry.ready.await()
                         synchronized(entries) { if (entry.subscribed) entry.subscriptionReady.complete(Unit) }
+                        val staleRetired = entry.lock.withLock {
+                            val retired = entry.retiredClearHistory
+                            if (retired != null && event.history == retired) {
+                                true
+                            } else {
+                                val floorChanged = adoptClearFloorLocked(
+                                    entry,
+                                    incomingHistory = event.history,
+                                    incomingFloor = event.clearFloorSeq,
+                                    authoritativeReload = event.backlog && !event.fallback,
+                                )
+                                if (floorChanged && entry.continuity.asynchronous) publish(entry)
+                                false
+                            }
+                        }
+                        if (staleRetired) return@let
                         event.tailBranches?.let { branches ->
                             entry.lock.withLock {
                                 val changed = entry.tailBranches != branches
@@ -770,9 +819,89 @@ class HubChatRepository(
         }
     }
 
+    override suspend fun applyDirectionClear(session: SessionKey, history: String, clearFloorSeq: Int) {
+        if (history.isBlank() || clearFloorSeq < 0) {
+            retryLatest(session)
+            return
+        }
+        val entry = existing(session)
+        if (entry == null) {
+            clearCacheQuietly(session)
+            return
+        }
+        entry.ready.await()
+        val accepted = entry.lock.withLock {
+            val currentFloor = entry.clearFloorSeq
+            if (currentFloor != null && clearFloorSeq < currentFloor) {
+                false
+            } else if (history == entry.retiredClearHistory) {
+                false
+            } else {
+                val previousHistory = entry.clearFloorHistory ?: entry.reducer.history
+                if (previousHistory != null && previousHistory != history) {
+                    entry.retiredClearHistory = previousHistory
+                }
+                entry.clearFloorSeq = clearFloorSeq
+                entry.clearFloorHistory = history
+                entry.showingBeforeClear = false
+                entry.beforeClearNextSeq = null
+                entry.beforeClearItems = emptyList()
+                entry.replacing = null
+                entry.pendingReplacementDelta = null
+                entry.pendingReplacementDeltaEnded = false
+                entry.realtime.reset()
+                entry.timelineEntries.clear()
+                entry.tailBranches = emptyList()
+                entry.tailBranchesHistory = history
+                entry.lastSeen = null
+                entry.eventError = null
+                true
+            }
+        }
+        if (!accepted) return
+        clearCacheQuietly(session)
+        if (entry.continuity.asynchronous) {
+            acceptAsync(
+                entry,
+                Input.Reload(emptyList(), history, clearFloorSeq, hasMore = false),
+                pageMeta = PendingPageMeta(
+                    reloadOrLatest = true,
+                    timelineEntries = emptyList(),
+                    replaceTimelineEntries = true,
+                    clearFloorSeq = clearFloorSeq,
+                    clearFloorHistory = history,
+                    updateClearFloor = true,
+                    authoritativeReload = true,
+                ),
+            )
+        } else {
+            entry.lock.withLock {
+                entry.continuity.accept(Input.Reload(emptyList(), history, clearFloorSeq, hasMore = false))
+                entry.pageEpoch++
+                entry.liveUpdatedAfterPage = false
+                markAnchoredLocked(entry)
+                publish(entry, verified = true)
+            }
+        }
+        retryLatest(session)
+    }
+
+    override suspend fun loadBeforeClearHistory(session: SessionKey) {
+        val entry = existing(session) ?: return
+        entry.ready.await()
+        loadBeforeClearPage(entry, initial = true)
+    }
+
     override suspend fun loadOlder(session: SessionKey) {
         val entry = existing(session) ?: return
         entry.ready.await()
+        val pageBeforeClear = entry.lock.withLock {
+            entry.reducer.hasMore != true && entry.showingBeforeClear && entry.beforeClearNextSeq != null
+        }
+        if (pageBeforeClear) {
+            loadBeforeClearPage(entry, initial = false)
+            return
+        }
         if (entry.continuity.asynchronous) { loadOlderAsync(entry); return }
         entry.requests.withLock {
             val (action, history) = entry.lock.withLock {
@@ -784,16 +913,30 @@ class HubChatRepository(
             val fetch = action as? Action.FetchOlder ?: return
             try {
                 val page = transport.items(session, listQuery(session, fetch.beforeSeq))
+                var reloadForNewClear = false
                 entry.lock.withLock {
-                    if (history != entry.reducer.history || page.history != null && history != null && page.history != history) {
+                    val activeFloor = entry.clearFloorSeq
+                    val clearFloorMoved = page.clearFloorSeq != null &&
+                        activeFloor != null &&
+                        page.clearFloorSeq != activeFloor &&
+                        (entry.retiredClearHistory == null || page.history != entry.retiredClearHistory)
+                    if (clearFloorMoved) {
+                        adoptClearFloorLocked(entry, page.history, page.clearFloorSeq, authoritativeReload = false)
+                        entry.continuity.accept(Input.OlderFailed)
+                        reloadForNewClear = true
+                    } else if (history != entry.reducer.history || page.history != null && history != null && page.history != history) {
                         entry.continuity.accept(Input.OlderFailed)
                     } else {
+                        if (page.clearFloorSeq != null && entry.clearFloorSeq == null) {
+                            adoptClearFloorLocked(entry, page.history, page.clearFloorSeq, authoritativeReload = false)
+                        }
                         page.timelineEntries.forEach { entry.timelineEntries[it.id.raw] = it }
                         entry.continuity.accept(Input.Older(page.items, page.hasMore))
                     }
                     publish(entry)
                 }
-                persist(entry)
+                if (reloadForNewClear) dispatch(entry, listOf(Action.FetchLatest()))
+                else persist(entry)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (error: Exception) {
                 val missing = missingHistory(error) != null
@@ -824,6 +967,24 @@ class HubChatRepository(
                 entry.lock.withLock { entry.state.update { it.copy(loadingOlder = true, error = null) } }
                 val page = transport.items(entry.key, listQuery(entry.key, action.beforeSeq))
                 currentCoroutineContext().ensureActive()
+                val clearFloorMoved = entry.lock.withLock {
+                    val activeFloor = entry.clearFloorSeq
+                    val moved = page.clearFloorSeq != null &&
+                        activeFloor != null &&
+                        page.clearFloorSeq != activeFloor &&
+                        (entry.retiredClearHistory == null || page.history != entry.retiredClearHistory)
+                    if (moved) {
+                        adoptClearFloorLocked(entry, page.history, page.clearFloorSeq, authoritativeReload = false)
+                        publish(entry)
+                    } else if (page.clearFloorSeq != null && activeFloor == null) {
+                        adoptClearFloorLocked(entry, page.history, page.clearFloorSeq, authoritativeReload = false)
+                    }
+                    moved
+                }
+                if (clearFloorMoved) {
+                    dispatch(entry, listOf(Action.FetchLatest()))
+                    return@withLock
+                }
                 val stale = page.history != null && history != null && page.history != history
                 if (!stale) {
                     awaitActionsAsync(
@@ -851,6 +1012,83 @@ class HubChatRepository(
                 acceptAsync(entry, Input.OlderFailed)
                 entry.lock.withLock { entry.state.update { it.copy(loadingOlder = false) } }
             } }
+        }
+    }
+
+    private suspend fun loadBeforeClearPage(entry: Entry, initial: Boolean) {
+        val gate = if (entry.continuity.asynchronous) entry.older else entry.requests
+        gate.withLock {
+            val request = entry.lock.withLock {
+                val floor = entry.clearFloorSeq ?: return@withLock null
+                if (floor <= 0 || floor == Int.MAX_VALUE) return@withLock null
+                val beforeSeq = if (initial) {
+                    if (entry.showingBeforeClear) return@withLock null
+                    floor + 1
+                } else {
+                    if (entry.reducer.hasMore == true || !entry.showingBeforeClear) return@withLock null
+                    entry.beforeClearNextSeq ?: return@withLock null
+                }
+                val expectedHistory = entry.clearFloorHistory ?: entry.reducer.history
+                entry.state.update { it.copy(loadingOlder = true, error = null) }
+                Triple(floor, beforeSeq, expectedHistory)
+            } ?: return@withLock
+            val (floor, beforeSeq, expectedHistory) = request
+            try {
+                val page = transport.items(
+                    entry.key,
+                    listQuery(entry.key, beforeSeq = beforeSeq, includeBeforeClear = true),
+                )
+                currentCoroutineContext().ensureActive()
+                var reloadForNewClear = false
+                entry.lock.withLock {
+                    if (entry.clearFloorSeq != floor) return@withLock
+                    if (expectedHistory != null && entry.reducer.history != null && entry.reducer.history != expectedHistory) {
+                        return@withLock
+                    }
+                    val pageFloor = page.clearFloorSeq
+                    if (pageFloor != null && pageFloor != floor) {
+                        if (pageFloor > floor &&
+                            (entry.retiredClearHistory == null || page.history != entry.retiredClearHistory)
+                        ) {
+                            adoptClearFloorLocked(entry, page.history, pageFloor, authoritativeReload = false)
+                            reloadForNewClear = true
+                            publish(entry)
+                        }
+                        return@withLock
+                    }
+                    if (page.history != null && expectedHistory != null && page.history != expectedHistory) {
+                        return@withLock
+                    }
+                    entry.showingBeforeClear = true
+                    val olderItems = page.items.filter { it.seq <= floor }
+                    entry.beforeClearItems = mergeBeforeClearItems(entry.beforeClearItems, olderItems, floor)
+                    val nextCandidate = page.fromSeq?.let { it + 1 } ?: page.items.minOfOrNull { it.seq }
+                    entry.beforeClearNextSeq = if (page.hasMore) {
+                        nextCandidate?.takeIf { it in 1 until beforeSeq }
+                    } else {
+                        null
+                    }
+                    page.timelineEntries.forEach { entry.timelineEntries[it.id.raw] = it }
+                    publish(entry)
+                }
+                if (reloadForNewClear) dispatch(entry, listOf(Action.FetchLatest()))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val missing = missingHistory(error) != null
+                entry.lock.withLock {
+                    if (missing) {
+                        entry.beforeClearNextSeq = null
+                        publish(entry)
+                    }
+                    if (entry.continuity.asynchronous) recordAsyncError(entry, DataText.of(Key.ChatHistoryFailed))
+                    entry.state.update { it.copy(error = DataText.of(Key.ChatHistoryFailed)) }
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    entry.lock.withLock { entry.state.update { it.copy(loadingOlder = false) } }
+                }
+            }
         }
     }
 
@@ -1195,7 +1433,9 @@ class HubChatRepository(
                 var hasMoreAfterPage = false
                 var hasFallbackPage = false
                 var timelineEntriesChanged = false
+                var clearFloorChanged = false
                 var timelineUpdates: MutableList<PendingPageMeta>? = null
+                var clearFloorUpdates: MutableList<PendingPageMeta>? = null
                 val unanchoredOpIds = mutableSetOf<Long>()
                 synchronized(entry.operations) {
                     result.operations.forEach { op ->
@@ -1212,6 +1452,9 @@ class HubChatRepository(
                             }
                             if (meta.timelineEntries != null) {
                                 (timelineUpdates ?: mutableListOf<PendingPageMeta>().also { timelineUpdates = it }).add(meta)
+                            }
+                            if (meta.updateClearFloor) {
+                                (clearFloorUpdates ?: mutableListOf<PendingPageMeta>().also { clearFloorUpdates = it }).add(meta)
                             }
                         }
                         entry.pendingBacklogFallbacks.remove(op.id)?.let { fb ->
@@ -1235,6 +1478,17 @@ class HubChatRepository(
                         entries.forEach {
                             if (entry.timelineEntries.put(it.id.raw, it) != it) timelineEntriesChanged = true
                         }
+                    }
+                }
+                clearFloorUpdates?.forEach { meta ->
+                    if (adoptClearFloorLocked(
+                            entry,
+                            incomingHistory = meta.clearFloorHistory,
+                            incomingFloor = meta.clearFloorSeq,
+                            authoritativeReload = meta.authoritativeReload,
+                        )
+                    ) {
+                        clearFloorChanged = true
                     }
                 }
                 // Lazy: an ordinary Ack settles nothing and must not walk the whole transcript (ContinuityWorkBudgetTest).
@@ -1274,7 +1528,7 @@ class HubChatRepository(
                     contentApplied = result.contentApplied && !hasFallbackPage,
                     gap = result.gap, follow = follow,
                     zeroOriginComplete = result.afterApplied && result.verified)
-                if (result.stateChanged || result.contentApplied || hasAuthoritativePage || hasFallbackPage || timelineEntriesChanged)
+                if (result.stateChanged || result.contentApplied || hasAuthoritativePage || hasFallbackPage || timelineEntriesChanged || clearFloorChanged)
                     publish(entry, verified = entry.anchored && !entry.partial && result.verified && entry.eventError == null && entry.pageError == null)
                 if (!settled) return@withLock false
                 if (follow) { entry.followupPages++; entry.followupCoverage = result.state.covered }
@@ -1454,6 +1708,10 @@ class HubChatRepository(
             hasItems = page.items.isNotEmpty(),
             timelineEntries = if (reloadOrLatest) page.timelineEntries else null,
             replaceTimelineEntries = reloadOrLatest,
+            clearFloorSeq = page.clearFloorSeq,
+            clearFloorHistory = page.history,
+            updateClearFloor = !page.fallback && (reloadOrLatest || page.clearFloorSeq != null),
+            authoritativeReload = reloadOrLatest && !page.fallback,
         )
         val result = acceptAsyncLocked(entry, input, null, handedOff, pageMeta = meta)
         PageApplication(true, result?.requests)
@@ -1502,6 +1760,10 @@ class HubChatRepository(
                 val page = transport.items(entry.key, listQuery(entry.key))
                 var shouldPersist = false
                 entry.lock.withLock {
+                    if (page.history != null && page.history == entry.retiredClearHistory) {
+                        dispatch(entry, listOf(Action.FetchLatest()))
+                        return@withLock
+                    }
                     if (history != entry.reducer.history && page.history != entry.reducer.history) {
                         dispatch(entry, listOf(Action.FetchLatest()))
                         return@withLock
@@ -1522,6 +1784,7 @@ class HubChatRepository(
                         }
                         publish(entry, verified = false)
                     } else {
+                        adoptClearFloorLocked(entry, page.history, page.clearFloorSeq, authoritativeReload = true)
                         val previousHistory = entry.reducer.history
                         val replaceCache = initial && shouldReplaceRestoredCache(entry, page)
                         val result = if (initial && !replaceCache) entry.continuity.accept(Input.Latest(Batch(page.items, page.history,
@@ -1571,6 +1834,11 @@ class HubChatRepository(
             val stamp = fillStampAsync(entry)
             val page = transport.items(entry.key, listQuery(entry.key))
             currentCoroutineContext().ensureActive()
+            if (entry.lock.withLock { page.history != null && page.history == entry.retiredClearHistory }) {
+                dispatch(entry, listOf(Action.FetchLatest()))
+                ownsTransfer = false
+                return@withLock false
+            }
             if (page.fallback) {
                 val effectiveHasMore = entry.lock.withLock { entry.reducer.hasMore != false || page.hasMore }
                 acceptAsync(entry, Input.Older(page.items, hasMore = effectiveHasMore), pageMeta = PendingPageMeta(fallback = true))
@@ -1810,8 +2078,14 @@ class HubChatRepository(
                             val history = entry.lock.withLock { entry.reducer.history }
                             val page = transport.items(entry.key, ItemsQuery(afterSeq = action.afterSeq))
                             entry.lock.withLock {
+                                if (page.history != null && page.history == entry.retiredClearHistory) {
+                                    return@withLock listOf(Action.FetchLatest())
+                                }
                                 if (history != entry.reducer.history && page.history != entry.reducer.history) {
                                     return@withLock listOf(Action.FetchLatest())
+                                }
+                                if (!page.fallback && page.clearFloorSeq != null) {
+                                    adoptClearFloorLocked(entry, page.history, page.clearFloorSeq, authoritativeReload = false)
                                 }
                                 if (page.tailBranches.isNotEmpty() || (page.history != null && page.history != entry.tailBranchesHistory)) {
                                     entry.tailBranches = page.tailBranches
@@ -1851,6 +2125,9 @@ class HubChatRepository(
                             val history = entry.lock.withLock { entry.reducer.history }
                             val page = transport.items(entry.key, listQuery(entry.key))
                             entry.lock.withLock {
+                                if (page.history != null && page.history == entry.retiredClearHistory) {
+                                    return@withLock listOf(Action.FetchLatest())
+                                }
                                 if (history != entry.reducer.history && page.history != entry.reducer.history) {
                                     return@withLock listOf(Action.FetchLatest())
                                 }
@@ -1866,6 +2143,7 @@ class HubChatRepository(
                                     publish(entry, verified = false)
                                     emptyList()
                                 } else {
+                                    adoptClearFloorLocked(entry, page.history, page.clearFloorSeq, authoritativeReload = true)
                                     val previousHistory = entry.reducer.history
                                     val result = entry.continuity.accept(Input.Reload(page.items, page.history, page.toSeq,
                                         page.hasMore, committedToSeq = page.committedToSeq))!!
@@ -1915,6 +2193,10 @@ class HubChatRepository(
                     else -> error("Unexpected catch-up action: $action")
                 }
                 currentCoroutineContext().ensureActive()
+                if (entry.lock.withLock { page.history != null && page.history == entry.retiredClearHistory }) {
+                    actions = listOf(Action.FetchLatest())
+                    continue
+                }
                 if (page.fallback) {
                     val effectiveHasMore = entry.lock.withLock { entry.reducer.hasMore != false || page.hasMore }
                     acceptAsync(entry, Input.Older(page.items, hasMore = effectiveHasMore), pageMeta = PendingPageMeta(fallback = true))
@@ -2044,10 +2326,22 @@ class HubChatRepository(
                 entry.tailBranches = emptyList()
                 entry.tailBranchesHistory = entry.reducer.history
             }
+            if (entry.reducer.history != null &&
+                entry.clearFloorHistory != null &&
+                entry.reducer.history != entry.clearFloorHistory
+            ) {
+                entry.showingBeforeClear = false
+                entry.beforeClearNextSeq = null
+                entry.beforeClearItems = emptyList()
+            }
             entry.lastSeen = null
             entry.seenHistory = entry.reducer.history
         }
-        val recorded = entry.reducer.items
+        val recorded = if (entry.showingBeforeClear && entry.beforeClearItems.isNotEmpty()) {
+            mergeBeforeClearItems(entry.beforeClearItems, entry.reducer.items, entry.clearFloorSeq)
+        } else {
+            entry.reducer.items
+        }
         if (entry.pendingReplacementDelta != null || entry.pendingReplacementDeltaEnded) {
             val bufferedDelta = entry.pendingReplacementDelta
             val bufferedEnd = entry.pendingReplacementDeltaEnded
@@ -2090,12 +2384,13 @@ class HubChatRepository(
         // Loading while the hub has not answered for the chat yet and nothing was restored from disk cache:
         // an unanchored incremental push or live draft arriving before the first page must not hide initial loading (#32010).
         val initialLoading = entry.firstPagePending && (items.isEmpty() || (!entry.anchored && !entry.restoredFromCache))
+        val hasOlder = entry.reducer.hasMore == true || (entry.showingBeforeClear && entry.beforeClearNextSeq != null)
         entry.state.update { it.copy(items = items, loading = initialLoading,
             history = entry.reducer.history,
             streamingItemIds = entry.realtime.streamingItemIds(),
             liveText = entry.realtime.liveText(),
             canonicalItemIds = entry.realtime.canonicalItemIds(),
-            hasOlder = entry.reducer.hasMore == true, olderBoundaryKnown = entry.reducer.hasMore != null,
+            hasOlder = hasOlder, olderBoundaryKnown = entry.reducer.hasMore != null,
             error = entry.eventError, verified = verified,
             lastSeenMessageId = lastSeen?.let(entry.realtime::displayId),
             ended = runtime.ended || (it.ended && !relisted), replaced = runtime.replaced || (it.replaced && !relisted),
@@ -2110,7 +2405,10 @@ class HubChatRepository(
             autoRetryPending = entry.autoRetryPending,
             pageEpoch = entry.pageEpoch,
             liveUpdatedAfterPage = entry.liveUpdatedAfterPage,
-            timelineEntries = entry.timelineEntries.values.toList()) }
+            timelineEntries = entry.timelineEntries.values.toList(),
+            clearFloorSeq = entry.clearFloorSeq,
+            showingBeforeClear = entry.showingBeforeClear,
+            beforeClearNextSeq = entry.beforeClearNextSeq) }
         // However the items came (an event, a page, a catch-up), a message sent from here that is in them is shown.
         val observed = recorded
         if (transcript != null && observed.isNotEmpty() && observed != entry.observedTranscript) {
@@ -2121,6 +2419,59 @@ class HubChatRepository(
                 catch (_: Exception) { entry.observedTranscript = null }
             }
         }
+    }
+
+    private fun adoptClearFloorLocked(
+        entry: Entry,
+        incomingHistory: String?,
+        incomingFloor: Int?,
+        authoritativeReload: Boolean,
+    ): Boolean {
+        if (incomingFloor != null && incomingFloor >= 0) {
+            val floorChanged = entry.clearFloorSeq != incomingFloor
+            val historyChanged = incomingHistory != null &&
+                entry.clearFloorHistory != null &&
+                entry.clearFloorHistory != incomingHistory
+            if (floorChanged || historyChanged) {
+                if (historyChanged) {
+                    entry.retiredClearHistory = entry.clearFloorHistory
+                }
+                entry.clearFloorSeq = incomingFloor
+                entry.clearFloorHistory = incomingHistory ?: entry.reducer.history
+                entry.showingBeforeClear = false
+                entry.beforeClearNextSeq = null
+                entry.beforeClearItems = emptyList()
+                return true
+            }
+            if (entry.clearFloorHistory == null && incomingHistory != null) {
+                entry.clearFloorHistory = incomingHistory
+            }
+            return false
+        }
+        if (authoritativeReload &&
+            incomingFloor == null &&
+            entry.clearFloorSeq != null &&
+            incomingHistory != null &&
+            incomingHistory != entry.clearFloorHistory
+        ) {
+            entry.clearFloorSeq = null
+            entry.clearFloorHistory = null
+            entry.showingBeforeClear = false
+            entry.beforeClearNextSeq = null
+            entry.beforeClearItems = emptyList()
+            return true
+        }
+        return false
+    }
+
+    private fun mergeBeforeClearItems(beforeClear: List<Item>, current: List<Item>, floor: Int?): List<Item> {
+        if (beforeClear.isEmpty()) return current
+        val kept = LinkedHashMap<String, Item>(beforeClear.size + current.size)
+        beforeClear.forEach { item ->
+            if (floor == null || item.seq <= floor) kept[item.id] = item
+        }
+        current.forEach { item -> kept[item.id] = item }
+        return kept.values.sortedWith(compareBy<Item> { it.seq }.thenBy { part(it) })
     }
 
     private fun envelope(type: String, session: SessionKey) = buildJsonObject {

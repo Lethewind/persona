@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"cmp"
 	"context"
 	"encoding/json"
@@ -143,7 +145,8 @@ func (r runtimeNavigation) nav() runtimeextras.RuntimeNavigation {
 	return runtimeextras.NewRuntimeNavigation(
 		r.read, r.validate,
 		func(sid string, items []proto.Item, allow func() bool) []proto.Item {
-			return r.node.echoes.tagIfOwned(cmp.Or(r.scopeKey, sid), r.serial, r.gen, echoInRuntime, items, allow)
+			allowed := allow == nil || allow()
+			return r.node.echoes.TagIfOwned(cmp.Or(r.scopeKey, sid), r.serial, r.gen, transcriptindex.EchoInRuntime, items, allowed)
 		},
 		func(sid string, items []proto.Item, allow func() bool) {
 			r.node.toolViews.attachWithUsesOwnedIf(cmp.Or(r.scopeKey, sid), r.serial, r.gen, items, false, nil, allow)

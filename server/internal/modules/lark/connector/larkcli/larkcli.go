@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 
 	"github.com/nwverse/persona/server/internal/cliwire"
@@ -133,7 +134,56 @@ func (c *Connector) Profile() string {
 // Extensions cannot declare this in a manifest; the host stamps only a connector implementing it.
 func (c *Connector) TrustedInbox() {}
 
+// InboxConversationKey supplies the request-thread encoding the hub uses to prove owner-promise coverage.
+func (c *Connector) InboxConversationKey(chatID, topicID string) string {
+	return formats.ConversationKey(chatID, topicID)
+}
+
+// InboxMessageTarget parses the chat id from a conversation, topic, hand-off or release thread. A malformed id or an
+// unknown suffix names no chat to reply to.
+func (c *Connector) InboxMessageTarget(thread string) (string, bool) {
+	chat, ok := formats.ChatIDFromThread(thread)
+	if !ok || !formats.ValidChatID(chat) {
+		return "", false
+	}
+	return chat, true
+}
+
+// InboxHandoffText renders the bot-mention hand-off body with the Lark prompt template.
+func (c *Connector) InboxHandoffText(context string) string {
+	return prompts.RenderLarkBotHandoff(context)
+}
+
+// InboxRequiresChosenSender keeps lark-cli items out of automatic watch acknowledgements: a sender identity must be
+// chosen explicitly.
+func (c *Connector) InboxRequiresChosenSender() bool { return true }
+
+// InboxToolVisibilityArgs keeps the hub's chat/thread argument boundary for the lark-cli read tools.
+func (c *Connector) InboxToolVisibilityArgs() bool { return true }
+
+// InboxTriageRules declares the connector's own triage_rules option.
+func (c *Connector) InboxTriageRules() bool { return true }
+
+// InboxLatestText keeps the DM bare-preview boundary; other Lark kinds render the item's flat fields.
+func (c *Connector) InboxLatestText(kind, preview, _, _ string) string {
+	if kind == "dm" {
+		return preview
+	}
+	return ""
+}
+
+// InboxCurrentMessages extracts the item's newest messages from a bundled conversation context.
+func (c *Connector) InboxCurrentMessages(context string, at time.Time) []string {
+	return formats.CurrentMessages(context, at)
+}
+
+// InboxCurrentContext leaves out the background history of a bundled conversation context.
+func (c *Connector) InboxCurrentContext(context string) string {
+	return formats.CurrentContext(context)
+}
+
 var _ connectorwire.TrustedInboxSource = (*Connector)(nil)
+var _ connectorwire.InboxSourceRules = (*Connector)(nil)
 
 func (c *Connector) Manifest() connectorwire.Manifest {
 	return connectorwire.Manifest{

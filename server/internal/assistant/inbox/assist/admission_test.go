@@ -27,7 +27,7 @@ func (admitHost) Claim(string) string                      { return "" }
 func admitSorter(t *testing.T) (*Sorter, *ledger.Book) {
 	t.Helper()
 	b := ledger.New(admitCore{}, nil, nil, nil, nil, nil, nil)
-	desk := source.NewDesk(b, admitHost{})
+	desk := source.NewDesk(b, admitHost{}, nil)
 	return NewSorter(b, desk, &triagepace.Book{}), b
 }
 

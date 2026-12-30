@@ -920,7 +920,7 @@ func newInboxHubWith(t *testing.T, kbo *knowledge.Options) *inboxHub {
 	in := newFakeInbox()
 	f.inbox = in
 	st := newInboxMemStore()
-	s := installTokenSyncWaiter(t, New(Options{Hub: f, PrepareOutbound: f.prepareOutbound, Store: func() Store { return st }, Logf: testLogf(t), KB: kbo}))
+	s := installTokenSyncWaiter(t, newRuled(Options{Hub: f, PrepareOutbound: f.prepareOutbound, Store: func() Store { return st }, Logf: testLogf(t), KB: kbo}))
 	if kbo != nil {
 		t.Cleanup(s.knowledge.End)
 	}

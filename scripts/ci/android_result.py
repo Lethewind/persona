@@ -21,7 +21,8 @@ LANES = (
     "test-platform-spacepro",
     "core-alone-test",
     "core-alone-lint",
-    "hub-editions",
+    "hub-edition-core-only",
+    "hub-edition-full",
 )
 SCHEMA = 1
 

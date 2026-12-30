@@ -26,7 +26,7 @@ func (c *Component) ToolResult(ctx context.Context, machine, session, origin, na
 	if !c.host.IsInboxModelCall(ctx, machine, session, origin) {
 		return result
 	}
-	source, kind, _, known := c.Tool(name)
+	source, kind, _, _, known := c.Tool(name)
 	if known && kind != "search" && kind != "chats" ||
 		!known && !strings.HasSuffix(name, "_search") && !strings.HasSuffix(name, "_chats") {
 		return result

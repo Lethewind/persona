@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/source"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -16,10 +17,30 @@ const kindBot = "bot" // a bot or app chat
 // Linker keeps which task each item of the Inbox belongs to.
 type Linker struct {
 	book  *ledger.Book
+	rules source.SourceRulesFunc
 	cache taskapp.InboxTaskLinkCache // parsed item references for task routing: read and changed in a step only
 }
 
-func NewLinker(book *ledger.Book) *Linker { return &Linker{book: book} }
+// NewLinker is a linker on book; rules are the sources' own Inbox rules.
+func NewLinker(book *ledger.Book, rules source.SourceRulesFunc) *Linker {
+	return &Linker{book: book, rules: rules}
+}
+
+// Subject is what of an item says which task it is about, with its source's rules on what of the context is new. A
+// source without rules has no mark of where its newest message begins, and it is not guessed from the text: a wrong
+// guess loses a link.
+func (l *Linker) Subject(it *record.InboxItem) Subject {
+	s := subjectOf(it)
+	rules, ok := l.rules(it.Source)
+	if !ok {
+		return s
+	}
+	s.ruled, s.newest = true, rules.InboxCurrentMessages(it.Context, it.UpdatedAt)
+	if it.Group == nil && len(it.MergedFrom) == 0 { // a group's or a merge's context holds several events
+		s.current = rules.InboxCurrentContext(it.Context)
+	}
+	return s
+}
 
 // Sight is which items the user's visibility settings leave in sight: providers says which sources may be read at all,
 // nil for every one.

@@ -18,6 +18,8 @@ import chatSearchEn from "./locales/en/chat-chatsearch.json";
 import chatSearchJa from "./locales/ja/chat-chatsearch.json";
 import chatSearchZh from "./locales/zh-Hans/chat-chatsearch.json";
 import engineMessages from "./locales/en/lib-engines.json";
+import loopMessages from "./locales/en/lib-loop-command.json";
+import readinessMessages from "./locales/en/lib-readiness.json";
 import workflowMessages from "./locales/en/lib-workflows.json";
 import attachedPhotoMessages from "./locales/en/chat-attachedphotos.json";
 import sidepanelMessages from "./locales/en/sidepanel.json";
@@ -215,10 +217,25 @@ describe("startupMatcher", () => {
   it("defers assistant-view and body-only assistantcard strings while keeping shell and bubble keys eager", () => {
     const configured = startupMatcher(startup);
     for (const key of Object.keys(assistantViewMessages)) expect(configured(`lib-assistant-view.${key}`), key).toBe(false);
-    const eagerCardKeys = new Set(["cannot_open", "from_card", "reply_chosen", "reply_receipt", "reply_go_to_card", "unavailable"]);
+    const eagerCardKeys = new Set(["cannot_open", "from_card", "unavailable"]);
     for (const key of Object.keys(assistantCardMessages)) {
       expect(configured(`ui-assistantcard.${key}`), key).toBe(eagerCardKeys.has(key));
     }
+  });
+
+  it("loads the words of the after-paint lines, a model error's fix and a /loop draft with their readers", () => {
+    const configured = startupMatcher(startup);
+    // the engine switch line (views/chat/EngineSwitchDivider.tsx)
+    for (const key of ["engine_switched", "engine_continued", "engine_resumed", "engine_handoff_view", "compact_handoff"]) expect(configured(`chat-lines.${key}`), key).toBe(false);
+    // lib/loop-hint.ts
+    for (const key of Object.keys(loopMessages)) expect(configured(`lib-loop-command.${key}`), key).toBe(false);
+    // lib/turn-error-help.ts; the notice about a chat's new Agent (views/assistant/MainChatAgentNotice.tsx) shares one
+    const shared = "turn_upstream_invalid_argument_switch";
+    const turn = Object.keys(readinessMessages).filter((key) => key.startsWith("turn_"));
+    expect(turn).toContain(shared);
+    for (const key of turn) expect(configured(`lib-readiness.${key}`), key).toBe(key === shared);
+    // the setup card's buttons stay
+    for (const key of Object.keys(readinessMessages).filter((k) => /^(action|send)_/.test(k))) expect(configured(`lib-readiness.${key}`), key).toBe(true);
   });
 
   it("keeps only the cold engine, workflow and side-panel words in startup", () => {

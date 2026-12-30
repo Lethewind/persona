@@ -16,11 +16,12 @@ import (
 // says otherwise, the Inbox's configuration (or the error reading it), and what the extension manager says of a tool.
 type fakeHost struct {
 	*platformtest.FakeBase
-	notInbox  bool
-	cfg       assistantwire.InboxConfig
-	cfgErr    error
-	sources   map[string]string // tool -> the source the extension manager resolves it to
-	preflight map[string]bool   // tool -> its provider declares the boundary's preflight
+	notInbox     bool
+	cfg          assistantwire.InboxConfig
+	cfgErr       error
+	sources      map[string]string // tool -> the source the extension manager resolves it to
+	preflight    map[string]bool   // tool -> its provider declares the boundary's preflight
+	argsBoundary map[string]bool   // tool -> the source enforces chat/thread argument limits
 }
 
 func (h *fakeHost) InboxConfigFresh(context.Context) (assistantwire.InboxConfig, error) {
@@ -31,9 +32,15 @@ func (h *fakeHost) IsInboxModelCall(context.Context, string, string, string) boo
 
 func (h *fakeHost) ToolPreflight(name string) bool { return h.preflight[name] }
 
-func (h *fakeHost) ToolSource(name string) (string, bool) {
-	source, ok := h.sources[name]
-	return source, ok
+func (h *fakeHost) ToolSource(name string) (source string, visibilityArgs bool, ok bool) {
+	source, ok = h.sources[name]
+	if !ok {
+		return "", false, false
+	}
+	if v, known := h.argsBoundary[name]; known {
+		return source, v, true
+	}
+	return source, strings.HasPrefix(name, "larkcli_"), true
 }
 
 func newFake(t *testing.T, visibility *assistantwire.InboxVisibilityConfig) (*Component, *fakeHost) {
@@ -55,17 +62,18 @@ func TestToolClassifiesBuiltInAndExtensionTools(t *testing.T) {
 	c, h := newFake(t, nil)
 	h.sources["acme_search"] = "acme"
 	h.sources["acme_blank"] = ""
+	h.sources["larkcli_chats"] = "larkcli"
 	for _, tc := range []struct {
 		name, source, kind string
 		generic, known     bool
 	}{
 		{"lark_messages", "lark", "messages", false, true},
-		{"larkcli_chats", "larkcli", "chats", false, true},
+		{"larkcli_chats", "larkcli", "chats", true, true},
 		{"acme_search", "acme", "search", true, true},
 		{"acme_blank", "", "", false, false},   // a source the manager resolves to nothing is no source
 		{"other_search", "", "", false, false}, // the manager cannot resolve it
 	} {
-		source, kind, generic, known := c.Tool(tc.name)
+		source, kind, generic, _, known := c.Tool(tc.name)
 		if source != tc.source || kind != tc.kind || generic != tc.generic || known != tc.known {
 			t.Errorf("Tool(%q) = %q %q %v %v, want %q %q %v %v", tc.name, source, kind, generic, known,
 				tc.source, tc.kind, tc.generic, tc.known)
@@ -96,12 +104,16 @@ func TestToolRefusalVetoesWhatTheBoundaryCannotShow(t *testing.T) {
 	})
 	t.Run("all direct chats need the provider's preflight", func(t *testing.T) {
 		c, h := newFake(t, &assistantwire.InboxVisibilityConfig{DirectChats: true})
+		h.sources["larkcli_messages"] = "larkcli"
 		if !refused(t, c, "larkcli_messages", `{"chat_id":"oc_any"}`) {
 			t.Error("a named chat was read with no provider to verify it is a group")
 		}
 		h.preflight["larkcli_messages"] = true
 		if refused(t, c, "larkcli_messages", `{"chat_id":"oc_any"}`) {
 			t.Error("a provider that declares the preflight was refused")
+		}
+		if !refused(t, c, "larkcli_messages", `{"chat_id":"oc_any","thread":"omt_th"}`) {
+			t.Error("a thread target is refused even when the provider preflights group types")
 		}
 	})
 	t.Run("not an Inbox call, no boundary, another source", func(t *testing.T) {

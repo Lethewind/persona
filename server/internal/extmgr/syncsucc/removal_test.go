@@ -25,8 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
-// These tests run in every build: persona_without_lark and persona_core_only have no declaration of a successor, and the
-// owner record may still name one.
+// The owner record may name a sync successor even when the build omits that provider.
 
 const (
 	keepsRecords = `"permissions": {"storage": {"records": ["notes"]}}, "contributes": {"ui": [{"id": "page", "title": "Example", "placement": "extension_page"}]}`
@@ -95,7 +94,16 @@ func TestTheOwnerCannotBeUninstalled(t *testing.T) {
 		t.Helper()
 		for way := range uninstalls {
 			if _, there := installed(t, store, id); !there {
-				m.install(id, keepsRecords)
+				if m.install(id, keepsRecords) {
+					rec, _ := installed(t, store, id)
+					h, err := syncsucc.BindHostRun(t.Context(), store, rec)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if !hasNote(t, h) {
+						t.Fatal("the saved note was lost on reinstall")
+					}
+				}
 			}
 			if code := uninstall(id, way); code != http.StatusOK {
 				t.Fatalf("%s: uninstalling %s by %s: %d", when, id, uninstalls[way].path, code)

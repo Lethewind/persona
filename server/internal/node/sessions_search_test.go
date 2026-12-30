@@ -426,9 +426,7 @@ func TestSessionsSearchNewCallSupersedesOldOne(t *testing.T) {
 	}()
 
 	waitFor(t, "the first search to become the node's active one", func() bool {
-		n.searchMu.Lock()
-		defer n.searchMu.Unlock()
-		return n.searchActive != nil
+		return n.searchBook.Active() != nil
 	})
 
 	if _, err := n.sessionsSearch(context.Background(), devicewire.SessionsSearchParams{Query: "ordinary"}); err != nil {

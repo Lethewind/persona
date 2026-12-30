@@ -61,7 +61,7 @@ func (s *Service) handleSettledSendFact(ev approvaldurable.SendFactEvent) {
 		return
 	}
 	now, loc := time.Now().UTC(), s.location(ctx)
-	s.inbox.SettleSentMessage(ctx, record.NewSentMessage(ev, peers, inboxreconcile.FormatInboxSendFactNote(ev.At(), ev.Identity(), ev.OriginKind(), loc)), now)
+	s.inbox.SettleSentMessage(ctx, record.NewSentMessage(ev, peers, inboxreconcile.FormatInboxSendFactNote(ev.At(), ev.Identity(), ev.OriginKind(), loc), s.inbox.TargetKey), now)
 	cards := approvaldurable.PendingSends(&s.fleet.cards)
 	if len(cards) == 0 {
 		return

@@ -73,7 +73,7 @@ func TestSendWithoutOwnerCannotSend(t *testing.T) {
 	id := &fakeIdentity{owner: "", groups: map[string]bool{}}
 	s := newService(config{
 		appID: testAppID, domain: feishu.server.URL, contribution: "feishu",
-		platform: nil, host: &fakeHost{}, identity: id,
+		platform: nil, host: &fakeHost{}, identity: id.read,
 		httpClient: feishu.server.Client(), records: newFakeRecords(),
 		now: time.Now, logf: func(string, ...any) {},
 	})

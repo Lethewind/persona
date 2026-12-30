@@ -22,6 +22,7 @@ func TestInboxTaskOwnerBotHandoffPolicy(t *testing.T) {
 		{"ordinary human chat", "larkcli", KindDM, true},
 		{"legacy human chat", "larkcli", KindBot, true},
 		{"another connector's kind", "example", "bot_handoff", true},
+		{"another connector's copy of a Lark chat", "example", KindBot, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			it := &record.InboxItem{Source: tc.source, Kind: tc.kind, SourceTrusted: boolPtr(tc.source == "larkcli"), Connector: taskNotification("ou_example")}

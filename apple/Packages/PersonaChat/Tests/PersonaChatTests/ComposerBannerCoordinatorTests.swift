@@ -1,5 +1,5 @@
 import Testing
-@testable import Persona
+@testable import PersonaChat
 
 /// Single-slot advisory arbitration above the Assistant composer (#16165): critical prompts ("Agent stopped",
 /// confirmations, errors, offline/readiness states) are never gated or suppressed, while secondary advisories share
@@ -53,24 +53,22 @@ struct ComposerBannerCoordinatorTests {
             voiceEnded: true,
             suggestion: true
         )
-        let criticalCases: [(String, (inout ComposerBannerCoordinator.CriticalPrompts) -> Void)] = [
-            ("stoppedAgent", { $0.stoppedAgent = true }),
-            ("terminalOnly", { $0.terminalOnly = true }),
-            ("readOnlySource", { $0.readOnlySource = true }),
-            ("missingSession", { $0.missingSession = true }),
-            ("liveRetry", { $0.liveRetry = true }),
-            ("offlineAgent", { $0.offlineAgent = true }),
-            ("managerOffline", { $0.managerOffline = true }),
-            ("startingOrError", { $0.startingOrError = true }),
-            ("attention", { $0.attention = true }),
-            ("failure", { $0.failure = true }),
-            ("readinessOrFailure", { $0.readinessOrFailure = true }),
-            ("pendingConfirmation", { $0.pendingConfirmation = true }),
-            ("backgroundTasksBlocked", { $0.backgroundTasksBlocked = true }),
+        let criticalCases: [(String, ComposerBannerCoordinator.CriticalPrompts)] = [
+            ("stoppedAgent", .init(stoppedAgent: true)),
+            ("terminalOnly", .init(terminalOnly: true)),
+            ("readOnlySource", .init(readOnlySource: true)),
+            ("missingSession", .init(missingSession: true)),
+            ("liveRetry", .init(liveRetry: true)),
+            ("offlineAgent", .init(offlineAgent: true)),
+            ("managerOffline", .init(managerOffline: true)),
+            ("startingOrError", .init(startingOrError: true)),
+            ("attention", .init(attention: true)),
+            ("failure", .init(failure: true)),
+            ("readinessOrFailure", .init(readinessOrFailure: true)),
+            ("pendingConfirmation", .init(pendingConfirmation: true)),
+            ("backgroundTasksBlocked", .init(backgroundTasksBlocked: true)),
         ]
-        for (name, enable) in criticalCases {
-            var critical = ComposerBannerCoordinator.CriticalPrompts()
-            enable(&critical)
+        for (name, critical) in criticalCases {
             #expect(critical.any, "\(name) must register as a protected critical prompt")
             #expect(
                 ComposerBannerCoordinator.advisory(for: .init(critical: critical, advisories: lowPriority)) == nil,
@@ -81,12 +79,18 @@ struct ComposerBannerCoordinatorTests {
 
     @Test func actionableRuntimeAdvisoriesStillArbitrateToOneSlotWithCriticalPrompt() {
         let critical = ComposerBannerCoordinator.CriticalPrompts(pendingConfirmation: true)
-        let advisories = ComposerBannerCoordinator.Advisories(
+        var advisories = ComposerBannerCoordinator.Advisories(
             modelFallback: true,
             ultracodeLost: true,
             compaction: true,
             pushHealth: true
         )
         #expect(ComposerBannerCoordinator.advisory(for: .init(critical: critical, advisories: advisories)) == .modelFallback)
+        advisories.modelFallback = false
+        #expect(ComposerBannerCoordinator.advisory(for: .init(critical: critical, advisories: advisories)) == .ultracodeLost)
+        advisories.ultracodeLost = false
+        #expect(ComposerBannerCoordinator.advisory(for: .init(critical: critical, advisories: advisories)) == .compaction)
+        advisories.compaction = false
+        #expect(ComposerBannerCoordinator.advisory(for: .init(critical: critical, advisories: advisories)) == nil)
     }
 }

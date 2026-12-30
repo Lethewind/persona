@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -952,15 +954,15 @@ func (n *Node) feedOwnerLines(list []proto.Session, pass *listRound) {
 // ownerLinesEchoed gives items of session the client_msg_id of the app's sends they are: a send the node still looks
 // for is looked for first, as the hub's echo check does (readEcho), on the session's own reader.
 func (n *Node) ownerLinesEchoed(session string, items []proto.Item) []proto.Item {
-	if !n.echoes.known(session) {
+	if !n.echoes.Known(session) {
 		return items
 	}
-	if _, waiting := n.echoes.waitingFrom(session, echoInTranscript); waiting {
+	if _, waiting := n.echoes.WaitingFrom(session, transcriptindex.EchoInTranscript); waiting {
 		if f, err := n.file(session); err == nil && n.refresh(session, f) == nil {
 			n.echoed(session, f, nil)
 		}
 	}
-	return n.echoes.tag(session, echoInTranscript, items)
+	return n.echoes.Tag(session, transcriptindex.EchoInTranscript, items)
 }
 
 // ownerLineReport is the report this Node feeds: the resident node's, carried from one connection to the next

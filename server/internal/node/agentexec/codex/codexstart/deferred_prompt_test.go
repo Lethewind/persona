@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -26,19 +27,21 @@ func oversizedSyntheticPrompt() string {
 }
 
 func TestDeliverDeferredStartOversizedPromptTwoStableLooksAndRollout(t *testing.T) {
+	synctest.Test(t, testDeliverDeferredStartOversizedPrompt)
+}
+
+func testDeliverDeferredStartOversizedPrompt(t *testing.T) {
 	prompt := oversizedSyntheticPrompt()
 	if !codexstart.ShouldDeferPrompt("windows", []string{"codex", "--sandbox", "read-only"}, prompt) {
 		t.Fatal("expected oversized prompt to defer on Windows")
 	}
 	chip := fmt.Sprintf("[Pasted Content %d chars]", utf8.RuneCountInString(prompt))
 
-	now := time.Unix(1700000000, 0)
-	began := now
+	began := time.Now()
+	term := &startTerminal{text: firstInputReady, codex: true}
 	var pasted []string
 	var sentKeys [][]string
 	looks := 0
-	submitted := false
-	claimed := ""
 
 	inputPorts := codexstart.FirstInputPorts{
 		CanTypeText:    func(string) bool { return true },
@@ -52,7 +55,7 @@ func TestDeliverDeferredStartOversizedPromptTwoStableLooksAndRollout(t *testing.
 		SendKeys: func(_ context.Context, _ string, keys ...string) error {
 			sentKeys = append(sentKeys, slices.Clone(keys))
 			if slices.Equal(keys, []string{"enter"}) {
-				submitted = true
+				term.threads = []codexask.LazyThread{startedThread(`C:\work\proj`, "thread-46160", prompt, time.Now())}
 			}
 			return nil
 		},
@@ -78,54 +81,17 @@ func TestDeliverDeferredStartOversizedPromptTwoStableLooksAndRollout(t *testing.
 		Uncertain:         markUncertain,
 		NotDelivered:      func(err error) bool { return errors.Is(err, host.ErrNotDelivered) },
 		PromptUnconfirmed: func(view string) error { return fmt.Errorf("unconfirmed: %s", view) },
-		Wait: func(_ context.Context, d time.Duration) bool {
-			now = now.Add(d)
-			return true
-		},
-		Now:         func() time.Time { return now },
-		DialogPause: 10 * time.Millisecond,
-		Step:        10 * time.Millisecond,
+		DialogPause:       10 * time.Millisecond,
+		Step:              10 * time.Millisecond,
 	}
 
-	waitPorts := codexstart.ThreadWaitPorts{
-		Poll:        10 * time.Millisecond,
-		MaxWait:     180 * time.Second,
-		DialogPause: 10 * time.Millisecond,
-		HomeBudget:  func() time.Duration { return time.Second },
-		Homes:       func(string) []string { return []string{"/home/.codex"} },
-		Rollouts: func(string, time.Time) []codexstart.Rollout {
-			if !submitted {
-				return nil
-			}
-			return []codexstart.Rollout{{Path: "/rollout.jsonl", ID: "thread-46160", Cwd: `C:\work\proj`, Mtime: now}}
-		},
-		ThreadStart: func(string) (time.Time, string) { return now, prompt },
-		PublicID:    func(_, raw string) string { return raw },
-		Claim: func(_, id string) bool {
-			claimed = id
-			return true
-		},
-		ReadPane:       func(context.Context, string) (string, error) { return firstInputReady, nil },
-		StartupFailure: func(context.Context, string, string) error { return nil },
-		SendKeys:       func(context.Context, string, ...string) error { return nil },
-		SkipUpdateKeys: codexask.SkipUpdateKeys,
-		Sleep: func(_ context.Context, d time.Duration) bool {
-			now = now.Add(d)
-			return true
-		},
-		Now:          func() time.Time { return now },
-		EvalSymlinks: func(p string) (string, error) { return p, nil },
-		SameDir:      func(a, b string) bool { return a == b },
-		PaneIsCodex:  func(context.Context, string) bool { return true },
-		StallError:   func(msg string) error { return errors.New("stalled: " + msg) },
-	}
-
-	id, sent, err := codexstart.DeliverDeferredStart(context.Background(), "w1:p2", `C:\work\proj`, prompt, began, began, inputPorts, waitPorts)
+	wait := codexstart.NewWait(term, 10*time.Millisecond, 180*time.Second, 10*time.Millisecond)
+	id, sent, err := codexstart.DeliverDeferredStart(t.Context(), "w1:p2", `C:\work\proj`, prompt, began, began, inputPorts, wait)
 	if err != nil {
 		t.Fatalf("DeliverDeferredStart failed: %v", err)
 	}
-	if !sent || id != "thread-46160" || claimed != "thread-46160" {
-		t.Fatalf("got (id=%q, sent=%v, claimed=%q)", id, sent, claimed)
+	if !sent || id != "thread-46160" || !slices.Equal(term.claimed, []string{"thread-46160"}) {
+		t.Fatalf("got (id=%q, sent=%v, claimed=%q)", id, sent, term.claimed)
 	}
 	if len(pasted) != 1 || pasted[0] != "\x1b[200~"+prompt+"\x1b[201~" {
 		t.Fatalf("expected 1 complete bracketed paste, got %d pastes", len(pasted))
@@ -378,18 +344,13 @@ func TestDeferredStartFileClaimsAndRemovesCleanlyWithoutPromptInArgv(t *testing.
 	if err != nil {
 		t.Fatalf("DecodeStartFile: %v", err)
 	}
-	var gotArgv []string
-	err = codexstart.RunStartFile(f, true, codexstart.RunnerPorts{
-		StartProgram:     func(p string, _ bool, env []string) (string, []string, error) { return p, env, nil },
-		CommandLineCheck: codexstart.CheckWindowsCommandLine,
-		HookConfigured:   func([]string) bool { return false },
-		Exec: func(_ string, argv, _ []string) error {
-			gotArgv = slices.Clone(argv)
-			return nil
-		},
-	})
+	l, err := launchFile(f, "")
 	if err != nil {
-		t.Fatalf("RunStartFile with deferred prompt failed: %v", err)
+		t.Fatalf("launching with a deferred prompt failed: %v", err)
+	}
+	_, gotArgv, _, err := l.Command(codexstart.LoginShell{}, &fakeBoundary{}, codexstart.CheckWindowsCommandLine, nil)
+	if err != nil {
+		t.Fatalf("launching with a deferred prompt failed: %v", err)
 	}
 	if slices.Contains(gotArgv, "--") || slices.Contains(gotArgv, prompt) {
 		t.Fatalf("oversized prompt leaked into argv: %v", gotArgv)

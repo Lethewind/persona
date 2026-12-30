@@ -38,7 +38,7 @@ func TestInboxTaskBulkNotificationsSkipBothRouters(t *testing.T) {
 
 func TestInboxTaskLegacyHumanCanStillLink(t *testing.T) {
 	h, todo, it := taskRecheckHub(t)
-	it.Kind, it.Connector = KindBot, taskNotification("ou_example")
+	it.Kind, it.Connector, it.SourceTrusted = KindBot, taskNotification("ou_example"), boolPtr(true)
 	it.Context = "I forwarded a build notification. Please investigate the failure."
 	model, calls := captureModel(t, `{"task_id":"`+todo.ID+`","evidence":"修登录崩溃"}`)
 	h.in.setModel(model)

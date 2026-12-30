@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // FitCheckEvery is how often a drive looks whether its fit still holds and whether the hub still renews it.
@@ -17,15 +18,15 @@ var fitSweepEvery = time.Minute
 // Fit drives the session's terminal by fitting it to the app's grid. A drive before it on the same pane hands its
 // fit over (no size given back in between); the fit waits until a drive letting go of the pane has.
 func (m *Manager) Fit(ctx context.Context, id string, f host.Fitter, pane host.PaneRef, p ControlRequest) (WatchOutcome, error) {
-	book := BookFor(m.d.Dir())
+	book := BookFor(m.link.dir)
 	var inherited *fit
-	if old := m.d.TermStreamOf(id); old != nil {
+	if old := m.streams.Of(id); old != nil {
 		old.mu.Lock()
 		if old.fit != nil && old.fit.pane == pane {
 			old.handover, inherited = true, old.fit
 		}
 		old.mu.Unlock()
-		m.d.SetTermStream(id, nil)
+		m.streams.Unwatch(id)
 	}
 	unlock := book.Lock(pane.String())
 	rec := fitRecord{ID: newFitID(), Kind: pane.Kind, Pane: pane.String(), At: time.Now()}
@@ -59,17 +60,17 @@ func (m *Manager) Fit(ctx context.Context, id string, f host.Fitter, pane host.P
 	}
 	rec.Hold = hold
 	if kerr := book.Keep(rec); kerr != nil {
-		m.d.Logf("terminal %s: the fit's record could not be updated: %v", id, kerr)
+		m.site.Logf("terminal %s: the fit's record could not be updated: %v", id, kerr)
 	}
 	unlock()
-	sctx, cancel := context.WithCancel(m.d.ConnContext(ctx)) // ends with the connection, as Watch's (#5331)
-	s := newLeasedStream(cancel, nil, Size{}, 0, m.d.LeaseDuration())
+	sctx, cancel := context.WithCancel(rpc.ConnContext(ctx)) // ends with the connection, as Watch's (#5331)
+	s := newLeasedStream(cancel, nil, Size{}, 0, m.link.lease)
 	s.mu.Lock()
 	s.fit = &fit{f: f, pane: pane, hold: hold, id: rec.ID, cols: cols, rows: rows}
 	s.mu.Unlock()
-	m.d.SetTermStream(id, s)
+	m.streams.Set(id, s)
 	go m.fitLoop(sctx, id, s)
-	m.d.Logf("terminal %s: fitted %s to %d×%d for the app driving it", id, pane.String(), cols, rows)
+	m.site.Logf("terminal %s: fitted %s to %d×%d for the app driving it", id, pane.String(), cols, rows)
 	return WatchOutcome{cols: cols, rows: rows, control: true, fitted: true}, nil
 }
 
@@ -78,9 +79,9 @@ func (m *Manager) Fit(ctx context.Context, id string, f host.Fitter, pane host.P
 func (m *Manager) unfitRecord(f host.Fitter, pane, id, hold string) {
 	ctx, cancel := context.WithTimeout(context.Background(), fitUnfitWait)
 	defer cancel()
-	book := BookFor(m.d.Dir())
+	book := BookFor(m.link.dir)
 	if err := f.Unfit(ctx, hold); err != nil {
-		m.d.Logf("terminal %s: the computer's size could not be given back yet (%v); it is tried again later", pane, err)
+		m.site.Logf("terminal %s: the computer's size could not be given back yet (%v); it is tried again later", pane, err)
 		book.Orphan(id)
 		return
 	}
@@ -113,11 +114,11 @@ func (m *Manager) fitLoop(ctx context.Context, id string, s *Stream) {
 		}
 	}
 	m.letGoFit(s)
-	mine := m.d.RemoveTermStreamIfCurrent(id, s)
+	mine := m.streams.removeIfCurrent(id, s)
 	s.CancelFunc()()
-	m.d.Logf("terminal %s: the fit ended: %v", id, why)
-	if mine && m.d.HasPeer() {
-		m.d.NotifyTerminalEnd(id, why.Error(), true, errors.Is(why, host.ErrTakenOver), errors.Is(why, host.ErrTakenBack))
+	m.site.Logf("terminal %s: the fit ended: %v", id, why)
+	if mine {
+		m.link.ended(id, why.Error(), errors.Is(why, host.ErrTakenOver), errors.Is(why, host.ErrTakenBack))
 	}
 }
 
@@ -134,7 +135,7 @@ func (m *Manager) letGoFit(s *Stream) {
 	if f == nil {
 		return
 	}
-	unlock := BookFor(m.d.Dir()).Lock(f.pane.String())
+	unlock := BookFor(m.link.dir).Lock(f.pane.String())
 	defer unlock()
 	if handover {
 		return // the next drive's record replaces this one
@@ -156,7 +157,7 @@ func (m *Manager) SweepFits(ctx context.Context) {
 
 // SweepFitsOnce gives back what no drive holds now (one look at the book; nothing to do is a map read).
 func (m *Manager) SweepFitsOnce(ctx context.Context) {
-	for _, r := range BookFor(m.d.Dir()).Left() {
+	for _, r := range BookFor(m.link.dir).Left() {
 		if ctx.Err() != nil {
 			return
 		}
@@ -165,13 +166,16 @@ func (m *Manager) SweepFitsOnce(ctx context.Context) {
 }
 
 func (m *Manager) sweepFit(r fitRecord) {
-	book := BookFor(m.d.Dir())
+	book := BookFor(m.link.dir)
 	unlock := book.Lock(r.Pane)
 	defer unlock()
 	if !book.Still(r) {
 		return // a drive fitted the pane since: its record replaced this one
 	}
-	f := m.d.FitterForKind(r.Kind)
+	f, _ := m.link.hosts.Get(r.Kind).(host.Fitter)
+	if f == nil && r.Kind == host.Orca {
+		f = m.site.OrcaFitter()
+	}
 	if f == nil {
 		book.Drop(r.Pane, r.ID) // no host of that kind on this node: nothing can give it back
 		return
@@ -184,6 +188,6 @@ func (m *Manager) sweepFit(r fitRecord) {
 		}
 		return
 	}
-	m.d.Logf("terminal: gave %s back its size from before a phone drove it (a fit an earlier run left)", r.Pane)
+	m.site.Logf("terminal: gave %s back its size from before a phone drove it (a fit an earlier run left)", r.Pane)
 	book.Drop(r.Pane, r.ID)
 }

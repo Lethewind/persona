@@ -4,14 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
-	"time"
+	"testing/synctest"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -29,23 +28,64 @@ func (s *stubOrganizer) Close(context.Context, host.PaneRef, string, string) err
 	return s.closeErr
 }
 
+// failedSession notes what a cleanup does to a failed start's session. Its archive answers archives in turn, then nil.
+type failedSession struct {
+	order    []string
+	logs     []string
+	archives []error // errTurnRuns: a turn runs in the thread
+	onAsk    func()
+}
+
+var errTurnRuns = errors.New("turn running")
+
+func (f *failedSession) note(step string) { f.order = append(f.order, step) }
+func (f *failedSession) count(step string) (n int) {
+	return strings.Count(strings.Join(f.order, ","), step)
+}
+func (f *failedSession) PaneGone(context.Context) bool   { return false }
+func (f *failedSession) Drop()                           { f.note("delete") }
+func (f *failedSession) Stopped()                        { f.note("stop") }
+func (f *failedSession) RunsElsewhere() bool             { return false }
+func (f *failedSession) Interrupt(context.Context) error { f.note("interrupt"); return nil }
+func (f *failedSession) Release()                        { f.note("release") }
+func (f *failedSession) Logf(format string, args ...any) {
+	f.logs = append(f.logs, fmt.Sprintf(format, args...))
+}
+
+func (f *failedSession) Archive(context.Context) (bool, error) {
+	f.note("archive")
+	if f.onAsk != nil {
+		f.onAsk()
+	}
+	if len(f.archives) == 0 {
+		return false, nil
+	}
+	err := f.archives[0]
+	f.archives = f.archives[1:]
+	return errors.Is(err, errTurnRuns), err
+}
+
+func (f *failedSession) saidArchived() bool {
+	return slices.ContainsFunc(f.logs, func(l string) bool { return strings.Contains(l, "native archive done") })
+}
+
 func TestCloseStartMapsMissingPaneAndProofRequiredErrors(t *testing.T) {
 	created := &host.Created{Pane: host.ParsePane("w1:p2"), SpaceID: "w1", SlotID: "w1:t2"}
-	msg := func(pane, reason string) string { return fmt.Sprintf("cleanup %s: %s", pane, reason) }
+	gone := func(proved bool) func(context.Context) bool { return func(context.Context) bool { return proved } }
 
 	// pane_not_found succeeds directly without needing a layout proof.
 	org := &stubOrganizer{closeErr: &herdr.Error{Code: "pane_not_found", Message: "already gone"}}
-	if err := codexstart.CloseStart(context.Background(), codexstart.NewAbandonedStart(org, created, "w1", ""), nil, msg); err != nil {
+	if err := codexstart.CloseStart(context.Background(), codexstart.NewAbandonedStart(org, created, "w1", ""), gone(false)); err != nil {
 		t.Fatalf("pane_not_found returned error: %v", err)
 	}
 
 	// tab_not_found and workspace_not_found require gone proof to return true.
 	for _, code := range []string{"tab_not_found", "workspace_not_found"} {
 		org = &stubOrganizer{closeErr: &herdr.Error{Code: code, Message: "gone"}}
-		if err := codexstart.CloseStart(context.Background(), codexstart.NewAbandonedStart(org, created, "w1", ""), func(context.Context, codexstart.AbandonedStart) bool { return true }, msg); err != nil {
+		if err := codexstart.CloseStart(context.Background(), codexstart.NewAbandonedStart(org, created, "w1", ""), gone(true)); err != nil {
 			t.Fatalf("%s with gone=true failed: %v", code, err)
 		}
-		err := codexstart.CloseStart(context.Background(), codexstart.NewAbandonedStart(org, created, "w1", ""), func(context.Context, codexstart.AbandonedStart) bool { return false }, msg)
+		err := codexstart.CloseStart(context.Background(), codexstart.NewAbandonedStart(org, created, "w1", ""), gone(false))
 		var coded *rpc.Error
 		if !errors.As(err, &coded) || coded.Code != proto.CodeAgentStartStalled {
 			t.Fatalf("%s with gone=false = %v, want CodeAgentStartStalled", code, err)
@@ -69,216 +109,16 @@ func TestPaneGonePredicate(t *testing.T) {
 	}
 }
 
-func TestWaitThreadTimeoutAndSignInClassification(t *testing.T) {
-	now := time.Now()
-	basePorts := func(paneIsCodex bool, screenText string) codexstart.ThreadWaitPorts {
-		cur := now
-		return codexstart.ThreadWaitPorts{
-			Poll:        10 * time.Millisecond,
-			MaxWait:     20 * time.Millisecond,
-			DialogPause: time.Millisecond,
-			HomeBudget:  func() time.Duration { return time.Second },
-			Homes:       func(string) []string { return nil },
-			Rollouts:    func(string, time.Time) []codexstart.Rollout { return nil },
-			ReadPane:    func(context.Context, string) (string, error) { return screenText, nil },
-			StartupFailure: func(context.Context, string, string) error {
-				return nil
-			},
-			SendKeys:       func(context.Context, string, ...string) error { return nil },
-			SkipUpdateKeys: func(string) []string { return nil },
-			Sleep: func(_ context.Context, d time.Duration) bool {
-				cur = cur.Add(d)
-				return true
-			},
-			Now:          func() time.Time { return cur },
-			EvalSymlinks: func(p string) (string, error) { return p, nil },
-			PaneIsCodex:  func(context.Context, string) bool { return paneIsCodex },
-			SignInError:  &rpc.Error{Code: proto.CodeCodexNotLoggedIn, Message: "sign in"},
-			StallError:   func(m string) error { return &rpc.Error{Code: proto.CodeAgentStartStalled, Message: m} },
+// Closing a failed start stops the turn of its own thread once, whatever the archive then answers, and puts it away.
+func TestCloseFailedStopsItsTurnOnce(t *testing.T) {
+	created := &host.Created{Pane: host.ParsePane("w1:p2"), SpaceID: "w1", SlotID: "w1:t2"}
+	synctest.Test(t, func(t *testing.T) {
+		s := &failedSession{archives: []error{errTurnRuns, errTurnRuns}}
+		if err := codexstart.CloseFailed(t.Context(), codexstart.NewAbandonedStart(&stubOrganizer{}, created, "w1", "thread-1"), s); err != nil {
+			t.Fatal(err)
 		}
-	}
-
-	// Timeout without a Codex agent keeps a generic launcher error (not *rpc.Error).
-	_, err := codexstart.WaitThread(context.Background(), "w1:p2", "/proj", "hi", now, basePorts(false, ""))
-	var coded *rpc.Error
-	if err == nil || errors.As(err, &coded) {
-		t.Fatalf("timeout without agent = %v, want generic error", err)
-	}
-
-	// Timeout with a Codex agent returns CodeAgentStartStalled.
-	_, err = codexstart.WaitThread(context.Background(), "w1:p2", "/proj", "hi", now, basePorts(true, ""))
-	if !errors.As(err, &coded) || coded.Code != proto.CodeAgentStartStalled {
-		t.Fatalf("timeout with agent = %v, want CodeAgentStartStalled", err)
-	}
-
-	// Sign-in screen returns SignInError immediately.
-	_, err = codexstart.WaitThread(context.Background(), "w1:p2", "/proj", "hi", now, basePorts(true, codexSignIn))
-	if !errors.As(err, &coded) || coded.Code != proto.CodeCodexNotLoggedIn {
-		t.Fatalf("sign-in screen = %v, want CodeCodexNotLoggedIn", err)
-	}
-}
-
-func TestWaitThreadHooksReviewAndFooterNegativeControl(t *testing.T) {
-	const hooksReview = "  Hooks need review\n  8 hooks are new or changed.\n  Hooks can run outside the sandbox after you trust them.\n\n" +
-		"› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n\n" +
-		"  enter confirm · esc skip\n"
-	const footerOnly = "  enter confirm · esc skip\n"
-
-	hooksErr := &rpc.Error{Code: proto.CodeAgentStartStalled, Message: "hooks review required"}
-	run := func(screenText string) (error, int, time.Duration) {
-		now := time.Now()
-		cur := now
-		sentKeys := 0
-		ports := codexstart.ThreadWaitPorts{
-			Poll:        10 * time.Millisecond,
-			MaxWait:     time.Minute,
-			DialogPause: time.Millisecond,
-			HomeBudget:  func() time.Duration { return time.Second },
-			Homes:       func(string) []string { return nil },
-			Rollouts:    func(string, time.Time) []codexstart.Rollout { return nil },
-			ReadPane:    func(context.Context, string) (string, error) { return screenText, nil },
-			StartupFailure: func(context.Context, string, string) error {
-				return nil
-			},
-			SendKeys: func(context.Context, string, ...string) error {
-				sentKeys++
-				return nil
-			},
-			SkipUpdateKeys: func(string) []string { return nil },
-			Sleep: func(_ context.Context, d time.Duration) bool {
-				cur = cur.Add(d)
-				return true
-			},
-			Now:              func() time.Time { return cur },
-			EvalSymlinks:     func(p string) (string, error) { return p, nil },
-			PaneIsCodex:      func(context.Context, string) bool { return true },
-			SignInError:      &rpc.Error{Code: proto.CodeCodexNotLoggedIn, Message: "sign in"},
-			HooksReviewError: hooksErr,
-			StallError:       func(m string) error { return &rpc.Error{Code: proto.CodeAgentStartStalled, Message: m} },
+		if got := strings.Join(s.order, ","); got != "delete,stop,archive,interrupt,archive,archive,release" {
+			t.Fatalf("cleanup order = %q", got)
 		}
-		_, err := codexstart.WaitThread(context.Background(), "w1:p2", "/proj", "hi", now, ports)
-		return err, sentKeys, cur.Sub(now)
-	}
-
-	err, keys, elapsed := run(hooksReview)
-	if !errors.Is(err, hooksErr) || keys != 0 || elapsed >= time.Second {
-		t.Fatalf("hooks review = (%v, keys=%d, elapsed=%s), want immediate HooksReviewError with no keys", err, keys, elapsed)
-	}
-
-	err, keys, elapsed = run(footerOnly)
-	var coded *rpc.Error
-	if errors.Is(err, hooksErr) || !errors.As(err, &coded) || coded.Code != proto.CodeAgentStartStalled || keys != 0 || elapsed < time.Minute {
-		t.Fatalf("footer-only control = (%v, keys=%d, elapsed=%s), want ordinary timeout without hooks-review match or keys", err, keys, elapsed)
-	}
-	wantDefault := i18n.T(i18n.Default, "node-codex-start.thread_claim_timeout", i18n.Args{"seconds": time.Minute.Seconds()})
-	if coded.Message != wantDefault {
-		t.Fatalf("footer-only timeout message = %q, want %q", coded.Message, wantDefault)
-	}
-}
-
-func TestWaitThreadTimeoutLocalizationAndErrorWrapping(t *testing.T) {
-	const (
-		footerOnly    = "  enter confirm · esc skip\n"
-		oldMisleading = "第一条消息还没进它的会话记录"
-	)
-
-	locales := []struct {
-		name     string
-		ctxLang  i18n.Lang
-		wantLang i18n.Lang
-		wantSub  string
-	}{
-		{name: "default empty", ctxLang: "", wantLang: i18n.ZhHans, wantSub: "秒内没认出它这次的会话或未能完成关联"},
-		{name: "zh-Hans", ctxLang: i18n.ZhHans, wantLang: i18n.ZhHans, wantSub: "秒内没认出它这次的会话或未能完成关联"},
-		{name: "en", ctxLang: i18n.En, wantLang: i18n.En, wantSub: "couldn’t claim its Codex session within"},
-		{name: "ja", ctxLang: i18n.Ja, wantLang: i18n.Ja, wantSub: "今回の起動と Codex のセッションを関連付けられませんでした"},
-		{name: "unknown falls back to default", ctxLang: i18n.Lang("xx"), wantLang: i18n.ZhHans, wantSub: "秒内没认出它这次的会话或未能完成关联"},
-	}
-
-	budgets := []struct {
-		wait        time.Duration
-		wantSeconds string
-	}{
-		{wait: 250 * time.Millisecond, wantSeconds: "0.25"},
-		{wait: 1500 * time.Millisecond, wantSeconds: "1.5"},
-		{wait: 60 * time.Second, wantSeconds: "60"},
-	}
-
-	for _, loc := range locales {
-		for _, budget := range budgets {
-			for _, paneIsCodex := range []bool{false, true} {
-				tcName := fmt.Sprintf("%s/%s/codex=%v", loc.name, budget.wait, paneIsCodex)
-				t.Run(tcName, func(t *testing.T) {
-					began := time.Now().Add(time.Hour)
-					cur := began
-					sentKeys := 0
-					ports := codexstart.ThreadWaitPorts{
-						Poll:        max(budget.wait/2, time.Millisecond),
-						MaxWait:     budget.wait,
-						DialogPause: time.Millisecond,
-						HomeBudget:  func() time.Duration { return time.Second },
-						Homes:       func(string) []string { return nil },
-						Rollouts:    func(string, time.Time) []codexstart.Rollout { return nil },
-						ReadPane:    func(context.Context, string) (string, error) { return footerOnly, nil },
-						StartupFailure: func(context.Context, string, string) error {
-							return nil
-						},
-						SendKeys: func(context.Context, string, ...string) error {
-							sentKeys++
-							return nil
-						},
-						SkipUpdateKeys: func(string) []string { return nil },
-						Sleep: func(_ context.Context, d time.Duration) bool {
-							cur = cur.Add(d)
-							return true
-						},
-						Now:              func() time.Time { return cur },
-						EvalSymlinks:     func(p string) (string, error) { return p, nil },
-						PaneIsCodex:      func(context.Context, string) bool { return paneIsCodex },
-						SignInError:      &rpc.Error{Code: proto.CodeCodexNotLoggedIn, Message: "sign in"},
-						HooksReviewError: &rpc.Error{Code: proto.CodeAgentStartStalled, Message: "hooks review"},
-						StallError:       func(m string) error { return &rpc.Error{Code: proto.CodeAgentStartStalled, Message: m} },
-					}
-
-					ctx := i18n.With(context.Background(), loc.ctxLang)
-					id, err := codexstart.WaitThread(ctx, "w1:p2", "/proj", "hi", began, ports)
-					if id != "" || err == nil {
-						t.Fatalf("WaitThread = (%q, %v), want empty id and timeout error", id, err)
-					}
-					if sentKeys != 0 {
-						t.Fatalf("sentKeys = %d, want 0 on footer-only control", sentKeys)
-					}
-					if elapsed := cur.Sub(began); elapsed < budget.wait {
-						t.Fatalf("elapsed = %s, want >= %s", elapsed, budget.wait)
-					}
-
-					wantMsg := i18n.T(loc.wantLang, "node-codex-start.thread_claim_timeout", i18n.Args{"seconds": budget.wait.Seconds()})
-					if gotSec := strconv.FormatFloat(budget.wait.Seconds(), 'g', -1, 64); gotSec != budget.wantSeconds {
-						t.Fatalf("unexpected seconds formatting: %q != %q", gotSec, budget.wantSeconds)
-					}
-					if !strings.Contains(wantMsg, budget.wantSeconds) || !strings.Contains(wantMsg, loc.wantSub) {
-						t.Fatalf("localized message %q missing %q or %q", wantMsg, budget.wantSeconds, loc.wantSub)
-					}
-					if strings.Contains(wantMsg, "{seconds}") || strings.Contains(wantMsg, oldMisleading) ||
-						strings.Contains(wantMsg, "新标签") || strings.Contains(wantMsg, "new tab") || strings.Contains(wantMsg, "新しいタブ") {
-						t.Fatalf("localized message %q has unresolved placeholder or inaccurate wording", wantMsg)
-					}
-
-					var coded *rpc.Error
-					if paneIsCodex {
-						if !errors.As(err, &coded) || coded.Code != proto.CodeAgentStartStalled || coded.Message != wantMsg {
-							t.Fatalf("paneIsCodex=true err = %v, want CodeAgentStartStalled(%q)", err, wantMsg)
-						}
-					} else {
-						if errors.As(err, &coded) {
-							t.Fatalf("paneIsCodex=false err = %v, want non-*rpc.Error", err)
-						}
-						if err.Error() != wantMsg {
-							t.Fatalf("paneIsCodex=false err.Error() = %q, want %q", err.Error(), wantMsg)
-						}
-					}
-				})
-			}
-		}
-	}
+	})
 }

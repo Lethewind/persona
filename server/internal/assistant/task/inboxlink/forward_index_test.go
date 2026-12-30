@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger/ledgertest"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -36,13 +38,13 @@ func TestForwardIndexRegisteredLinkPrecedesWaitingLink(t *testing.T) {
 	now := time.Now()
 	idx.Add(ForwardTask{id: "waiting", waitRef: source, waitAt: now.Add(-time.Minute)}, nil, nil)
 	it := record.InboxItem{Connector: assistantConnector(source + "#note-1"), UpdatedAt: now}
-	if m, ok := idx.Match(SubjectOf(&it), func(string) time.Time { return now.Add(-time.Minute) }); !ok || m.TaskID() != "registered" {
+	if m, ok := idx.Match(subjectOf(&it), func(string) time.Time { return now.Add(-time.Minute) }); !ok || m.TaskID() != "registered" {
 		t.Fatalf("registered object should win over the same waiting object: %+v, %v", m, ok)
 	}
 	it.Connector, it.Preview = nil, source
 	// Quoted text never routes to a link registered only by an extension. Since #19421 it may wake the explicit
 	// wait on that exact object: the waiting task, marked as a wait match.
-	if m, ok := idx.Match(SubjectOf(&it), func(string) time.Time { return now.Add(-time.Minute) }); ok && m.TaskID() == "registered" {
+	if m, ok := idx.Match(subjectOf(&it), func(string) time.Time { return now.Add(-time.Minute) }); ok && m.TaskID() == "registered" {
 		t.Fatalf("a link registered only by an extension gained routing authority from quoted text: %+v", m)
 	} else if !ok || m.TaskID() != "waiting" || !m.Wait() {
 		t.Fatalf("quoted text did not wake the explicit wait on the same object: %+v, %v", m, ok)
@@ -76,7 +78,7 @@ func TestForwardIndexNotificationMatchesExactParkedObject(t *testing.T) {
 			if tc.old {
 				it.UpdatedAt = at.Add(-time.Second)
 			}
-			if m, ok := idx.Match(SubjectOf(it), wait); ok != tc.want || ok && (!m.Wait() || m.TaskID() != task.id) {
+			if m, ok := idx.Match(subjectOf(it), wait); ok != tc.want || ok && (!m.Wait() || m.TaskID() != task.id) {
 				t.Fatalf("match=%+v ok=%v", m, ok)
 			}
 		})
@@ -90,16 +92,16 @@ func TestForwardRecipientsRequireIndependentLinks(t *testing.T) {
 	idx.Add(NewForwardTask("a").WithDelivery(a, nil), nil, nil)
 	idx.Add(NewForwardTask("b").WithDelivery(b, nil), nil, nil)
 	item := &record.InboxItem{ID: "item", Last: "one", Connector: &assistantwire.InboxConnector{URL: a, OpenURL: b}}
-	matches := idx.Recipients(SubjectOf(item), nil)
+	matches := idx.Recipients(subjectOf(item), nil)
 	if len(matches) != 2 || matches[0].TaskID() != "a" || matches[1].TaskID() != "b" {
 		t.Fatalf("independent links: %+v", matches)
 	}
 	item.TodoForward = &record.InboxTodoForward{TodoID: "a", Last: "one", Status: "forwarded"}
-	if !matches[0].Delivered(SubjectOf(item)) || matches[1].Delivered(SubjectOf(item)) {
+	if !matches[0].Delivered(subjectOf(item)) || matches[1].Delivered(subjectOf(item)) {
 		t.Fatal("the row mark belongs only to a")
 	}
 	idx.Add(NewForwardTask("other").WithDelivery(a, nil), nil, nil)
-	if got := idx.Recipients(SubjectOf(item), nil); len(got) != 0 {
+	if got := idx.Recipients(subjectOf(item), nil); len(got) != 0 {
 		t.Fatalf("shared link broadcast: %+v", got)
 	}
 }
@@ -135,7 +137,7 @@ func TestForwardIndexSharedNumberKindsAndCanonicalURLs(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			it := &record.InboxItem{ID: tc.id, Source: "github", Kind: "mention", Last: "c",
 				Connector: &assistantwire.InboxConnector{Thread: tc.thread, URL: tc.url}}
-			m, ok := idx.Match(SubjectOf(it), nil)
+			m, ok := idx.Match(subjectOf(it), nil)
 			if !ok || m.TaskID() != tc.wantTask || m.CanonicalURL() != tc.wantURL || m.Kind() != tc.wantKind {
 				t.Fatalf("match=%+v ok=%v, want task=%s url=%s kind=%s", m, ok, tc.wantTask, tc.wantURL, tc.wantKind)
 			}
@@ -145,7 +147,7 @@ func TestForwardIndexSharedNumberKindsAndCanonicalURLs(t *testing.T) {
 	// An invalid #0 thread synthesizes no candidate and matches nothing.
 	zero := &record.InboxItem{ID: "zero", Source: "github", Kind: "mention",
 		Connector: &assistantwire.InboxConnector{Thread: "example/repo#0"}}
-	if m, ok := idx.Match(SubjectOf(zero), nil); ok {
+	if m, ok := idx.Match(subjectOf(zero), nil); ok {
 		t.Fatalf("invalid #0 thread matched %+v", m)
 	}
 }
@@ -158,7 +160,7 @@ func TestForwardIndexExactIssueURLFromRepositories(t *testing.T) {
 	}}}, nil)
 	it := &record.InboxItem{ID: "issue200", Source: "github", Kind: "mention",
 		Connector: &assistantwire.InboxConnector{Thread: "example/repo#200", URL: issueURL + "#issuecomment-5"}}
-	m, ok := idx.Match(SubjectOf(it), nil)
+	m, ok := idx.Match(subjectOf(it), nil)
 	if !ok || m.TaskID() != "issue-task" || m.Kind() != MatchIssue || m.CanonicalURL() != issueURL {
 		t.Fatalf("match=%+v ok=%v, want issue-task %s", m, ok, issueURL)
 	}
@@ -188,7 +190,7 @@ func TestForwardIndexNotificationOnlyCurrentSourceContentWakes(t *testing.T) {
 			if tc.mail {
 				item.Mail = &record.InboxMail{}
 			}
-			if _, ok := idx.Match(SubjectOf(item), func(string) time.Time { return task.waitAt }); ok != tc.want {
+			if _, ok := idx.Match(ruledLinker(nil).Subject(item), func(string) time.Time { return task.waitAt }); ok != tc.want {
 				t.Fatalf("current source match=%v want=%v", ok, tc.want)
 			}
 		})
@@ -212,9 +214,12 @@ func TestForwardIndexMentionUsesCurrentLinks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			it := &record.InboxItem{Source: tc.source, Kind: record.KindMention, UpdatedAt: at, Context: tc.context, Connector: assistantConnector("")}
-			if m, ok := idx.Match(SubjectOf(it), nil); ok != tc.want || ok && m.TaskID() != "task" {
+			if m, ok := idx.Match(ruledLinker(nil).Subject(it), nil); ok != tc.want || ok && m.TaskID() != "task" {
 				t.Fatalf("match = %+v, ok = %t", m, ok)
 			}
 		})
 	}
 }
+
+// ruledLinker is a linker with the Inbox rules lark-cli's connector supplies.
+func ruledLinker(book *ledger.Book) *Linker { return NewLinker(book, ledgertest.SourceRules) }

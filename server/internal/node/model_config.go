@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"context"
 	"encoding/json"
 	"time"
@@ -23,7 +25,7 @@ import (
 // never enter the fingerprint JSON.
 type modelExecution struct {
 	modelswitch.Execution
-	startEcho       *echoRecord
+	startEcho       *transcriptindex.EchoRecord
 	taskSpace       *taskSpace
 	opening         *record.OpeningRecord
 	launcherGuessed bool

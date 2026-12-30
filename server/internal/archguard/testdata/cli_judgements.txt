@@ -3,7 +3,7 @@
 # leaves the root, lower the CLI's count here; when the last one goes, delete its line. A new CLI joins through its
 # agentexec package and the driver interface, never through a name comparison in the root.
 agy 154
-claude 174
+claude 173
 codex 166
 cursor 38
 kiro 2

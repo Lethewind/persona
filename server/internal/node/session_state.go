@@ -1093,8 +1093,8 @@ func (s *stateFile) recordRuntimeModelEffort(id, agent, reqModel, reqEffort, res
 }
 
 // recordDesktopStart records a new Claude Desktop chat's startup facts.
-func (s *stateFile) recordDesktopStart(id string, st desktop.DesktopNewState) {
-	s.put(id, sessionState{Launcher: st.Launcher(), Cwd: st.Cwd(), StartedAt: st.StartedAt(), DesktopImportPlan: st.ImportPlan(), PlanThen: st.PlanThen()})
+func (s *stateFile) recordDesktopStart(id, cwd string, at time.Time, importPlan bool, planThen string) {
+	s.put(id, sessionState{Launcher: claudeDesktopLauncher, Cwd: cwd, StartedAt: at, DesktopImportPlan: importPlan, PlanThen: planThen})
 }
 
 // confirmDesktopPlan applies a resume import-plan confirmation under the lock.

@@ -122,8 +122,8 @@ func startManagedWith(t *testing.T, store extmgr.Store, change func(*extmgr.Conf
 	return m
 }
 
-// install installs id from a directory; parts are its manifest's permissions and contributions.
-func (m *managed) install(id, parts string) {
+// install installs a directory and reports whether it reconnected retained test data.
+func (m *managed) install(id, parts string) bool {
 	m.t.Helper()
 	pkg := filepath.Join(m.dir, "pkg-"+id)
 	for name, body := range packageFiles(m.t, id, "1.0.0", parts) {
@@ -136,7 +136,22 @@ func (m *managed) install(id, parts string) {
 		}
 	}
 	preview := m.do("POST", "/api/v1/extensions/-/preview", map[string]any{"source": "dir:" + pkg}, http.StatusOK)
-	m.do("POST", "/api/v1/extensions/-/install", map[string]any{"preview_id": preview["preview_id"], "permissions_digest": preview["permissions_digest"]}, http.StatusOK)
+	body := map[string]any{"permissions_digest": preview["permissions_digest"]}
+	key := preview["preview_id"].(string)
+	offer, reconnect := preview["reconnect"].(map[string]any)
+	if reconnect {
+		// Reinstalling after keep_data must explicitly reconnect the test's note.
+		items, _ := offer["items"].([]any)
+		if len(items) != 1 {
+			m.t.Fatalf("expected one retained record space, got %d", len(items))
+		}
+		item := items[0].(map[string]any)
+		body["storage_confirmation"] = map[string]any{"preview_id": key, "choices": map[string]any{key: item["request_id"]}}
+	} else {
+		body["preview_id"] = key
+	}
+	m.do("POST", "/api/v1/extensions/-/install", body, http.StatusOK)
+	return reconnect
 }
 
 // packageFiles is a package whose program is this test binary.

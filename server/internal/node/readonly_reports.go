@@ -83,9 +83,10 @@ func (n *Node) reissueReadonlyReportsFor(ctx context.Context, c net.Conn, req so
 	target := readonlyreport.NewReissueTarget(st.Pane, st.Visitor,
 		n.readonlyReportsReasonOn(runtime.GOOS, st.Launcher, argv, st.AppMode, st.DispatchReadonly), n.bin)
 	return readonlyreport.HandleHerdrReissue(req.SessionID, n.ownPane(req.Pane), ok, target, n.issueReadonlyReports,
-		func(token, pane, session string, grace time.Duration) {
-			n.reissueReadonlyGrant(token, pane, session, grace, time.Now)
-		})
+		func(token, pane, session string, grace time.Duration) bool {
+			return n.reissueReadonlyGrant(token, pane, session, grace, time.Now)
+		},
+		func(token string) { n.readonlyReports.Make().Revoke(token) })
 }
 
 // checkReadonlyGrant looks token up for an RPC of kind. A Codex row that changed after it was resolved says nothing of the

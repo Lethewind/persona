@@ -6,6 +6,7 @@ import (
 	"net"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/agents"
@@ -168,23 +169,92 @@ func TestNodeNamesABlockedHomeChatToWhoBindsIt(t *testing.T) {
 	}
 	n.blocked = folder
 
-	near, far := net.Pipe() // the next manager to start says a higher epoch with its calls
+	if n.lists(n.connect(t.Context(), 7, n.answers), struct{}{}) { // the next manager to start says an epoch with its calls
+		t.Error("the next manager to start is told what the last one named")
+	}
+}
+
+func (n *blockingNode) answers(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	var out json.RawMessage
+	err := n.askIn(ctx, method, raw, &out)
+	return out, err
+}
+
+// connect is a manager's connection to the node, which answers with answers and ends it with ctx. epoch is what the manager says
+// with its calls, 0 for none.
+func (n *blockingNode) connect(ctx context.Context, epoch int64, answers func(context.Context, string, json.RawMessage) (any, error)) *rpc.Peer {
+	near, far := net.Pipe()
 	manager, node := rpc.New("m", near), rpc.New("n", far)
-	manager.CallEpoch, node.AcceptEpoch = func() int64 { return 7 }, true
-	node.OnRequest = func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
-		var out proto.OrcaBotRoster
-		err := n.askIn(ctx, method, raw, &out)
-		return out, err
-	}
-	go func() { _ = manager.Serve(t.Context(), near) }()
-	go func() { _ = node.Serve(t.Context(), far) }()
-	defer near.Close()
+	manager.CallEpoch, node.AcceptEpoch, node.OnRequest = func() int64 { return epoch }, true, answers
+	go func() { _ = manager.Serve(ctx, near) }()
+	go func() { _ = node.Serve(ctx, far) }()
+	n.t.Cleanup(func() { _ = near.Close() })
+	return manager
+}
+
+// lists: the roster that manager asks for with params has the bot.
+func (n *blockingNode) lists(manager *rpc.Peer, params any) bool {
+	n.t.Helper()
 	var roster proto.OrcaBotRoster
-	if err := manager.Call(t.Context(), "agentbot.roster", struct{}{}, &roster); err != nil || len(roster.Bots) == 0 && !roster.Running {
-		t.Fatalf("roster %+v %v", roster, err)
+	if err := manager.Call(n.t.Context(), "agentbot.roster", params, &roster); err != nil || !roster.Running {
+		n.t.Fatalf("roster %+v %v", roster, err)
 	}
-	if slices.ContainsFunc(roster.Bots, func(b proto.OrcaBot) bool { return b.BotID == orcaisotest.BotID }) {
-		t.Errorf("the next manager to start is told what the last one named: %+v", roster.Bots)
+	return slices.ContainsFunc(roster.Bots, func(b proto.OrcaBot) bool { return b.BotID == orcaisotest.BotID })
+}
+
+// A call can still be on its way in the node when the next manager asks, as when a version is taken back. The node has let go of its
+// connection by then: what it names or binds does not go to the next manager, and what that one has named stays.
+func TestALateCallOfTheLastManagerChangesNothing(t *testing.T) {
+	read := agents.BotHistoryRequest{SessionID: orcaisotest.BotHome, Limit: 1}
+	n, folder := startBlockingNode(t)
+	n.blocked = folder
+	for _, tc := range []struct {
+		name  string
+		late  any
+		epoch int64 // the next manager's, the last one's being 7: none, or the same with the database put back
+		reads bool  // the next manager has read the chat itself by then
+	}{
+		{"a read of the chat", read, 0, false}, {"a read of the chat, the same epoch", read, 7, false},
+		{"a roster", proto.OrcaBotRosterRequest{Bound: []proto.OrcaRef{}}, 0, true}, {"a roster, the same epoch", proto.OrcaBotRosterRequest{Bound: []proto.OrcaRef{}}, 7, true},
+		{"a roster of one that does not say", struct{}{}, 0, true},
+	} {
+		connection, end := context.WithCancel(t.Context())
+		defer end()
+		var hold atomic.Bool
+		came, let, handled := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		last := n.connect(connection, 7, func(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+			if hold.Load() {
+				defer close(handled)
+				close(came)
+				<-let
+			}
+			return n.answers(ctx, method, raw)
+		})
+		if !n.lists(last, proto.OrcaBotRosterRequest{Bound: []proto.OrcaRef{orcaisotest.BotHome}}) {
+			t.Fatalf("%s: the last manager is not told of the bot that it binds", tc.name)
+		}
+		hold.Store(true)
+		method := "agentbot.roster"
+		if tc.late == any(read) {
+			method = "agentbot.describe"
+		}
+		go func() { _ = last.Call(connection, method, tc.late, nil) }()
+		<-came
+		end()
+		next := n.connect(t.Context(), tc.epoch, n.answers)
+		if n.lists(next, struct{}{}) {
+			t.Errorf("%s: the next manager starts with what the last one bound", tc.name)
+		}
+		if tc.reads {
+			if err := next.Call(t.Context(), "agentbot.describe", read, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		close(let)
+		<-handled
+		if got := n.lists(next, struct{}{}); got != tc.reads {
+			t.Errorf("%s: then the next manager is told of the bot: %t, want %t", tc.name, got, tc.reads)
+		}
 	}
 }
 

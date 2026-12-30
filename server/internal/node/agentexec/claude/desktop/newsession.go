@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -92,9 +93,8 @@ func seedEnv(env, extraDrop []string, caseInsensitive bool) []string {
 // StampMode rewrites the user lines of the transcript at path that name no
 // permissionMode, writing mode into them, so the desktop app imports the
 // session in mode. Every other line is kept byte for byte and the file is
-// replaced whole through writeAtomic (the node kernel supplies its atomic
-// writer). It returns the same refusals as the node original.
-func StampMode(path, mode string, writeAtomic func(string, []byte) error) error {
+// replaced whole.
+func StampMode(path, mode string) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -109,7 +109,7 @@ func StampMode(path, mode string, writeAtomic func(string, []byte) error) error 
 		}
 		return errors.New("the transcript has no user line to carry it")
 	}
-	return writeAtomic(path, out)
+	return localpath.WriteAtomic(path, bytes.NewReader(out))
 }
 
 // stampModeBytes applies the permission-mode stamp to one transcript body. It

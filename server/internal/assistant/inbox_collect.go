@@ -81,7 +81,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 			for _, m := range moves {
 				ids = append(ids, m.ID())
 			}
-			s.handoffLarkMentions(ctx, ids...)
+			s.handoffBotMentions(ctx, ids...)
 			s.handleRecoveredInbox(ctx, moves)
 		}
 		// Recovery must not wake or maintain any unrelated Inbox item.
@@ -110,7 +110,7 @@ func (s *Service) InboxCollected(ctx context.Context, r assistantwire.InboxRound
 		s.urgentcall().ObserveOncallInbox(ctx, oncallInputs, now)
 	}
 	s.ageOutInboxNoise(ctx, now)
-	s.handoffLarkMentions(ctx)
+	s.handoffBotMentions(ctx)
 	b.PurgeHistory(ctx, now)
 	if readsChanged && len(changed) == 0 {
 		s.inboxChanged(ctx, nil) // nothing came in, but which sources could be read did (saveInbox tells otherwise)
@@ -334,29 +334,10 @@ func (s *Service) toolInboxReplay(ctx context.Context, args json.RawMessage) (st
 			return "", err
 		}
 	}
-	return s.inboxReplayItems(in.ChatID, in.MessageIDs)
-}
-
-func (s *Service) inboxReplayItems(chatID string, messageIDs []string) (string, error) {
-	base := "larkcli:chat:" + chatID
-	wanted := make(map[string]struct{}, len(messageIDs))
-	for _, id := range messageIDs {
-		wanted[id] = struct{}{}
-	}
-	type result struct {
+	raw, err := json.Marshal(struct {
 		Items []record.InboxItem `json:"items"`
-	}
-	out := result{Items: []record.InboxItem{}}
-	for _, it := range s.inbox.sources.Replayed(base, wanted) {
-		listed := it.Listed()
-		listed.Context = it.Context
-		out.Items = append(out.Items, listed)
-	}
-	raw, err := json.Marshal(out)
-	if err != nil {
-		return "", err
-	}
-	return string(raw), nil
+	}{s.inbox.sources.ReplayedListed(in.ChatID, in.MessageIDs)})
+	return string(raw), err
 }
 
 // Only a positive mergeability observation can rearm a conflict.

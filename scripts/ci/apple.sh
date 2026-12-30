@@ -248,6 +248,7 @@ if [ "$LANE" = all ] || [ "$LANE" = ios ] || [ "$LANE" = packages ]; then
   ci_run 'PersonaClientInfo unit tests' 300 xcrun swift test --package-path "$SOURCE/apple/Packages/PersonaClientInfo" --scratch-path "$SPM/PersonaClientInfo" -Xswiftc -warnings-as-errors
   ci_run 'PersonaAppCore unit tests' 300 xcrun swift test --package-path "$SOURCE/apple/Packages/PersonaAppCore" --scratch-path "$SPM/PersonaAppCore" -Xswiftc -warnings-as-errors
   ci_run 'PersonaSettings unit tests' 300 xcrun swift test --package-path "$SOURCE/apple/Packages/PersonaSettings" --scratch-path "$SPM/PersonaSettings" -Xswiftc -warnings-as-errors
+  ci_run 'PersonaChat unit tests' 300 xcrun swift test --package-path "$SOURCE/apple/Packages/PersonaChat" --scratch-path "$SPM/PersonaChat" -Xswiftc -warnings-as-errors
   ci_run 'PersonaIntegrations unit tests' 300 xcrun swift test --package-path "$SOURCE/apple/Packages/PersonaIntegrations" --scratch-path "$SPM/PersonaIntegrations" -Xswiftc -warnings-as-errors
   ci_run 'TasksKernel unit tests' 300 xcrun swift test --package-path "$SOURCE/apple/Packages/TasksKernel" --scratch-path "$SPM/TasksKernel" -Xswiftc -warnings-as-errors
   ci_run 'PersonaNavigationSchedules unit tests' 300 xcrun swift test --package-path "$SOURCE/apple/Packages/PersonaNavigationSchedules" --scratch-path "$SPM/PersonaNavigationSchedules" -Xswiftc -warnings-as-errors

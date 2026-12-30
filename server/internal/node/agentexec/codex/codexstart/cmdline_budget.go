@@ -159,7 +159,7 @@ func CheckWindowsCommandLine(argv []string) error {
 	return nil
 }
 
-// stripLeadingEnvAssignments removes leading KEY=VAL words that RunStartFile
+// stripLeadingEnvAssignments removes leading KEY=VAL words that Launch.TakeAssignments
 // moves into the child process environment instead of passing in argv.
 func stripLeadingEnvAssignments(argv []string) []string {
 	for len(argv) > 0 && shellcmd.AssignRe.MatchString(argv[0]) {

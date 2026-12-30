@@ -1133,11 +1133,70 @@ func revisionHash(d *Dialog, asked, window string) string {
 	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
-// commandRev keeps the spaces between shell tokens while ignoring the line
-// wraps the pane inserted: `rm -r f/` and `rm -rf /` stay distinct, and the
-// same command wrapped at another width keeps one revision.
+// commandRev keeps a shell command's real line breaks and the whitespace that
+// is meaningful inside quotes or escaped, while collapsing unquoted runs of
+// whitespace to one separator. The pane's own line wraps arrive already joined
+// with a single space (command.text), so a command redrawn at another width
+// keeps one revision; `echo a` / `echo b` on separate lines stays distinct from
+// `echo a echo b`, and quoted spaces are not squashed away.
 func commandRev(command string) string {
-	return strings.Join(strings.Fields(command), " ")
+	var b strings.Builder
+	for i, line := range strings.Split(command, "\n") {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		writeCommandRevLine(&b, line)
+	}
+	return b.String()
+}
+
+// writeCommandRevLine normalizes one command line without touching quoted or
+// escaped whitespace.
+func writeCommandRevLine(b *strings.Builder, line string) {
+	var quote rune
+	escaped := false
+	pendingSpace := false
+	started := false
+	flushSpace := func() {
+		if pendingSpace {
+			b.WriteByte(' ')
+			pendingSpace = false
+		}
+	}
+	for _, r := range line {
+		switch {
+		case escaped:
+			b.WriteRune(r)
+			escaped = false
+			started = true
+		case quote != 0:
+			if r == '\\' && quote == '"' {
+				escaped = true
+			} else if r == quote {
+				quote = 0
+			}
+			b.WriteRune(r)
+			started = true
+		case r == '\\':
+			flushSpace()
+			b.WriteRune(r)
+			escaped = true
+			started = true
+		case r == '\'' || r == '"':
+			flushSpace()
+			quote = r
+			b.WriteRune(r)
+			started = true
+		case unicode.IsSpace(r):
+			if started {
+				pendingSpace = true
+			}
+		default:
+			flushSpace()
+			b.WriteRune(r)
+			started = true
+		}
+	}
 }
 
 // countdownClockRE is the clock of Claude Code's countdown (deadlineRE) in what a dialog asks, white space squashed out:

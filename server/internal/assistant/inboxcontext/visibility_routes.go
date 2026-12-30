@@ -453,16 +453,6 @@ func DecodeDoneBatch[R any, I any](
 	return kept, lastAt, lastID
 }
 
-// OutboundChannelFamily normalizes a channel or inbox source name to its outbound family.
-func OutboundChannelFamily(channel string) string {
-	switch strings.TrimSpace(channel) {
-	case "larkcli", "lark":
-		return "lark"
-	default:
-		return strings.TrimSpace(channel)
-	}
-}
-
 // UnambiguousConnectorSender returns the single non-empty sender tag value in tags, or "" when
 // missing, blank, or conflicting across multiple sender tags.
 func UnambiguousConnectorSender(tags []connector.Tag) string {

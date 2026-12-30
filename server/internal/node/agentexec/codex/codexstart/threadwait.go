@@ -2,162 +2,150 @@ package codexstart
 
 import (
 	"context"
-	"fmt"
+	"encoding/json"
+	"errors"
 	"iter"
-	"strings"
+	"path/filepath"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
+	"github.com/nwverse/persona/server/internal/node/hooks"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
-// ThreadWaitPorts are the node boundaries the first-thread waiter needs. The
-// node binds its rollout index, pane reads, key sending and claim registry.
-type ThreadWaitPorts = threadWaitPorts
-
-type threadWaitPorts struct {
-	Poll        time.Duration
-	MaxWait     time.Duration
-	DialogPause time.Duration
-
-	HomeBudget  func() time.Duration
-	Homes       func(pane string) []string
-	Rollouts    func(home string, by time.Time) []Rollout
-	ThreadStart func(path string) (time.Time, string)
-	PublicID    func(home, rawID string) string
-	Claim       func(pane, id string) bool
-
-	ReadPane       func(ctx context.Context, pane string) (string, error)
-	StartupFailure func(ctx context.Context, pane, text string) error
-	SendKeys       func(ctx context.Context, pane string, keys ...string) error
-	SkipUpdateKeys func(text string) []string
-	Sleep          func(ctx context.Context, d time.Duration) bool
-
-	Now          func() time.Time
-	EvalSymlinks func(path string) (string, error)
-	// SameDir reports whether two cwd values identify the same directory. The node
-	// supplies the OS-backed implementation so this core remains injectable.
-	SameDir     func(left, right string) bool
-	PaneIsCodex func(ctx context.Context, pane string) bool
-
-	// SignInError is the coded refusal returned when the pane shows sign-in.
-	SignInError error
-	// HooksReviewError is the coded refusal returned when the pane pauses on
-	// Codex's "Hooks need review" prompt before the composer or first turn.
-	HooksReviewError error
-	// StallError builds the coded stalled error for a Codex pane.
-	StallError func(message string) error
+// Terminal is the one terminal a start opened. The start recognised it when it opened it: the waits below look at it
+// again and never go by a name or by another pane in the same directory.
+type Terminal interface {
+	// Read is what the terminal shows now.
+	Read(ctx context.Context) (string, error)
+	SendKeys(ctx context.Context, keys ...string) error
+	// Failure is what ended the start in this terminal, which shows text; nil while it goes on.
+	Failure(ctx context.Context, text string) error
+	// RunsCodex reports whether Codex still runs in it.
+	RunsCodex(ctx context.Context) bool
+	// Threads are the recent rollouts of the Codex homes this terminal may write to.
+	Threads() iter.Seq[codexask.LazyThread]
+	// Claim binds thread to this terminal; false when another one has it.
+	Claim(thread string) bool
 }
 
-// Rollout is the subset of the node's indexed rollout row the waiter compares.
-// It is an alias over an unexported struct (codexdiscovery.Process pattern) so
-// the library adds no exported-field record while the node builds keyed values.
-type Rollout = rollout
-
-type rollout struct {
-	Path  string
-	ID    string
-	Cwd   string
-	Mtime time.Time
+// Wait is how long, and how often, one start looks at its terminal.
+type Wait struct {
+	terminal    Terminal
+	poll, limit time.Duration
+	dialogPause time.Duration
 }
 
-// WaitThread polls rollouts and the pane screen until the launch's own thread
-// is claimed, the screen reports a terminal failure/sign-in, or the budget
-// expires. Cwd matches use the raw and symlink-resolved strings first, then the
-// injected directory identity port. It is the faithful move of node waitCodexThread.
-func WaitThread(ctx context.Context, pane, cwd, prompt string, began time.Time, p ThreadWaitPorts) (string, error) {
-	now := p.Now
-	if now == nil {
-		now = time.Now
+// NewWait looks at t every poll, for limit at most. dialogPause lets an answered dialog go before the next look, which
+// would otherwise answer it again.
+func NewWait(t Terminal, poll, limit, dialogPause time.Duration) Wait {
+	return Wait{terminal: t, poll: poll, limit: limit, dialogPause: dialogPause}
+}
+
+// NotSignedIn is the refusal of a start that met Codex's sign-in screen (SignInScreen). Its code is what the hub words
+// in the user's language and counts as the launcher's sign-in (launcher health's auth), never as a stalled start.
+func NotSignedIn() error {
+	return refuse(proto.CodeCodexNotLoggedIn, i18n.T(i18n.Default, "node-codex-start.not_logged_in"), refusalData{})
+}
+
+// HooksReview is the refusal of a paused start that cannot be resumed.
+func HooksReview(ctx context.Context) error {
+	return refuse(proto.CodeAgentStartStalled, i18n.T(i18n.From(ctx), "node-codex-start.hooks_review"),
+		refusalData{Reason: proto.StartReasonHooksReview, TerminalAction: "review"})
+}
+
+// refusalData says of a refused start that nothing of its message went in, and why.
+type refusalData struct {
+	Delivered      string  `json:"delivered"`
+	Reason         string  `json:"reason,omitempty"`
+	Seconds        float64 `json:"seconds,omitempty"`
+	TerminalAction string  `json:"terminal_action,omitempty"`
+}
+
+func refuse(code, message string, data refusalData) error {
+	data.Delivered = "none"
+	b, _ := json.Marshal(data)
+	return &rpc.Error{Code: code, Message: message, Data: b}
+}
+
+// DialogKeys answer what Codex shows before its input box as the user would for a start they asked for: the folder is
+// trusted (they chose it), an update offer is skipped, with Skip's own key only and never enter, which would take the
+// highlighted "Update now" and run the installer. nil when text shows neither.
+func DialogKeys(text string) []string {
+	if keys := TrustKeys(text); keys != nil {
+		return keys
 	}
-	deadline := now().Add(p.MaxWait)
-	matches := matchingRollouts(pane, cwd, prompt, began, p)
-	// Use one clock for both the deadline and the next poll. Mixing in
-	// wall time can leave the waiter spinning without observing cancellation.
-	for left := deadline.Sub(now()); left > 0; left = deadline.Sub(now()) {
-		wait := min(left, p.Poll)
-		if wait > 0 && !p.Sleep(ctx, wait) {
+	return codexask.SkipUpdateKeys(text)
+}
+
+// Thread waits until the start's own thread is claimed, the terminal shows a failure or the sign-in screen, or the
+// limit passes. The thread is the one that began in cwd since began with prompt as its first message.
+func (w Wait) Thread(ctx context.Context, cwd, prompt string, began time.Time) (string, error) {
+	deadline := time.Now().Add(w.limit)
+	matches := w.threads(cwd, prompt, began)
+	for left := time.Until(deadline); left > 0; left = time.Until(deadline) {
+		if !hooks.SleepContext(ctx, min(left, w.poll)) {
 			return "", ctx.Err()
 		}
 		// A matching rollout in this directory can belong to a concurrent
 		// launch. Never adopt one over a live startup review.
-		text, err := p.ReadPane(ctx, pane)
+		text, err := w.terminal.Read(ctx)
 		if err == nil && screen.CodexHooksReview(text) {
-			if p.HooksReviewError != nil {
-				return "", PauseReview(text, p.HooksReviewError)
-			}
-			msg := i18n.T(i18n.Default, "node-codex-start.hooks_review")
-			if p.StallError != nil {
-				return "", p.StallError(msg)
-			}
-			return "", fmt.Errorf("%s", msg)
+			return "", PauseReview(text, HooksReview(ctx))
 		}
 		for id := range matches {
-			if p.Claim(pane, id) {
+			if w.terminal.Claim(id) {
 				return id, nil
 			}
 		}
 		if err != nil {
 			continue
 		}
-		if err := p.StartupFailure(ctx, pane, text); err != nil {
+		if err := w.terminal.Failure(ctx, text); err != nil {
 			return "", err
 		}
 		if SignInScreen(text) {
-			return "", p.SignInError
+			return "", NotSignedIn()
 		}
 		if keys := TrustKeys(text); keys != nil {
-			_ = p.SendKeys(ctx, pane, keys...)
-			if !p.Sleep(ctx, time.Second) {
+			_ = w.terminal.SendKeys(ctx, keys...)
+			if !hooks.SleepContext(ctx, time.Second) {
 				return "", ctx.Err()
 			}
 			continue
 		}
-		if keys := p.SkipUpdateKeys(text); keys != nil {
-			_ = p.SendKeys(ctx, pane, keys...)
-			_ = p.Sleep(ctx, p.DialogPause)
+		if keys := codexask.SkipUpdateKeys(text); keys != nil {
+			_ = w.terminal.SendKeys(ctx, keys...)
+			_ = hooks.SleepContext(ctx, w.dialogPause)
 		}
 	}
-	message := i18n.T(i18n.From(ctx), "node-codex-start.thread_claim_timeout", i18n.Args{"seconds": p.MaxWait.Seconds()})
-	if p.PaneIsCodex(ctx, pane) {
-		return "", p.StallError(message)
+	message := i18n.T(i18n.From(ctx), "node-codex-start.thread_claim_timeout", i18n.Args{"seconds": w.limit.Seconds()})
+	if w.terminal.RunsCodex(ctx) {
+		return "", &rpc.Error{Code: proto.CodeAgentStartStalled, Message: message}
 	}
-	return "", fmt.Errorf("%s", message)
+	return "", errors.New(message)
 }
 
-func sameCwd(candidate, requested, resolved string, sameDir func(left, right string) bool) bool {
-	if candidate == requested || candidate == resolved {
-		return true
-	}
-	return sameDir != nil && (sameDir(candidate, requested) || sameDir(candidate, resolved))
-}
-
-func matchingRollouts(pane, cwd, prompt string, began time.Time, p ThreadWaitPorts) iter.Seq[string] {
+// threads are the public ids of the threads this start may have made, looked for anew each time.
+func (w Wait) threads(cwd, prompt string, began time.Time) iter.Seq[string] {
 	resolved := cwd
-	if r, err := p.EvalSymlinks(cwd); err == nil {
+	if r, err := filepath.EvalSymlinks(cwd); err == nil {
 		resolved = r
 	}
-	now := p.Now
-	if now == nil {
-		now = time.Now
-	}
+	here := func(candidate string) bool { return sameCwd(candidate, cwd, resolved, localpath.SameDir) }
 	return func(yield func(string) bool) {
-		scanBy := now().Add(p.HomeBudget())
-		for _, home := range p.Homes(pane) {
-			for _, r := range p.Rollouts(home, scanBy) {
-				if r.Mtime.Before(began.Add(-time.Second)) || !sameCwd(r.Cwd, cwd, resolved, p.SameDir) {
-					continue
-				}
-				// A thread begun by this launch (not one resumed in the same
-				// directory) whose first message is ours.
-				at, first := p.ThreadStart(r.Path)
-				if !at.Before(began.Add(-2*time.Second)) && strings.TrimSpace(first) == strings.TrimSpace(prompt) {
-					id := p.PublicID(home, r.ID)
-					if !yield(id) {
-						return
-					}
-				}
+		for t := range w.terminal.Threads() {
+			if id := t.StartedWith(prompt, began, here); id != "" && !yield(id) {
+				return
 			}
 		}
 	}
+}
+
+func sameCwd(candidate, requested, resolved string, sameDir func(left, right string) bool) bool {
+	return candidate == requested || candidate == resolved || sameDir(candidate, requested) || sameDir(candidate, resolved)
 }

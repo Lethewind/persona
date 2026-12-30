@@ -836,10 +836,10 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			return res, err, true
 		}
 		orch := p.Orchestrator.Normalized()
-		var retry *echoRecord
+		var retry *transcriptindex.EchoRecord
 		var previous *sessionexec.Receipt
 		if method == proto.MethodSessionSendUnseen {
-			if r, ok := n.echoes.recordOwned(scopeKey, h.serial, expectGen, opts.ClientMsgID); ok && r.Line != "" && time.Since(r.SentAt) <= echoKeep {
+			if r, ok := n.echoes.RecordOwned(scopeKey, h.serial, expectGen, opts.ClientMsgID); ok && r.Line != "" && time.Since(r.SentAt) <= transcriptindex.EchoKeep {
 				return map[string]any{"ok": true}, nil, true
 			}
 			check := n.checkEchoOwned(ctx, p.SessionID, opts.ClientMsgID, scopeKey, h.serial, expectGen)
@@ -1019,7 +1019,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			}
 			var after echoAfter
 			if opts.ClientMsgID != "" {
-				after = echoAfter{seq: n.hubWatches().Cursor(p.SessionID), in: echoInRuntime}
+				after = echoAfter{seq: n.hubWatches().Cursor(p.SessionID), in: transcriptindex.EchoInRuntime}
 				if n.runtimeTranscript(p.SessionID) != "" { // its items are the transcript's: its copy comes after its end
 					after = n.echoBase(p.SessionID)
 				}
@@ -1532,7 +1532,7 @@ func (n *Node) purgeRuntimeTrackers(conn *runtimeConn, minGen uint64) {
 	if n == nil || conn == nil || conn.serial <= 0 {
 		return
 	}
-	n.echoes.purgeConn(conn.serial, minGen)
+	n.echoes.PurgeConn(conn.serial, minGen)
 	n.toolViews.purgeConn(conn.serial, minGen)
 	n.ttft.purgeConn(conn.serial, minGen)
 }
@@ -1632,7 +1632,7 @@ func (n *Node) processRuntimeItemsPayload(sessionID string, raw json.RawMessage,
 
 func (n *Node) processRuntimeItemsPayloadOwned(serial int, gen uint64, scopeKey string, raw json.RawMessage, p runtimeCallParams, allowMutate func() bool) json.RawMessage {
 	allowBind := p.BeforeSeq == 0 && p.ThroughSeq == 0
-	return runtimeextras.ProcessRuntimeItemsPayload(raw, n.echoes.knownOwned(scopeKey, serial, gen), n.toolViews.mayAttachRawOwned(scopeKey, serial, gen, raw, allowBind),
+	return runtimeextras.ProcessRuntimeItemsPayload(raw, n.echoes.KnownOwned(scopeKey, serial, gen), n.toolViews.mayAttachRawOwned(scopeKey, serial, gen, raw, allowBind),
 		n.ttft.mayAnnotateRawOwned(scopeKey, serial, gen, raw), p.FoldWork && p.AfterSeq == nil && p.ThroughSeq <= 0, p.BeforeSeq, allowMutate,
 		func(items []proto.Item) ([]proto.Item, bool) {
 			return n.echoedRuntimeItemsOwned(scopeKey, serial, gen, items, allowMutate)

@@ -302,7 +302,7 @@ func TestChannelAnswerSuccessKeepsSameIDReplacementAsk(t *testing.T) {
 		close(done)
 	}()
 	<-started
-	s.askInChannel(t.Context(), "examplechat", replacement)
+	s.channels().Ask(t.Context(), channelPorts{s}, "examplechat", replacement)
 	close(release)
 	<-done
 

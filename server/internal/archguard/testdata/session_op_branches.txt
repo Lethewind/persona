@@ -20,7 +20,7 @@ session.send judges claude 19
 session.send judges codex 17
 session.send judges cursor 1
 session.send judges traex 2
-session.start calls agentexec/claude 3
+session.start calls agentexec/claude 1
 session.start calls agentexec/cursor 1
 session.start judges agy 5
 session.start judges claude 8

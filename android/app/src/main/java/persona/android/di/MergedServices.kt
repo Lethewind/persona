@@ -251,6 +251,10 @@ internal fun mergedChats(stacks: GroupStacks, storage: ChatLocalStorage): ChatRe
                     ?: flowOf(ChatSnapshot(loading = false, verified = false))
             }
         override suspend fun loadOlder(session: SessionKey) = stacks.use(session) { it.repositories.chats.loadOlder(it.names.raw(session)) }
+        override suspend fun loadBeforeClearHistory(session: SessionKey) =
+            stacks.use(session) { it.repositories.chats.loadBeforeClearHistory(it.names.raw(session)) }
+        override suspend fun applyDirectionClear(session: SessionKey, history: String, clearFloorSeq: Int) =
+            stacks.use(session) { it.repositories.chats.applyDirectionClear(it.names.raw(session), history, clearFloorSeq) }
         override suspend fun retryLatest(session: SessionKey) = stacks.use(session) { it.repositories.chats.retryLatest(it.names.raw(session)) }
         override suspend fun confirmLatest(session: SessionKey) = stacks.use(session) { it.repositories.chats.confirmLatest(it.names.raw(session)) }
         override suspend fun earlierEnginePage(session: SessionKey, beforeSeq: Int?) =

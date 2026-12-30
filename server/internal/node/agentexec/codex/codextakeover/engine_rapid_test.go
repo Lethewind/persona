@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/proto"
 	"pgregory.net/rapid"
 )
 
@@ -60,61 +61,61 @@ func TestRapidDecideRowInvariants(t *testing.T) {
 	})
 }
 
-// bookEntry is the independent model of the one-shot token book.
-type bookEntry struct {
-	id      string
-	expires time.Time
-}
-
-// TestRapidHandoffOneShot models the prepare→commit token book: strict-after
-// expiry, one-shot consume, and eviction of older plans for the same id.
+// TestRapidHandoffOneShot checks the token book against an independent model: one attempt per token, only for its own
+// session and in time, and a newer plan of a session replaces its older one.
 func TestRapidHandoffOneShot(t *testing.T) {
+	type entry struct {
+		id, plan string
+		expires  time.Time
+	}
 	rapid.Check(t, func(t *rapid.T) {
-		book := map[string]bookEntry{}
+		var book Book[string]
+		model, tokens := map[string]entry{}, []string{"tk-1", "tk-2", "tk-3"}
 		base := time.Unix(1_700_000_000, 0)
-		ids := []string{"a", "b"}
-		for step := 0; step < rapid.IntRange(1, 120).Draw(t, "steps"); step++ {
+		for step := range rapid.IntRange(1, 80).Draw(t, "steps") {
 			now := base.Add(time.Duration(step) * time.Second)
-			switch rapid.IntRange(0, 2).Draw(t, "op") {
-			case 0: // Put
-				id := rapid.SampledFrom(ids).Draw(t, "id")
-				tok := rapid.StringMatching(`tk-[a-z0-9]{5}`).Draw(t, "tok")
-				ttl := time.Duration(rapid.IntRange(1, 20).Draw(t, "ttl")) * time.Second
-				for k, old := range book {
+			tok := rapid.SampledFrom(tokens).Draw(t, "tok")
+			id := rapid.SampledFrom([]string{"a", "b"}).Draw(t, "id")
+			if rapid.Bool().Draw(t, "issue") {
+				for k, old := range model {
 					if now.After(old.expires) || old.id == id {
-						delete(book, k)
+						delete(model, k)
 					}
 				}
-				book[tok] = bookEntry{id: id, expires: now.Add(ttl)}
-			case 1: // Consume one-shot
-				if len(book) == 0 {
-					continue
-				}
-				tok := rapid.SampledFrom(bookKeys(book)).Draw(t, "tok")
-				e := book[tok]
-				delete(book, tok)
-				if _, ok := book[tok]; ok {
-					t.Fatalf("token %s was not one-shot", tok)
-				}
-				_ = e
-			case 2: // Expiry predicate oracle
-				if len(book) == 0 {
-					continue
-				}
-				tok := rapid.SampledFrom(bookKeys(book)).Draw(t, "tok")
-				at := now.Add(time.Duration(rapid.IntRange(-5, 25).Draw(t, "delta")) * time.Second)
-				if got := at.After(book[tok].expires); got != Expired(Plan{expires: book[tok].expires}, at) {
-					t.Fatalf("Expired mismatch for %s", tok)
-				}
+				e := entry{id, rapid.StringMatching(`p-[a-z]{4}`).Draw(t, "plan"), now.Add(time.Duration(rapid.IntRange(0, 20).Draw(t, "ttl")) * time.Second)}
+				model[tok] = e
+				book.Issue(tok, id, e.plan, now, e.expires)
+				continue
+			}
+			want, ok := model[tok]
+			ok = ok && want.id == id && !now.After(want.expires)
+			delete(model, tok)
+			if got, took := book.Consume(tok, id, now); took != ok || took && got != want.plan {
+				t.Fatalf("consume %s of %s = %q, %v; want %+v, %v", tok, id, got, took, want, ok)
+			}
+			if _, again := book.Consume(tok, id, now); again {
+				t.Fatalf("token %s authorized a second attempt", tok)
 			}
 		}
 	})
 }
 
-func bookKeys(m map[string]bookEntry) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
+// A confirmation covers what the user was shown, and nothing more.
+func TestUncovered(t *testing.T) {
+	for _, tc := range []struct {
+		plan    proto.CodexTakeover
+		confirm bool
+		want    string
+	}{
+		{proto.CodexTakeover{CanResume: true}, false, ""},
+		{proto.CodexTakeover{Reason: "app_running"}, true, "app_running"},
+		{proto.CodexTakeover{Reason: "encrypted_context"}, true, "continue_only"},
+		{proto.CodexTakeover{CanResume: true, AppOwned: true, Running: true}, false, "app_confirmation_required"},
+		{proto.CodexTakeover{CanResume: true, Running: true}, false, "confirmation_required"},
+		{proto.CodexTakeover{CanResume: true, AppOwned: true, Running: true}, true, ""},
+	} {
+		if got := Uncovered(tc.plan, tc.confirm); got != tc.want {
+			t.Errorf("Uncovered(%+v, %v) = %q, want %q", tc.plan, tc.confirm, got, tc.want)
+		}
 	}
-	return out
 }

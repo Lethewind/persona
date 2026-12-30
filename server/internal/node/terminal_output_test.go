@@ -8,13 +8,12 @@ import (
 	"errors"
 	"io"
 	"net"
-	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -25,6 +24,15 @@ const outputTestSession = "test-session"
 
 func localOutputSecret(fill byte) string {
 	return base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{fill}, 32))
+}
+
+// terminalOutputOpenReply is the socket handshake as a local reader sees it (termhost's outputOpenReply).
+type terminalOutputOpenReply struct {
+	Pending   bool   `json:"pending,omitempty"`
+	Proof     string `json:"proof,omitempty"`
+	MachineID string `json:"machine_id,omitempty"`
+	LeaseMS   int64  `json:"lease_ms,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 type outputTestSocket struct {
@@ -79,76 +87,22 @@ func outputLease(n *Node, nonce string) devicewire.TerminalOutputLeaseUpdate {
 		WatchID: devicewire.TerminalOutputWatchID(localOutputSecret(1)), Nonce: nonce, Proof: localOutputSecret(2)}
 }
 
-func installLocalOutputWatch(ctx context.Context, n *Node, id devicewire.TerminalOutputWatchID) *termStream {
-	s := newTestStream(func() {}, n.terminalOutputWatch(ctx, id))
-	n.setTermStream(outputTestSession, s)
-	return s
+// applyTerminalOutput sends a grant, renewal or revocation as the hub does.
+func applyTerminalOutput(ctx context.Context, n *Node, u devicewire.TerminalOutputLeaseUpdate, grant bool) bool {
+	method, params := devicewire.MethodTerminalOutputUpdate, any(u)
+	if grant {
+		method, params = devicewire.MethodTerminalOutputGrant, devicewire.TerminalOutputGrant{MachineID: u.MachineID,
+			SessionID: u.SessionID, WatchID: u.WatchID, Nonce: u.Nonce, Proof: u.Proof}
+	}
+	raw, _ := json.Marshal(params)
+	got, err := n.terminalOutputRPC(ctx, method, raw)
+	return err == nil && got.Admitted
 }
 
-func TestTerminalOutputNegotiationAndLease(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		n := &Node{machineID: "canonical", peer: rpc.New("n", io.Discard)}
-		nonce := localOutputSecret(3)
-		for _, watchID := range []devicewire.TerminalOutputWatchID{"", "invalid"} {
-			installLocalOutputWatch(ctx, n, watchID)
-			s := localOutputSocket(t, ctx, n, nonce)
-			if got := s.reply(t); got.Error == "" || got.Pending || got.Proof != "" {
-				t.Fatalf("legacy or disabled watch yielded %+v", got)
-			}
-		}
-		if got := (&standby{}).answer(sockRequest{Kind: terminalOutputOpen}); got.(map[string]any)["away"] != true {
-			t.Fatalf("standby response = %+v", got)
-		}
-		u := outputLease(n, nonce)
-		installLocalOutputWatch(ctx, n, u.WatchID)
-		if n.applyTerminalOutput(ctx, u, true) {
-			t.Fatal("grant without a pending socket succeeded")
-		}
-		s := localOutputSocket(t, ctx, n, nonce)
-		s.pending(t)
-		wrong := u
-		wrong.MachineID = "alias"
-		if n.applyTerminalOutput(ctx, wrong, true) {
-			t.Fatal("Node accepted a non-canonical machine")
-		}
-		wrong = u
-		wrong.WatchID = devicewire.TerminalOutputWatchID(localOutputSecret(20))
-		if n.applyTerminalOutput(ctx, wrong, true) {
-			t.Fatal("Node accepted an obsolete watch")
-		}
-		otherConn, closeOther := context.WithCancel(ctx)
-		defer closeOther()
-		if n.applyTerminalOutput(otherConn, u, true) {
-			t.Fatal("Node accepted proof from a different connection")
-		}
-		if !n.applyTerminalOutput(ctx, u, true) || n.applyTerminalOutput(ctx, u, true) {
-			t.Fatal("a grant did not admit exactly once")
-		}
-		s.admitted(t, u)
-		time.Sleep(devicewire.TerminalOutputRenewal) // sleep-ok: virtual synctest time reaches the renewal interval
-		wrong = u
-		wrong.Proof = localOutputSecret(20)
-		if n.applyTerminalOutput(ctx, wrong, false) || !n.applyTerminalOutput(ctx, u, false) {
-			t.Fatal("only a matching proof may renew")
-		}
-		time.Sleep(devicewire.TerminalOutputLease - time.Nanosecond) // sleep-ok: virtual synctest time stops just before expiry
-		synctest.Wait()
-		active := n.termOutput.Viewer(nonce) != nil
-		if !active {
-			t.Fatal("renewed lease expired early")
-		}
-		time.Sleep(time.Nanosecond) // sleep-ok: virtual synctest time reaches lease expiry
-		s.closed(t)
-		if n.applyTerminalOutput(ctx, u, false) {
-			t.Fatal("expired lease revived")
-		}
-		reopened := localOutputSocket(t, ctx, n, nonce)
-		if got := reopened.reply(t); got.Error == "" || got.Pending {
-			t.Fatalf("consumed nonce reopened: %+v", got)
-		}
-	})
+func installLocalOutputWatch(ctx context.Context, n *Node, id devicewire.TerminalOutputWatchID) *termStream {
+	s := newTestStream(func() {}, n.terminalOutputWatch(ctx, id))
+	n.terms.Set(outputTestSession, s)
+	return s
 }
 
 func TestTerminalOutputRevocation(t *testing.T) {
@@ -158,14 +112,14 @@ func TestTerminalOutputRevocation(t *testing.T) {
 				ctx, cancel := context.WithCancel(context.Background())
 				defer cancel()
 				n := &Node{machineID: "canonical", peer: rpc.New("n", io.Discard), reload: &ResidentReload{}}
-				n.reload.peer(n.peer, func() {}, n.termOutput.RevokeAll)
+				n.reload.peer(n.peer, func() {}, n.terms.RevokeOutput)
 				nonce := localOutputSecret(3)
 				u := outputLease(n, nonce)
 				installLocalOutputWatch(ctx, n, u.WatchID)
 				s := localOutputSocket(t, ctx, n, nonce)
 				s.pending(t)
 				if mode != "pending" {
-					if !n.applyTerminalOutput(ctx, u, true) {
+					if !applyTerminalOutput(ctx, n, u, true) {
 						t.Fatal("grant refused")
 					}
 					s.admitted(t, u)
@@ -175,17 +129,17 @@ func TestTerminalOutputRevocation(t *testing.T) {
 					u.Revoke = true
 					wrong := u
 					wrong.WatchID = devicewire.TerminalOutputWatchID(localOutputSecret(20))
-					if n.applyTerminalOutput(ctx, wrong, false) {
+					if applyTerminalOutput(ctx, n, wrong, false) {
 						t.Fatal("obsolete watch revoked a socket")
 					}
-					if !n.applyTerminalOutput(ctx, u, false) {
+					if !applyTerminalOutput(ctx, n, u, false) {
 						t.Fatal("revoke did not find the socket")
 					}
 					u.Revoke = false
 				case "watch replacement":
 					installLocalOutputWatch(ctx, n, devicewire.TerminalOutputWatchID(localOutputSecret(20)))
 				case "unwatch":
-					n.terminalUnwatch(u.SessionID.String())
+					n.terms.Unwatch(u.SessionID.String())
 				case "disconnect":
 					cancel()
 				case "reload":
@@ -194,10 +148,10 @@ func TestTerminalOutputRevocation(t *testing.T) {
 					}
 				}
 				s.closed(t)
-				if n.applyTerminalOutput(ctx, u, true) {
+				if applyTerminalOutput(ctx, n, u, true) {
 					t.Fatal("late grant after revocation succeeded")
 				}
-				if n.applyTerminalOutput(ctx, u, false) {
+				if applyTerminalOutput(ctx, n, u, false) {
 					t.Fatal("late renewal after revocation succeeded")
 				}
 			})
@@ -250,7 +204,7 @@ func TestTerminalOutputFrameParity(t *testing.T) {
 				manager := rpc.New("m", managerWire)
 				seen := make(chan devicewire.TerminalFrame, 3)
 				manager.OnEvent = func(event string, raw json.RawMessage) {
-					if event == terminalFrameEvent {
+					if event == termhost.FrameEvent {
 						var frame devicewire.TerminalFrame
 						if json.Unmarshal(raw, &frame) == nil {
 							seen <- frame
@@ -298,58 +252,6 @@ func TestTerminalOutputFrameParity(t *testing.T) {
 					t.Fatal(err)
 				}
 				s.closed(t)
-			})
-		})
-	}
-}
-
-func TestTerminalOutputSlowReaderDoesNotDelayHub(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		data  string
-		count int
-	}{
-		{name: "64 frames", data: "YQ==", count: 65},
-		{name: "1 MiB", data: strings.Repeat("YQAA", 53<<10), count: 5},
-		{name: "256 KiB frame", data: strings.Repeat("YQAA", 64<<10), count: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(context.Background())
-				defer cancel()
-				var hub bytes.Buffer
-				n := &Node{machineID: "canonical", peer: rpc.New("n", &hub), secrets: newSecretStage()}
-				stream := installLocalOutputWatch(ctx, n, devicewire.TerminalOutputWatchID(localOutputSecret(1)))
-				slow := outputLease(n, localOutputSecret(3))
-				fast := outputLease(n, localOutputSecret(4))
-				slowSock := localOutputSocket(t, ctx, n, slow.Nonce)
-				fastSock := localOutputSocket(t, ctx, n, fast.Nonce)
-				slowSock.pending(t)
-				fastSock.pending(t)
-				if !n.applyTerminalOutput(ctx, slow, true) || !n.applyTerminalOutput(ctx, fast, true) {
-					t.Fatal("could not admit both viewers")
-				}
-				slowSock.admitted(t, slow)
-				fastSock.admitted(t, fast)
-				start := time.Now()
-				emitter := newTerminalEmitter(n, outputTestSession, stream)
-				for i := range tc.count {
-					emitter.Emit(host.Frame{Full: true, Width: 40, Height: 2, Data: tc.data})
-					if tc.count > 1 {
-						var frame devicewire.TerminalFrame
-						if err := fastSock.dec.Decode(&frame); err != nil || frame.Seq != i+1 {
-							t.Fatalf("fast viewer got seq %d, err %v", frame.Seq, err)
-						}
-						synctest.Wait()
-					}
-				}
-				slowSock.closed(t)
-				if tc.count == 1 {
-					fastSock.closed(t)
-				}
-				if got := bytes.Count(hub.Bytes(), []byte("\n")); got != tc.count || !time.Now().Equal(start) {
-					t.Fatalf("Hub got %d/%d frames over %s", got, tc.count, time.Since(start))
-				}
 			})
 		})
 	}

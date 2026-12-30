@@ -18,7 +18,7 @@ type chainSignalEnv struct {
 
 func newChainSignalEnv() *chainSignalEnv {
 	book := ledger.New(reachCore{}, nil, nil, nil, nil, nil, nil)
-	return &chainSignalEnv{d: source.NewDesk(book, nil), book: book}
+	return &chainSignalEnv{d: source.NewDesk(book, nil, nil), book: book}
 }
 
 func (e *chainSignalEnv) bare() *source.Pass { return e.d.At(ledgertest.Look(e.book).Step()) }

@@ -40,7 +40,7 @@ func (l *fitTestLocal) TerminalSize(ctx context.Context, pid int) (int, int, err
 	return 0, 0, errors.New("no term size")
 }
 
-func fitRig(t *testing.T) (*Manager, *testTermDeps, *orcarttest.Fake, *fitTestLocal) {
+func fitRig(t *testing.T) (*Manager, *testTerminals, *orcarttest.Fake, *fitTestLocal) {
 	t.Helper()
 	o := orcarttest.New(t)
 	o.SetTerminals(orcarttest.Terminal(testFitHandle, "tab1", "leaf1", "w1", "/tmp/repo", "main", "", ""))
@@ -60,14 +60,12 @@ func fitRig(t *testing.T) (*Manager, *testTermDeps, *orcarttest.Fake, *fitTestLo
 	t.Cleanup(func() { FitCheckEvery, orcahost.FitListAge = oldCheck, oldAge })
 
 	dir := t.TempDir()
-	d := newTestTermDeps(dir)
+	d := newTestTerminals(dir)
 	d.hosts = []host.Host{h}
 	d.paneOf[testFitPane] = "orca:tab1:leaf1"
-	d.fitter = h
-	d.fitterByKind[host.Orca] = h
-	m := NewManager(d)
+	m := d.manager()
 	t.Cleanup(func() {
-		d.SetTermStream(testFitPane, nil)
+		d.streams.Unwatch(testFitPane)
 		waitFitCondition(t, "every fit given back", func() bool {
 			return len(BookFor(dir).Left()) == 0 && !fitFileExists(dir)
 		})
@@ -146,7 +144,6 @@ func fitReq(cols, rows int) *ControlRequest {
 func TestFitGivenBackWhenTheConnectionEnds(t *testing.T) {
 	m, d, o, _ := fitRig(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	d.connCtx = ctx
 	if _, err := m.WatchWithOutput(ctx, testFitPane, fitReq(44, 30), "", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +155,7 @@ func TestFitGivenBackWhenTheConnectionEnds(t *testing.T) {
 // The lease running out (the hub stopped renewing it) gives the size back and tells the hub.
 func TestFitGivenBackWhenTheLeaseRunsOut(t *testing.T) {
 	m, d, o, _ := fitRig(t)
-	d.lease = 100 * time.Millisecond
+	m.link.lease = 100 * time.Millisecond
 	if _, err := m.WatchWithOutput(context.Background(), testFitPane, fitReq(44, 30), "", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +307,7 @@ func TestFitHandedToTheNextDevice(t *testing.T) {
 	if c, r := o.Size(testFitHandle); c != 50 || r != 25 {
 		t.Fatalf("Orca has %dx%d", c, r)
 	}
-	d.SetTermStream(testFitPane, nil)
+	d.streams.Unwatch(testFitPane)
 	waitFitCondition(t, "the computer's size back", fitSizeIs(o, 120, 40))
 	assertNoInvalidOrca(t, o)
 }

@@ -68,7 +68,7 @@ func init() {
 			feishu.mu.Lock()
 			defer feishu.mu.Unlock()
 			feishu.host = h
-			return nil
+			return attendanceMeeting{botport.NopMeetingService()}
 		},
 		BotSuccessor: capabilitywire.SuccessorDecl{Capability: botCapability, Point: "channel", ExtensionID: "example", ContributionID: "feishu"},
 	})
@@ -76,6 +76,7 @@ func init() {
 
 type platformClient struct {
 	botport.Client
+	card          atomic.Value
 	appID, domain string
 }
 
@@ -91,8 +92,15 @@ func (c *platformClient) note() (string, error) {
 	feishu.sent = append(feishu.sent, c.appID)
 	return "om_sent", nil
 }
-func (c *platformClient) Send(context.Context, string, string, string, string, string) (string, error) {
+func (c *platformClient) Send(_ context.Context, _, _, kind, body, _ string) (string, error) {
+	if kind == botcard.TypeInteractive {
+		c.card.Store(body)
+	}
 	return c.note()
+}
+func (c *platformClient) SendUser(ctx context.Context, owner, kind, body, key string) (string, string, error) {
+	id, err := c.Send(ctx, "open_id", owner, kind, body, key)
+	return id, "oc_owner", err
 }
 func (c *platformClient) Reply(context.Context, string, string, string, string, bool) (string, error) {
 	return c.note()

@@ -127,7 +127,11 @@ func (s *Service) prepareOwnerPromises(ctx context.Context, src assistantwire.In
 		}
 
 		id := source.ItemID(src.ID, t.Thread, t.Last)
-		if s.ownerPromiseCovered(p, t.Last, id) {
+		requestItems, known := s.inbox.sources.PromiseRequestItems(src.ID, p)
+		if !known {
+			continue
+		}
+		if s.ownerPromiseCovered(requestItems, p, t.Last, id) {
 			t.Done = connector.DoneRead
 			out = append(out, t)
 			continue
@@ -210,21 +214,10 @@ func (s *Service) classifyOwnerPromise(ctx context.Context, t connector.InboxThi
 
 // A topic can carry several unrelated requests. Exact source messages and
 // existing Inbox bindings prove coverage, while a topic or title alone does not.
-func (s *Service) ownerPromiseCovered(p *connectorwire.OwnerPromise, message, itemID string) bool {
+func (s *Service) ownerPromiseCovered(requestItems map[string]bool, p *connectorwire.OwnerPromise, message, itemID string) bool {
 	if p == nil {
 		return false
 	}
-	requestItems := map[string]bool{}
-	if p.RequestID != "" {
-		thread := "larkcli:chat:" + string(p.ChatID) + ":thread:" + string(p.TopicID)
-		requestItems[source.ItemID("larkcli", thread, string(p.RequestID))] = true
-		// The open request can have accumulated multiple messages since the card
-		// was created. Find the exact current move as well as the first-move id.
-		for _, id := range s.inbox.sources.AtMessage("larkcli", thread, string(p.RequestID)) {
-			requestItems[id] = true
-		}
-	}
-
 	requestID := string(p.RequestID)
 	return s.todos.promiseCovered(requestID, requestItems, message, itemID, string(p.ChatID))
 }

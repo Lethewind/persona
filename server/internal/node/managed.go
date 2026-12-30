@@ -971,7 +971,10 @@ func (o *codexLaunchOwner) probeProgram(exe string, argv []string) (string, []st
 }
 
 func (o *codexLaunchOwner) beforeHook(ctx context.Context, exe string, argv, env []string) ([]string, error) {
-	return codexstart.EnsureNoSharedDaemon(ctx, exe, argv, env, codexRunnerPorts())
+	if hookVar := (codexBoundary{}).HookVar(env); hookVar != "" {
+		return codexstart.EnsureNoSharedDaemon(ctx, exe, argv, env, hookVar)
+	}
+	return argv, nil
 }
 
 func (o *codexLaunchOwner) afterHook(_ context.Context, _ string, argv, _ []string) (bool, error) {

@@ -139,7 +139,7 @@ func (n *Node) lookForWithdrawalLocked(ctx context.Context, id, pane string, sen
 			return withdrawnTurn{}, true
 		}
 		w = withdrawnTurn{line: line, at: at}
-		if r, ok := n.echoes.byLine(id, line); ok && !r.Withdrawn.IsZero() {
+		if r, ok := n.echoes.ByLine(id, line); ok && !r.Withdrawn.IsZero() {
 			recorded = n.withdrawn(id, f, w)
 		}
 	}
@@ -205,7 +205,7 @@ func (n *Node) withdrawn(id string, f *transcript.File, w withdrawnTurn) bool {
 		return false
 	}
 	n.withdraws.set(id, w)
-	if r, ok := n.echoes.markWithdrawn(id, line, time.Now()); ok && seen {
+	if r, ok := n.echoes.MarkWithdrawn(id, line, time.Now()); ok && seen {
 		n.notifyEcho(r)
 	}
 	n.forgetMeta(n.transcriptPath(id)) // the session list's quick read: the turn is over

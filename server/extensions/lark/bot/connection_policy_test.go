@@ -24,10 +24,10 @@ import (
 type scriptedPlatform struct {
 	mu       sync.Mutex
 	calls    int
-	endpoint func(call int) (larkEndpoint, error)
+	endpoint func(call int) (larkauth.Endpoint, error)
 }
 
-func (p *scriptedPlatform) Endpoint(context.Context) (larkEndpoint, error) {
+func (p *scriptedPlatform) Endpoint(context.Context) (larkauth.Endpoint, error) {
 	p.mu.Lock()
 	p.calls++
 	call := p.calls
@@ -40,8 +40,8 @@ func (p *scriptedPlatform) TenantToken(context.Context) (string, int64, error) {
 	return "tok", 3600, nil
 }
 
-func (p *scriptedPlatform) BotInfo(context.Context) (larkBotInfo, error) {
-	return larkBotInfo{OpenID: testBotOpenID, AppName: "Test Bot"}, nil
+func (p *scriptedPlatform) BotInfo(context.Context) (larkauth.BotInfo, error) {
+	return larkauth.BotInfo{OpenID: testBotOpenID, AppName: "Test Bot"}, nil
 }
 
 func (p *scriptedPlatform) endpointCalls() int {
@@ -140,8 +140,8 @@ func TestConnectionRunSanitizesDialLogs(t *testing.T) {
 
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws?service_id=42&ticket=dial_secret_abc&device_id=dev_xyz#frag"
 	plat := &scriptedPlatform{
-		endpoint: func(int) (larkEndpoint, error) {
-			return larkEndpoint{URL: wsURL}, nil
+		endpoint: func(int) (larkauth.Endpoint, error) {
+			return larkauth.Endpoint{URL: wsURL}, nil
 		},
 	}
 
@@ -211,11 +211,11 @@ func TestConnectionQuotaPauseLadderAndReset(t *testing.T) {
 	// Calls 1..5 fail with 99991403 (ladder: 1h, 2h, 4h, 6h, 6h cap).
 	// Call 6 succeeds and resets the quota ladder; call 7 fails again with 99991403 -> back to 1h.
 	plat := &scriptedPlatform{
-		endpoint: func(call int) (larkEndpoint, error) {
+		endpoint: func(call int) (larkauth.Endpoint, error) {
 			if call == 6 {
-				return larkEndpoint{URL: "wss://open.feishu.cn/ws?service_id=7"}, nil
+				return larkauth.Endpoint{URL: "wss://open.feishu.cn/ws?service_id=7"}, nil
 			}
-			return larkEndpoint{}, &larkauth.Error{
+			return larkauth.Endpoint{}, &larkauth.Error{
 				Kind: "other",
 				Op:   "endpoint",
 				Code: botcodec.CodeMonthlyQuotaExceeded,
@@ -281,8 +281,8 @@ func TestConnectionQuotaPauseLadderAndReset(t *testing.T) {
 func TestConnectionAppliesInitialAndPongReconnectPolicy(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	plat := &scriptedPlatform{
-		endpoint: func(int) (larkEndpoint, error) {
-			var ep larkEndpoint
+		endpoint: func(int) (larkauth.Endpoint, error) {
+			var ep larkauth.Endpoint
 			ep.URL = "wss://open.feishu.cn/ws?service_id=42"
 			ep.ClientConfig.PingInterval = 60
 			ep.ClientConfig.ReconnectInterval = 90
@@ -365,8 +365,8 @@ func TestConnectionAuthRejectionCooldown(t *testing.T) {
 		t.Run(fmt.Sprintf("code_%d", code), func(t *testing.T) {
 			now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 			plat := &scriptedPlatform{
-				endpoint: func(int) (larkEndpoint, error) {
-					return larkEndpoint{}, &larkauth.Error{
+				endpoint: func(int) (larkauth.Endpoint, error) {
+					return larkauth.Endpoint{}, &larkauth.Error{
 						Kind: larkauth.ErrKindAuth,
 						Op:   "endpoint",
 						Code: code,
@@ -438,8 +438,8 @@ func TestConnectionHTTP429RetryAfter(t *testing.T) {
 	t.Run("dial_http_429_retry_after", func(t *testing.T) {
 		now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 		plat := &scriptedPlatform{
-			endpoint: func(int) (larkEndpoint, error) {
-				return larkEndpoint{URL: "wss://open.feishu.cn/ws?service_id=1&ticket=top_secret"}, nil
+			endpoint: func(int) (larkauth.Endpoint, error) {
+				return larkauth.Endpoint{URL: "wss://open.feishu.cn/ws?service_id=1&ticket=top_secret"}, nil
 			},
 		}
 		ctx, cancel := context.WithCancel(context.Background())

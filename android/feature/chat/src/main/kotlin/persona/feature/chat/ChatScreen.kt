@@ -2284,8 +2284,13 @@ private fun ChatPageActiveFooter(
         readOnly = ctx.readOnly || ctx.rewindEdit.branchView.viewingHistory || !ctx.canCompose,
         assistantChat = assistantChat,
         hubScope = chrome.hubScope,
-        onReloadChat = {
-            inputs.repository.retryLatest(ctx.key)
+        onReloadChat = { receipt ->
+            val floor = receipt?.clearFloorSeq
+            if (receipt != null && receipt.history.isNotEmpty() && floor != null && floor >= 0) {
+                inputs.repository.applyDirectionClear(ctx.key, receipt.history, floor)
+            } else {
+                inputs.repository.retryLatest(ctx.key)
+            }
             inputs.sessions.refresh()
         },
         onNotice = actions.onNotice,

@@ -38,7 +38,7 @@ func TestReachedAdvancesTheCursorForTheSameItemAndTask(t *testing.T) {
 	b := reachBook(t, it)
 	f := Forward{ref: forwardRef(b, it), snap: inboxread.Clone(*it)}
 
-	NewLinker(b).Reached(f, "task-1")
+	ruledLinker(b).Reached(f, "task-1")
 	if n, last := it.Agent.Signaled(); n != 3 || last != "c1" {
 		t.Fatalf("cursor = %d %q, want 3 c1", n, last)
 	}
@@ -48,20 +48,20 @@ func TestReachedAdvancesTheCursorForTheSameItemAndTask(t *testing.T) {
 		Agent: &record.InboxAgent{TodoID: "task-1"}}
 	b.Publish(it2.ID, it2)
 	stale := Forward{ref: forwardRef(b, it), snap: inboxread.Clone(*it)}
-	NewLinker(b).Reached(stale, "task-1")
+	ruledLinker(b).Reached(stale, "task-1")
 	if n, _ := it2.Agent.Signaled(); n != 0 {
 		t.Fatalf("the old pointer moved the new item's cursor to %d", n)
 	}
 
 	// The current item for another task must not be advanced for this forward.
 	current := Forward{ref: forwardRef(b, it2), snap: inboxread.Clone(*it2)}
-	NewLinker(b).Reached(current, "task-other")
+	ruledLinker(b).Reached(current, "task-other")
 	if n, last := it2.Agent.Signaled(); n != 0 || last != "" {
 		t.Fatalf("another task moved the cursor: %d %q", n, last)
 	}
 
 	// The matching current item and task advances it.
-	NewLinker(b).Reached(current, "task-1")
+	ruledLinker(b).Reached(current, "task-1")
 	if n, last := it2.Agent.Signaled(); n != 4 || last != "c2" {
 		t.Fatalf("cursor = %d %q, want 4 c2", n, last)
 	}

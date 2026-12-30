@@ -1,8 +1,7 @@
 // Pure resume_argv mechanics for the Herdr cluster: the per-pane report lock,
 // the shell quoting and length/sayability rules, the herdr version gate that
 // decides whether a server keeps resume_argv, and the PowerShell restore-script
-// writer. The node owns the launch-spec record and the command-line builders;
-// these helpers are the execution-domain half of herdrresume.go.
+// writer.
 //
 // Faithful move; limits and quoting are unchanged.
 

@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"context"
 	"encoding/json"
 	"os"
@@ -429,9 +431,9 @@ func TestOutsideClaudeSendRefusals(t *testing.T) {
 // client_msg_id, while another Claude session's message with the same words is not.
 func TestEchoTiesAPeerSend(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "P", Text: "reply with OK", SentAt: t0, AfterSeq: 1})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "Q", Text: "and then stop", SentAt: t0, AfterSeq: 1})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "P", Text: "reply with OK", SentAt: t0, AfterSeq: 1})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "Q", Text: "and then stop", SentAt: t0, AfterSeq: 1})
 	peer := func(uuid, from, body string) string {
 		return `{"type":"user","uuid":"` + uuid + `","timestamp":"` + t0.Add(time.Second).UTC().Format(time.RFC3339Nano) +
 			`","isMeta":true,"message":{"role":"user","content":"Another Claude session sent a message:\n<cross-session-message from-name=\"` +
@@ -445,8 +447,8 @@ func TestEchoTiesAPeerSend(t *testing.T) {
 		peer("p1", "Persona", "reply with OK"),
 		queued,
 	)
-	l.match("s", echoInTranscript, items)
-	sameTags(t, l.tag("s", echoInTranscript, items), map[string]string{"p1#0": "P", "q1#0": "Q"})
+	l.Match("s", transcriptindex.EchoInTranscript, items)
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), map[string]string{"p1#0": "P", "q1#0": "Q"})
 }
 
 // A mode or effort change for a Claude outside Persona's terminals is refused with a reason that says where to change

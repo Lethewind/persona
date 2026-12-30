@@ -292,6 +292,32 @@ class AppleModuleRefsTests(unittest.TestCase):
             if 'Packages' in path.parts and 'PersonaSettings' not in path.parts:
                 self.assertNotRegex(code, uses, path)
 
+    def test_chat_composer_is_a_leaf(self):
+        package = ROOT / 'apple/Packages/PersonaChat'
+        manifest = (package / 'Package.swift').read_text()
+        self.assertNotRegex(blank(manifest), r'\.\s*(?:package|binaryTarget|systemLibrary|plugin)\s*\(')
+        self.assertNotRegex(blank(manifest), r'\.\s*target\s*\([^)]*\bdependencies\s*:')
+        targets = parse_manifest(str(package), 'Package.swift', manifest)
+        self.assertEqual({t.name: t.deps for t in targets}, {'PersonaChat': [], 'PersonaChatTests': ['PersonaChat']})
+        scanned = set(swift_files())
+        for source in (package / 'Sources').rglob('*.swift'):
+            self.assertIn(source.relative_to(ROOT), scanned)
+            code = blank(source.read_text())
+            imports = set(re.findall(r'\bimport\s+`?(\w+)', code))
+            self.assertFalse(imports - {'Swift', 'Foundation'}, f'{source}: unexpected imports {imports}')
+            self.assertNotRegex(code, r'\b(?:SwiftUI|UIKit|AppKit|AppModel|ChatView)\b|@_exported\b', source)
+
+    def test_chat_composer_consumers_import_it_directly(self):
+        uses = re.compile(r'\b(?:ComposerBannerCoordinator|ComposerAdvisoryBanner|PersonaChat)\b')
+        for path in swift_files():
+            text = (ROOT / path).read_text()
+            if not uses.search(text):
+                continue
+            code = blank(text)
+            self.assertNotRegex(code, r'@_exported\s+import\s+`?PersonaChat\b', path)
+            if 'Packages' not in path.parts and uses.search(code):
+                self.assertRegex(code, r'(?m)^import PersonaChat\s*$', path)
+
     def test_every_module_directory_exists_and_declares_types(self):
         syms = symbols(list(swift_files()))
         for module, dirs in MODULES.items():

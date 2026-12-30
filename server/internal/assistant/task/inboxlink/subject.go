@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
-	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -19,7 +18,9 @@ type Subject struct {
 	open, eligible, pinned          bool // pinned: the context is the newest mail's own text
 	hasMail, hasLark, hasConnector  bool
 	title, preview, body, context   string
-	current                         string   // the context without the background larkcli marks
+	current                         string   // the context without the background history its source marks
+	ruled                           bool     // its source says which messages of the context are the newest
+	newest                          []string // those
 	links                           []string // Links
 	thread                          string   // a connector's
 	group, groupThread              string   // the connector a grouped item is of, and its thread
@@ -28,10 +29,11 @@ type Subject struct {
 	forwarded                       bool
 }
 
-func SubjectOf(it *record.InboxItem) Subject {
+// subjectOf is a Subject before its source's rules (Linker.Subject): its whole context counts as current.
+func subjectOf(it *record.InboxItem) Subject {
 	s := Subject{id: it.ID, kind: it.Kind, source: it.Source, last: it.Last, at: it.UpdatedAt, open: it.Open(), eligible: it.TaskLinkEligible(),
 		pinned: it.BodyOf == it.Last && it.Last != "", hasMail: it.Mail != nil, hasLark: it.Lark != nil, hasConnector: it.Connector != nil,
-		title: it.Title, preview: it.Preview, body: it.Body, context: it.Context, current: currentContext(it), links: Links(it),
+		title: it.Title, preview: it.Preview, body: it.Body, context: it.Context, current: it.Context, links: Links(it),
 		message: cmp.Or(it.Mail, &record.InboxMail{}).MessageID, thread: cmp.Or(it.Connector, &assistantwire.InboxConnector{}).Thread}
 	if it.Group != nil {
 		s.group, s.groupThread = it.Group.Connector, it.Group.Thread
@@ -85,40 +87,12 @@ func (s Subject) TaskURLs(githubOnly bool) (prs, issues, numbers []string) {
 	return taskapp.ExtractInboxTaskURLs(direct, s.message, []string{s.title, s.preview, s.body, s.current}, thread, githubOnly)
 }
 
-// currentContext leaves out the background history that larkcli marks in its context. Another connector's context has no
-// such mark, and where its newest message begins must not be guessed from its text: a wrong guess loses a link.
-func currentContext(it *record.InboxItem) string {
-	if it.Source != "larkcli" || it.Group != nil || len(it.MergedFrom) != 0 {
-		return it.Context // a group's or a merge's context holds several events
-	}
-	_, current, ok := strings.Cut(it.Context, inboxread.LarkCurrentMessages)
-	if !ok {
-		return it.Context
-	}
-	current, _, _ = strings.Cut(current, inboxread.LarkBackground)
-	return current
-}
-
 // NewestTexts are the texts that tell what came last, without the older history a context may hold.
 func (s Subject) NewestTexts() []string {
 	texts := []string{s.title, s.preview, s.body}
 	switch {
-	case s.source == "larkcli":
-		_, current, ok := strings.Cut(s.context, inboxread.LarkCurrentMessages)
-		if !ok {
-			break
-		}
-		current, _, _ = strings.Cut(current, inboxread.LarkBackground)
-		positions := inboxread.LarkContextMessageLine.FindAllStringIndex(current, -1)
-		for i, pos := range positions {
-			end := len(current)
-			if i+1 < len(positions) {
-				end = positions[i+1][0]
-			}
-			if message := current[pos[0]:end]; strings.HasPrefix(message, "["+s.at.UTC().Format(time.RFC3339)+"] ") {
-				texts = append(texts, message)
-			}
-		}
+	case s.ruled:
+		texts = append(texts, s.newest...)
 	case s.hasMail:
 		if s.pinned {
 			texts = append(texts, s.context)
@@ -141,7 +115,7 @@ type Linked struct {
 
 func linkedOf(it *record.InboxItem, todo string) Linked {
 	repo, _ := Scope(it)
-	return Linked{subject: SubjectOf(it), todo: todo, url: URL(it), repo: repo, number: Number(it)}
+	return Linked{subject: subjectOf(it), todo: todo, url: URL(it), repo: repo, number: Number(it)}
 }
 
 func (l Linked) Todo() string   { return l.todo }

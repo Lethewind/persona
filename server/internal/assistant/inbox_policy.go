@@ -140,7 +140,7 @@ func (s *Service) inboxModelRefusal(ctx context.Context, machine, session, origi
 			if name == "lark_search" || name == "larkcli_search" || s.ext != nil && s.ext.ConnectorTool(name) && strings.HasSuffix(name, "_search") {
 				// Global search becomes allowlistable only for a selected source with an active visibility boundary, where
 				// the provider declaration and the manager's post-result filter apply. Preserve the legacy refusal otherwise.
-				source, kind, _, known := s.inboxVisibility().Tool(name)
+				source, kind, _, _, known := s.inboxVisibility().Tool(name)
 				visibility := fullCfg.Visibility
 				if !known || kind != "search" || visibility == nil || !visibility.DirectChats && len(visibility.Chats) == 0 ||
 					!visibility.AppliesTo(source) {

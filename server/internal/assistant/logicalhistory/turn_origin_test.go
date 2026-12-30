@@ -25,18 +25,26 @@ func TestProjectTurnOriginTranslatesIDsAndRespectsClearFloor(t *testing.T) {
 	open := proto.Item{ID: "u1#0", Seq: 5, Role: "user", Kind: proto.KindText, Text: "Merge all PRs", ClientMsgID: "c1"}
 	queued := proto.Item{ID: "q1#0", Seq: 12, Role: "user", Kind: proto.KindText, Text: "Also check CI", ClientMsgID: "c2", Queued: true}
 	origin := &proto.TurnOrigin{
-		Complete:   true,
-		Opening:    &open,
-		UserItems:  []proto.Item{open, queued},
-		BriefItems: []proto.Item{open, queued},
+		Complete:          true,
+		AllRoleProvenance: true,
+		Opening:           &open,
+		UserItems:         []proto.Item{open, queued},
+		BriefItems:        []proto.Item{open, queued},
 	}
 
 	projected, err := projectTurnOrigin(seg, origin, c, false, 0)
 	if err != nil {
 		t.Fatalf("projectTurnOrigin: %v", err)
 	}
-	if projected == nil || !projected.Complete || projected.Opening == nil {
-		t.Fatalf("projected = %+v, want complete", projected)
+	if projected == nil || !projected.Complete || !projected.AllRoleProvenance || projected.Opening == nil {
+		t.Fatalf("projected = %+v, want complete with AllRoleProvenance", projected)
+	}
+	// Legacy origins without AllRoleProvenance must keep AllRoleProvenance false through projection.
+	legacyOrigin := *origin
+	legacyOrigin.AllRoleProvenance = false
+	legacyProjected, err := projectTurnOrigin(seg, &legacyOrigin, c, false, 0)
+	if err != nil || legacyProjected == nil || !legacyProjected.Complete || legacyProjected.AllRoleProvenance {
+		t.Fatalf("legacyProjected = (%+v, %v), want complete with AllRoleProvenance=false", legacyProjected, err)
 	}
 	if projected.Opening.Seq != 105 || projected.Opening.ID != seg.ItemID("u1#0") {
 		t.Fatalf("Opening = %+v, want seq=105 id=%s", projected.Opening, seg.ItemID("u1#0"))

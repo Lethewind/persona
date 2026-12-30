@@ -32,7 +32,7 @@ func projectTurnOrigin(seg logwire.Segment, origin *proto.TurnOrigin, c *db.Logi
 		projected.MemoryInjections = nil
 		return projected, true, nil
 	}
-	out := &proto.TurnOrigin{Complete: true}
+	out := &proto.TurnOrigin{Complete: true, AllRoleProvenance: origin.AllRoleProvenance}
 	if origin.Opening != nil {
 		op, ok, err := projectOne(*origin.Opening)
 		if err != nil {

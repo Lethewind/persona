@@ -117,8 +117,8 @@ func ExtractInboxOutboundSpec(
 	connCanReply bool,
 	connThread string,
 	itemLast string,
-	messageTarget func(string) string,
-) (channel, target, replyTo string, replyInThread bool, sourceAccount, thread string, ok bool) {
+	target string,
+) (channel, targetOut, replyTo string, replyInThread bool, sourceAccount, thread string, ok bool) {
 	if hasNonIM {
 		return "", "", "", false, "", "", false
 	}
@@ -134,16 +134,13 @@ func ExtractInboxOutboundSpec(
 		}
 		inThread := larkIsTopic || larkThreadKind == "topic" || larkThreadKind == "thread"
 		return "lark", t, strings.TrimSpace(larkReplyTo), inThread, acct, migratedThread, true
-	case source == "larkcli" && hasConnector && connCanReply:
-		t := ""
-		if messageTarget != nil {
-			t = strings.TrimSpace(messageTarget(connThread))
-		}
+	case hasConnector && connCanReply:
+		t := strings.TrimSpace(target)
 		if t == "" {
 			return "", "", "", false, "", "", false
 		}
 		inThread := strings.Contains(connThread, ":thread:") || strings.Contains(connThread, ":handoff:")
-		return "larkcli", t, strings.TrimSpace(itemLast), inThread, "", connThread, true
+		return source, t, strings.TrimSpace(itemLast), inThread, "", connThread, true
 	default:
 		return "", "", "", false, "", "", false
 	}
@@ -164,9 +161,10 @@ func ExtractInboxTargetScope(
 	connThread string,
 	connTags []connector.Tag,
 	migratedConnectorID string,
-	messageTarget func(string) string,
+	target string,
+	targetKnown bool,
 	larkChatFeed func(string) (string, bool),
-) (accountScope string, kind connectorwire.TargetKind, conn, target, thread string, ok bool) {
+) (accountScope string, kind connectorwire.TargetKind, conn, targetOut, thread string, ok bool) {
 	if hasNonIM {
 		return "", "", "", "", "", false
 	}
@@ -199,39 +197,38 @@ func ExtractInboxTargetScope(
 	switch {
 	case hasLark && !hasConnector && strings.TrimSpace(larkFeedID) != "":
 		conn = cmp.Or(src, "lark")
-		target = strings.TrimSpace(larkFeedID)
+		targetOut = strings.TrimSpace(larkFeedID)
 		if larkIsTopic || larkThreadKind == "topic" || larkThreadKind == "thread" {
 			thread = strings.TrimSpace(larkReplyTo)
 		}
-		return accountScope, kind, conn, target, thread, true
+		return accountScope, kind, conn, targetOut, thread, true
 	case hasConnector && src != "":
 		conn = src
-		if src == "larkcli" && messageTarget != nil {
-			target = strings.TrimSpace(messageTarget(connThread))
-		} else if src == migratedConnectorID && larkChatFeed != nil {
+		targetOut = strings.TrimSpace(target)
+		if !targetKnown && src == migratedConnectorID && larkChatFeed != nil {
 			if feed, matched := larkChatFeed(connThread); matched {
-				target = strings.TrimSpace(feed)
+				targetOut = strings.TrimSpace(feed)
 			}
 		}
-		if target == "" {
+		if targetOut == "" && !targetKnown {
 			for _, tag := range connTags {
 				if tag.Key == connector.TagChat && strings.TrimSpace(tag.Value) != "" {
-					target = strings.TrimSpace(tag.Value)
+					targetOut = strings.TrimSpace(tag.Value)
 					break
 				}
 			}
 		}
-		if target == "" && IsConnectorChatKind(itemKind) {
-			target = strings.TrimSpace(connThread)
+		if targetOut == "" && !targetKnown && IsConnectorChatKind(itemKind) {
+			targetOut = strings.TrimSpace(connThread)
 		}
-		if target == "" {
+		if targetOut == "" {
 			return "", "", "", "", "", false
 		}
 		if _, after, found := strings.Cut(connThread, ":thread:"); found {
 			topic, _, _ := strings.Cut(after, ":")
 			thread = strings.TrimSpace(topic)
 		}
-		return accountScope, kind, conn, target, thread, true
+		return accountScope, kind, conn, targetOut, thread, true
 	default:
 		return "", "", "", "", "", false
 	}

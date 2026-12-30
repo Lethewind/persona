@@ -26,7 +26,7 @@ func (orderHost) Now() time.Time                           { return time.Now() }
 func (orderHost) OwnerActive(string, time.Time, time.Time) {}
 
 func orderDesk() *Desk {
-	return NewDesk(ledger.New(orderHost{}, nil, nil, nil, nil, nil, nil), orderHost{})
+	return NewDesk(ledger.New(orderHost{}, nil, nil, nil, nil, nil, nil), orderHost{}, nil)
 }
 
 func orderMove(last string, at time.Time) connector.InboxThing {

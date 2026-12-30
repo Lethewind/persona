@@ -164,11 +164,11 @@ func TestTerminalWatchStreamsAShellByPaneAddress(t *testing.T) {
 	if res["cols"] != 80 || res["rows"] != 24 || res["control"] != false {
 		t.Fatalf("watch = %v", res)
 	}
-	if n.termStreamOf("pane:w1:p1") == nil {
+	if n.terms.Of("pane:w1:p1") == nil {
 		t.Error("no stream kept under the address")
 	}
-	n.terminalUnwatch("pane:w1:p1")
-	if n.termStreamOf("pane:w1:p1") != nil {
+	n.terms.Unwatch("pane:w1:p1")
+	if n.terms.Of("pane:w1:p1") != nil {
 		t.Error("unwatch left the stream")
 	}
 	if _, err := n.terminalWatch(ctx, "pane:w1:p7", nil); err == nil {

@@ -3,7 +3,7 @@ package node
 import (
 	"context"
 	"log"
-	"time"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
@@ -11,15 +11,96 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Claude Desktop send-through-the-app open-and-wait orchestration, timing
-// knobs and platform link openers live in node/agentexec/claude/desktop. This
-// file keeps the context markers and the node adapter.
+// Sending through Claude's desktop app: whose session it is, what runs it now and
+// the delivery. The wait for the app, its timing knobs and the readiness decision
+// are node/agentexec/claude/desktop's (Opening).
 
 // sendThroughDesktopApp sends text to session id through the desktop app when its index or persisted launcher owns it
 // and nothing runs it: pending imports retain the same transcript, then the app opens its inbox. Desktop failures are
 // handled refusals, so a retry never starts a terminal claude against the app's transcript.
 func (n *Node) sendThroughDesktopApp(ctx context.Context, id, text string, images []proto.Image) (handled bool, err error) {
-	return n.desktopOpenFlow().SendThrough(ctx, id, text, images)
+	// A scoped node's home may still be the user's real home. Its own offline sessions continue through the regular
+	// route; never inspect or open the user's desktop sessions while deciding that route.
+	if n.sessionScope != nil || !claudeDesktopOpens {
+		return false, nil
+	}
+	local := desktop.ReadIndex(n.home).About[id].Local
+	if local == "" {
+		if n.state == nil {
+			return false, nil
+		}
+		if err := n.state.loaded(ctx); err != nil {
+			return true, err
+		}
+		if st, _ := n.state.get(id); st.Launcher != claudeDesktopLauncher {
+			return false, nil
+		}
+	}
+	if err := n.desktopOpenElsewhere(id); err != nil {
+		return true, err
+	}
+	owner, slash := ownerDeliveryOf(ctx) != nil, strings.HasPrefix(strings.TrimSpace(text), "/")
+	if slash && (!claude.CCPluginSafeSlash(text) || !owner || len(images) > 0) {
+		// Only safe commands from the owner may try the app's native plugin input after opening.
+		return true, desktop.NoCommands()
+	}
+	if local == "" {
+		if err := n.ensureDesktopImport(ctx, id); err != nil {
+			return true, err
+		}
+		if local = desktop.ReadIndex(n.home).About[id].Local; local == "" {
+			return true, desktop.OpenTimedOut()
+		}
+	}
+	open, err := desktop.Open(ctx, n.home, id, local, owner, slash)
+	if err != nil {
+		return true, err
+	}
+	for {
+		cur := open.Transcript()
+		ready, err := open.Ready(ctx, n.probeDesktopClaude(cur))
+		if err != nil {
+			return true, err
+		}
+		if !ready {
+			continue
+		}
+		if cur != id {
+			log.Printf("send %s: the desktop app went on in %s", id, cur)
+			n.transferDesktopSettings(id, cur)
+		}
+		log.Printf("send %s: opened in the desktop app", cur)
+		if handled, err := n.sendOutsideOf(ctx, cur, text, images, "", true); handled {
+			return true, err
+		}
+		_, running := n.outsideClaudeOf(cur, true) // it was there: gone, or it takes no message
+		return true, desktop.NotSent(running)
+	}
+}
+
+// desktopOpenElsewhere refuses a session another client has open. The app's own spare claude for its session is that
+// session's claude, not one open elsewhere (#37657).
+func (n *Node) desktopOpenElsewhere(id string) error {
+	for _, c := range n.liveClaudes() {
+		if c.SessionID == id && claude.DesktopAppSpare(claudeEvidence(c)) {
+			return n.openElsewhereRefusal(id, c.pid)
+		}
+	}
+	return n.openElsewhereRefusal(id)
+}
+
+// probeDesktopClaude is what runs transcript cur now, and which input it has.
+func (n *Node) probeDesktopClaude(cur string) desktop.DesktopOpenProbe {
+	c, live := n.outsideClaudeOf(cur, true)
+	if !live {
+		return desktop.DesktopOpenProbe{}
+	}
+	peer, hasPeer := peerOf(c)
+	reachable, inbox := false, false
+	if hasPeer {
+		reachable, inbox = peerReachable(peer), claudepeer.InboxExists(peer.Socket())
+	}
+	return desktop.NewDesktopOpenProbe(true, n.ccPluginInput(cur, c.pid), hasPeer, reachable, inbox)
 }
 
 // wentOnKey marks a send that already went on from an earlier transcript (sendWentOn): it goes on once at most.
@@ -64,64 +145,4 @@ func (n *Node) transferDesktopSettings(oldID, newID string) {
 		n.modes[newID] = cur
 	}
 	n.mu.Unlock()
-}
-
-// --- DesktopOpenPort adapter -----------------------------------------------
-
-type desktopOpenDeps struct{ desktopBaseDeps }
-
-func (d *desktopOpenDeps) Logf(format string, args ...any)        { log.Printf(format, args...) }
-func (d *desktopOpenDeps) OpenTimeout() time.Duration             { return desktop.DefaultOpenWait() }
-func (d *desktopOpenDeps) InboxGrace() time.Duration              { return desktop.DefaultInboxGrace() }
-func (d *desktopOpenDeps) OwnerDelivery(ctx context.Context) bool { return ownerDeliveryOf(ctx) != nil }
-func (d *desktopOpenDeps) SafeSlash(text string) bool             { return claude.CCPluginSafeSlash(text) }
-func (d *desktopOpenDeps) EnsureImport(ctx context.Context, id string) error {
-	return d.n.ensureDesktopImport(ctx, id)
-}
-func (d *desktopOpenDeps) OpenLink(ctx context.Context, link string) error {
-	return desktop.OpenLink(ctx, link)
-}
-func (d *desktopOpenDeps) TransferSettings(oldID, newID string) {
-	d.n.transferDesktopSettings(oldID, newID)
-}
-
-// The app's own spare claude for its session is that session's claude, not one open elsewhere (#37657).
-func (d *desktopOpenDeps) OutsideExists(id string) bool {
-	_, ok := d.n.outsideClaudeOf(id, true)
-	return ok
-}
-func (d *desktopOpenDeps) SendOutside(ctx context.Context, id, text string, images []proto.Image) (bool, error) {
-	return d.n.sendOutsideOf(ctx, id, text, images, "", true)
-}
-func (d *desktopOpenDeps) OpenElsewhereRefusal(id string) error {
-	for _, c := range d.n.liveClaudes() {
-		if c.SessionID == id && claude.DesktopAppSpare(claudeEvidence(c)) {
-			return d.n.openElsewhereRefusal(id, c.pid)
-		}
-	}
-	return d.n.openElsewhereRefusal(id)
-}
-func (d *desktopOpenDeps) PeerCommandRefusal() error {
-	return refusal(peerCommand, peerCommandMsg, nil)
-}
-func (d *desktopOpenDeps) OpenTimeoutRefusal() error {
-	return refusal(desktop.DesktopOpenFailedCode, desktop.DesktopOpenTimeoutMessage, nil)
-}
-func (d *desktopOpenDeps) PeerUnreachableRefusal() error {
-	return refusal(peerUnreachable, peerUnreachMsg, nil)
-}
-func (d *desktopOpenDeps) PeerUnsupportedRefusal() error {
-	return refusal(peerUnsupported, peerNoInboxMsg, nil)
-}
-func (d *desktopOpenDeps) ProbeOutside(cur string) desktop.DesktopOpenProbe {
-	c, live := d.n.outsideClaudeOf(cur, true)
-	if !live {
-		return desktop.NewDesktopOpenProbe(false, false, false, false, false)
-	}
-	peer, hasPeer := peerOf(c)
-	reachable, inbox := false, false
-	if hasPeer {
-		reachable, inbox = peerReachable(peer), claudepeer.InboxExists(peer.Socket())
-	}
-	return desktop.NewDesktopOpenProbe(true, d.n.ccPluginInput(cur, c.pid), hasPeer, reachable, inbox)
 }

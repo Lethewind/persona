@@ -20,7 +20,7 @@ func groupDesk(items ...*record.InboxItem) (*Desk, *ledger.Book) {
 	for _, it := range items {
 		ledgertest.Look(book).Items()[it.ID] = it
 	}
-	return NewDesk(book, nil), book
+	return NewDesk(book, nil, nil), book
 }
 
 func event(id, tier string, done bool) *record.InboxItem {

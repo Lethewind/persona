@@ -32,7 +32,9 @@ func (h handlerHost) Reannounce(ctx context.Context, ix proto.Interaction) {
 	h.s.InteractionAnnounced(ctx, InteractionAnnounced{Interaction: ix})
 }
 func (h handlerHost) AsksCatchUp(ctx context.Context, p map[string]proto.Interaction) {
-	h.s.larkModule().AsksCatchUp(ctx, p)
+	if h.s.nativeBot(ctx) {
+		h.s.larkModule().AsksCatchUp(ctx, p)
+	}
 }
 func (h handlerHost) AskFollow(ctx context.Context, m, se string) { h.s.askFollow(ctx, m, se) }
 func (h handlerHost) ForgetChannelList()                          { h.s.channels().ForgetList() }
@@ -47,14 +49,16 @@ func (h handlerHost) BackgroundLang() i18n.Lang             { return h.s.botLang
 func (h handlerHost) ResolutionHow(l i18n.Lang, ix proto.Interaction, r proto.Resolution) string {
 	return resolutionText(l, ix, r)
 }
-func (h handlerHost) EndedLark(ix proto.Interaction, how string, inChat bool) {
-	h.s.larkModule().AskEnded(ix, how, inChat)
-}
-func (h handlerHost) EndedChannel(ix proto.Interaction, how string, inChat bool) {
-	h.s.channelInteractionEnded(ix, how, inChat)
-}
-func (h handlerHost) AwayChannel(ix proto.Interaction) {
-	h.s.channels().CardAway(context.Background(), ix)
+func (h handlerHost) EndedChannel(ix proto.Interaction, how string, inChat, away bool) {
+	ctx := context.Background()
+	if h.s.nativeBot(ctx) {
+		h.s.larkModule().AskEnded(ix, how, inChat)
+	}
+	if away {
+		h.s.channels().CardAway(ctx, ix)
+		return
+	}
+	h.s.channels().CardEnded(ctx, channelPorts{h.s}, ix, how, inChat)
 }
 func (h handlerHost) BoardChanged()             { h.s.boardChanged() }
 func (h handlerHost) Canonical(m string) string { return h.s.canonical(m) }
@@ -150,12 +154,14 @@ func (s *Service) toolChannelReply(ctx context.Context, machine, session string,
 		},
 		func(c, replyTo string) { s.channels().Replied(c, s.canonical(machine), session, replyTo) })
 }
-func (s *Service) InteractionAnnounced(_ context.Context, p InteractionAnnounced) {
+func (s *Service) InteractionAnnounced(ctx context.Context, p InteractionAnnounced) {
 	if !s.channels().Announced(p.Interaction) {
 		return
 	}
-	go s.larkModule().AskAnnounced(p.Interaction)
-	go s.channelInteraction(p.Interaction)
+	if s.nativeBot(ctx) {
+		go s.larkModule().AskAnnounced(p.Interaction)
+	}
+	go channelpace.InteractionFanout(context.Background(), channelPorts{s}, p.Interaction)
 	go s.taskAsks(p.Interaction)
 	s.boardChanged()
 }

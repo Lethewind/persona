@@ -151,7 +151,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("required: true", workflow)
         self.assertEqual(yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)["jobs"]["android"]["with"]["commit"], "${{ github.sha }}")
         self.assertIn("ref: ${{ inputs.commit || github.sha }}", workflow)
-        self.assertIn("lane: [lint-core-module, lint-feature-heavy, lint-feature-other, lint-app, lint-platform-spacepro, build-checks, test-feature-chat, test-feature-settings, test-feature-assistant-agents, test-feature-other, test-core-module, test-app, test-platform-spacepro, core-alone-test, core-alone-lint, hub-editions]", workflow)
+        self.assertIn("lane: [lint-core-module, lint-feature-heavy, lint-feature-other, lint-app, lint-platform-spacepro, build-checks, test-feature-chat, test-feature-settings, test-feature-assistant-agents, test-feature-other, test-core-module, test-app, test-platform-spacepro, core-alone-test, core-alone-lint, hub-edition-core-only, hub-edition-full]", workflow)
         self.assertIn("android-source-receipt-${{ inputs.commit || github.sha }}-${{ matrix.lane }}-${{ github.run_id }}-${{ github.run_attempt }}", workflow)
         self.assertIn("JOB_STATUS: ${{ job.status }}", workflow)
         self.assertIn("scripts/ci/android_result.py bind", workflow)

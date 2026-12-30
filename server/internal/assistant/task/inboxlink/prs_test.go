@@ -51,7 +51,7 @@ func TestSubjectTaskURLsSeparatePRLinkFromIssueInText(t *testing.T) {
 			URL:    "https://github.com/Example/Repo/pull/100#discussion_r999",
 		},
 	}
-	prs, issues, _ := SubjectOf(it).TaskURLs(false)
+	prs, issues, _ := subjectOf(it).TaskURLs(false)
 	if want := []string{"https://github.com/example/repo/pull/100"}; !reflect.DeepEqual(prs, want) {
 		t.Fatalf("prs = %v, want %v", prs, want)
 	}

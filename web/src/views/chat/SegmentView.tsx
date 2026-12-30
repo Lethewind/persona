@@ -32,12 +32,11 @@ import { BlockShareContext, type BlockShareHandler } from "../../ui/block-share"
 import { CardConversation, CardItem } from "../../ui/AssistantCard";
 import { cardReply } from "../../lib/assistant-card-actions";
 import { CardReplyPlaces } from "../../lib/card-reply-place";
-import { CardReplyNote } from "./CardReplyNote";
 import { InjectedHint, LoopTick, MergedBubble, PeerMessage } from "../shell/chat/Messages";
 import { ModelChangeDivider } from "./ModelChangeDivider";
 import { ReplyModelLabel } from "./ReplyModel";
 import type { ReplyModel } from "../../lib/model-change";
-import { EngineSwitchDivider } from "./EngineSwitchDivider";
+import { CardReplyNote, EngineSwitchDivider } from "../after-paint";
 import { SideRequestFrame } from "./SideRequestLabel";
 import { ContextGroup } from "./ContextGroup";
 import type { InlineBubbleContent } from "./InlineUserBubble";

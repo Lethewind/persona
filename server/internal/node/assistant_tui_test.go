@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"bytes"
 	"context"
 	"encoding/json"
@@ -222,17 +224,7 @@ func TestBridgeFallsBackToPrintModeVisibly(t *testing.T) {
 }
 
 func testBridgePrintFallback(t *testing.T, unavailableJournal bool) {
-	dir := t.TempDir()
-	printer := filepath.Join(dir, "print")
-	// claude -p stand-in: echoes each line back and exits 7 when stdin ends
-	if err := os.WriteFile(printer, []byte("#!/bin/sh\nwhile IFS= read -r l; do printf 'got %s\\n' \"$l\"; done\nexit 7\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir) // no tmux
-	var journal string
-	if unavailableJournal {
-		journal = filepath.Join(printer, "inputs.json") // The parent is a file.
-	}
+	dir, printer, journal := tuisubmittest.PrintCommand(t, unavailableJournal)
 	spec, _ := json.Marshal(tuiSpec{Session: "s1", Cwd: dir, TUI: []string{"claude"}, Print: []string{printer}, InputJournal: journal})
 	tuisubmittest.CheckPrintFallback(t, unavailableJournal, tuiFallbackSubtype, spec, AssistantTUI)
 }
@@ -271,7 +263,7 @@ func TestInteractiveQueueWithdrawsOneMessageByID(t *testing.T) {
 			Read: func(printed io.Reader) { n.readAssistant(p, printed) },
 			Row:  func() proto.Session { return n.assistantSessionsIn(nil)[0] },
 			Write: func(id, text string, midTurn bool, images ...proto.Image) error {
-				n.echoes.recs = map[string][]*echoRecord{p.ID(): append(n.echoes.recs[p.ID()], &echoRecord{ClientMsgID: id})}
+				n.echoes.AppendRecordForTest(p.ID(), &transcriptindex.EchoRecord{ClientMsgID: id})
 				if !midTurn {
 					p.ReleaseTurn() // so this message starts one
 				}
@@ -296,16 +288,11 @@ func TestInteractiveQueueWithdrawsOneMessageByID(t *testing.T) {
 
 // Control requests during startup are answered by the bridge; only queued messages reach the print-mode fallback.
 func TestFallbackForwardsOnlyMessages(t *testing.T) {
-	dir := t.TempDir()
-	printer := filepath.Join(dir, "print")
-	if err := os.WriteFile(printer, []byte("#!/bin/sh\nwhile IFS= read -r l; do printf 'got %s\\n' \"$l\"; done\nexit 7\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	dir, printer, _ := tuisubmittest.PrintCommand(t, false)
 	// This tmux -D exits after 1s and other commands fail at once; slower failures made retries race the 10s wait.
 	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\n[ \"$1\" = -D ] && /bin/sleep 1\nexit 1\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", dir)
 	spec, _ := json.Marshal(tuiSpec{Session: "s1", Cwd: dir, TUI: []string{"claude"}, Print: []string{printer}})
 	control := `{"type":"control_request","request_id":"r1","request":{"subtype":"set_permission_mode","mode":"acceptEdits"}}`
 	message := `{"type":"user","message":{"content":[{"type":"text","text":"hi"}]}}`
@@ -638,4 +625,19 @@ func checkStopBeforeWrite(t *testing.T, cooldown bool) {
 		held := unanswered(p)
 		return tellClaude(testProc(agentexec.ProcessStart{InputJournal: n.tuiInputPath(id), Stdin: w}), held[len(held)-1])
 	})
+}
+
+func TestRunnerInputLaunchHandover(t *testing.T) {
+	tuisubmittest.CheckRunnerInput(t, func(s agentexec.ProcessStart) *nodeassistant.Process {
+		p := testProc(s)
+		p.WatchedOn(&nodeassistant.Runner{}, nil, false)
+		raw, err := json.Marshal(recordOf(p, 0))
+		var rec runnerRecord
+		if err != nil || json.Unmarshal(raw, &rec) != nil {
+			t.Fatalf("runner record: %s, %v", raw, err)
+		}
+		start := rec.start("claude", false, nil, s.Stdin, "")
+		start.TUI = rec.TUI
+		return testProc(start)
+	}, func(p *nodeassistant.Process, in agentexec.ProcessInput) error { return tellClaude(p, in) })
 }

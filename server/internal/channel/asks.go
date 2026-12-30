@@ -25,13 +25,15 @@ const maxQuestionBodyBytes = 800
 
 // Ask is something asked in a channel as text, waiting for the owner's reply.
 type Ask struct {
-	ID        string           `json:"id"`
-	Channel   string           `json:"channel"`
-	MachineID string           `json:"machine_id"`
-	SessionID string           `json:"session_id"`
-	Kind      string           `json:"kind"`
-	Title     string           `json:"title,omitempty"`
-	Questions []proto.Question `json:"questions,omitempty"`
+	// OwnerGeneration binds a saved message to one tenure of a replaceable provider.
+	OwnerGeneration int64            `json:"owner_generation,omitempty"`
+	ID              string           `json:"id"`
+	Channel         string           `json:"channel"`
+	MachineID       string           `json:"machine_id"`
+	SessionID       string           `json:"session_id"`
+	Kind            string           `json:"kind"`
+	Title           string           `json:"title,omitempty"`
+	Questions       []proto.Question `json:"questions,omitempty"`
 	// Answers so far, a question at a time (Step is the one asked now).
 	Answers map[string]string `json:"answers,omitempty"`
 	Step    int               `json:"step,omitempty"`

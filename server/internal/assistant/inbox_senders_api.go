@@ -236,7 +236,7 @@ func (s *Service) replyInboxSelectedSender(ctx context.Context, r inboxReplyReq,
 	if was.Hidden() {
 		return false, record.ErrCannotReply
 	}
-	spec, ok := record.ReplyDestinationOf(&liveCopy)
+	spec, ok := s.inbox.ReplyDestination(&liveCopy)
 	if !ok {
 		return false, record.ErrInvalidSender
 	}

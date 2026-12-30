@@ -1,11 +1,9 @@
 package codexstart_test
 
 import (
-	"context"
 	"errors"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 )
@@ -34,30 +32,5 @@ func TestReviewNeedsTheSameCompleteDialogAndShortcut(t *testing.T) {
 		if r.Matches(changed) {
 			t.Errorf("accepted stale screen: %s", changed)
 		}
-	}
-}
-
-func TestWaitThreadChecksCancellationWithAnEarlierClock(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	start := time.Now().Add(-time.Hour)
-	ports := codexstart.ThreadWaitPorts{
-		Now:     func() time.Time { return start },
-		MaxWait: time.Second, Poll: time.Millisecond,
-		EvalSymlinks: func(path string) (string, error) { return path, nil },
-		Sleep: func(_ context.Context, wait time.Duration) bool {
-			if wait != time.Millisecond {
-				t.Fatalf("poll = %v", wait)
-			}
-			cancel()
-			return false
-		},
-		ReadPane: func(context.Context, string) (string, error) {
-			t.Fatal("read the pane after cancellation")
-			return "", nil
-		},
-	}
-	if _, err := codexstart.WaitThread(ctx, "pane", "project", "task", start, ports); !errors.Is(err, context.Canceled) {
-		t.Fatalf("cancellation = %v", err)
 	}
 }

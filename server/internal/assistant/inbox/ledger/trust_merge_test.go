@@ -107,18 +107,84 @@ func TestMergeOtherSourceMemberDoesNotDowngrade(t *testing.T) {
 	}
 }
 
-// A legacy member with a nil marker is not treated as explicitly untrusted.
-func TestMergeNilMarkerMemberDoesNotDowngrade(t *testing.T) {
+// A legacy row that Stored backfills to trusted (the built-in Lark connector with its block) does not downgrade.
+func TestMergeBackfilledLegacyMemberDoesNotDowngrade(t *testing.T) {
 	now := time.Now()
 	b, _ := newBook(t, newRowStore())
 	sv := trustMergeItem("feishu", "larkcli", ptr(true), "main")
 	mem := trustMergeItem("legacy", "larkcli", nil, "legacy body")
 	b.mu.Lock()
+	b.Stored(mem) // the single legacy load path
 	b.items[sv.ID] = sv
 	b.items[mem.ID] = mem
 	b.MergeKeeping([]*record.InboxItem{sv, mem}, now, sv)
 	b.mu.Unlock()
+	if mem.SourceTrusted == nil || !*mem.SourceTrusted {
+		t.Fatalf("backfill must mark the legacy Lark connector row trusted: %v", mem.SourceTrusted)
+	}
 	if sv.SourceTrusted == nil || !*sv.SourceTrusted {
-		t.Fatalf("nil-marker member must not downgrade: %v", sv.SourceTrusted)
+		t.Fatalf("backfilled legacy member must not downgrade: %v", sv.SourceTrusted)
+	}
+}
+
+// A same-source row that no backfill recognizes (plugin grouping without a connector block) stays nil and is treated
+// as untrusted once its body merges into a trusted survivor.
+func TestMergeUnbackfillableNilMemberDowngrades(t *testing.T) {
+	now := time.Now()
+	b, _ := newBook(t, newRowStore())
+	sv := trustMergeItem("feishu", "larkcli", ptr(true), "main")
+	mem := trustMergeItem("plugin", "larkcli", nil, "plugin body")
+	mem.Connector = nil
+	b.mu.Lock()
+	b.Stored(mem) // must leave the marker nil: there is no connector block to recognize
+	b.items[sv.ID] = sv
+	b.items[mem.ID] = mem
+	if mem.SourceTrusted != nil {
+		b.mu.Unlock()
+		t.Fatalf("an unrecognized legacy row must not be backfilled: %v", mem.SourceTrusted)
+	}
+	b.MergeKeeping([]*record.InboxItem{sv, mem}, now, sv)
+	b.mu.Unlock()
+	if sv.SourceTrusted == nil || *sv.SourceTrusted {
+		t.Fatalf("unbackfillable same-source member must downgrade: %v", sv.SourceTrusted)
+	}
+}
+
+// Equal bodies still merge the member's trust decision. A later survivor-only context refresh re-appends the member
+// body via ReplaceContextKeepingMergedMembers, so the survivor must already be untrusted.
+func TestMergeSameBodyUntrustedMemberDowngradesBeforeContextRefresh(t *testing.T) {
+	now := time.Now()
+	b, _ := newBook(t, newRowStore())
+	sv := trustMergeItem("feishu", "larkcli", ptr(true), "same body")
+	mem := trustMergeItem("plugin", "larkcli", ptr(false), "same body")
+	b.mu.Lock()
+	b.items[sv.ID] = sv
+	b.items[mem.ID] = mem
+	b.MergeKeeping([]*record.InboxItem{sv, mem}, now, sv)
+	b.ReplaceContextKeepingMergedMembers(sv, "refreshed main text")
+	b.mu.Unlock()
+	if sv.FromTrustedSource() {
+		t.Fatalf("survivor stayed trusted after equal-body untrusted merge: %q", sv.Context)
+	}
+	if !strings.Contains(sv.Context, "same body") || !strings.Contains(sv.Context, "refreshed main text") {
+		t.Fatalf("refresh must keep the merged member body: %q", sv.Context)
+	}
+}
+
+// FollowMerged applies the same trust decision when the member body equals the survivor's current body.
+func TestFollowMergedSameBodyUntrustedMemberDowngrades(t *testing.T) {
+	now := time.Now()
+	b, _ := newBook(t, newRowStore())
+	sv := trustMergeItem("feishu", "larkcli", ptr(true), "same body")
+	mem := trustMergeItem("plugin", "larkcli", ptr(false), "same body")
+	mem.MergedInto = sv.ID
+	mem.UpdatedAt = now.Add(time.Minute)
+	b.mu.Lock()
+	b.items[sv.ID] = sv
+	b.items[mem.ID] = mem
+	b.FollowMerged([]*record.InboxItem{mem}, now)
+	b.mu.Unlock()
+	if sv.FromTrustedSource() {
+		t.Fatalf("FollowMerged stayed trusted on equal body: %q", sv.Context)
 	}
 }

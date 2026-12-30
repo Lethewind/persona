@@ -95,10 +95,6 @@ func (s *Service) forwardInboxSoon(ctx context.Context) {
 	}()
 }
 
-func extractInboxTaskURLs(it *record.InboxItem) (prs, issues, fallbackRepoNums []string) {
-	return inboxlink.SubjectOf(it).TaskURLs(false)
-}
-
 // inboxForwardTodoIndex is the forward index of the open to-dos, with the to-dos it was built from.
 type inboxForwardTodoIndex struct {
 	*inboxlink.ForwardIndex
@@ -329,7 +325,7 @@ func (s *Service) forwardStillCurrent(ctx context.Context, f inboxlink.Forward, 
 	if !ok {
 		return false
 	}
-	matches := idx.forwardMatches(inboxlink.SubjectOf(&live))
+	matches := idx.forwardMatches(s.inboxLinks().Subject(&live))
 	if !slices.ContainsFunc(matches, func(current todoForwardMatch) bool {
 		return current.todo.ID == t.ID && (m.peers == nil || s.inbox.forwards.StillAssigned(it.ID, t.ID, it.Last, current.peers)) && current.canonicalURL == m.canonicalURL && current.wait == m.wait && current.matchKind == m.matchKind
 	}) {

@@ -79,7 +79,7 @@ func (s *Service) channelRoutes() {
 				return
 			}
 			err = s.channels().Unbound(v.ID)
-			if v.ID == channel.Feishu {
+			if v.Source == channel.SourceBuiltin && v.Kind == channel.KindIM {
 				s.larkModule().Unpaired()
 			}
 			s.channels().ForgetList()
@@ -170,7 +170,7 @@ func (s *Service) commitChannelUpdateSettled(w http.ResponseWriter, r *http.Requ
 		apierr.WriteCode(w, http.StatusConflict, "settings_moved", i18n.Err("extension-status.settings_moved"))
 		return channelRead{}, false
 	}
-	changesTransport := in.Enabled != nil || (id == channel.Feishu && len(in.Features) > 0)
+	changesTransport := in.Enabled != nil || (read.view.Source == channel.SourceBuiltin && len(in.Features) > 0)
 	err = s.updateChannelFields(ctx, read.view, in)
 	if changesTransport {
 		s.channels().ForgetList()
@@ -271,7 +271,7 @@ func (s *Service) updateChannelFields(ctx context.Context, v channel.View, in ch
 			return errors.New(i18n.T(l, "assistant-channels.no_feature", i18n.Args{"name": v.Name, "feature": id}))
 		}
 	}
-	if v.ID == channel.Feishu {
+	if v.Source == channel.SourceBuiltin && v.Kind == channel.KindIM {
 		if threadMode != nil || threadIdleHours != nil || privatePolicy != nil || groupPolicy != nil || groupOverrides != nil {
 			return errors.New("thread_mode and thread_idle_hours are only supported for extension channels")
 		}
@@ -281,9 +281,9 @@ func (s *Service) updateChannelFields(ctx context.Context, v channel.View, in ch
 	if err := s.channels().Readable(ctx); err != nil {
 		return err
 	}
-	if v.ID == channel.Feishu || enabled != nil {
+	if v.Source == channel.SourceBuiltin && v.Kind == channel.KindIM || enabled != nil {
 		var err error
-		if v.ID == channel.Feishu {
+		if v.Source == channel.SourceBuiltin && v.Kind == channel.KindIM {
 			err = s.updateFeishuChannel(ctx, enabled, target, features)
 		} else {
 			err = s.appCall(ctx, AppChannels, ChannelsEnable, map[string]any{"channel": v.ID, "on": *enabled}, nil)
@@ -361,7 +361,7 @@ func (s *Service) testChannel(ctx context.Context, v channel.View) (channelTestR
 			Note:      i18n.T(l, "assistant-channels.reply_only_test_ok", i18n.Args{"name": v.Name}),
 		}, nil
 	}
-	if v.ID == channel.Feishu {
+	if v.Source == channel.SourceBuiltin && v.Kind == channel.KindIM {
 		if err := s.appCall(ctx, AppFeishu, FeishuTest, map[string]any{}, nil); err != nil {
 			return channelTestResult{}, err
 		}

@@ -151,7 +151,8 @@ func (s *Service) handOff(ctx context.Context, id string, in handoffReq) (record
 		if err := s.ensureTodosLoaded(ctx); err != nil {
 			return record.InboxItem{}, SessionRef{}, errTodosUnavailable
 		}
-		if s.ownerPromiseCovered(promise, start.Message(), id) {
+		requestItems, _ := s.inbox.sources.PromiseRequestItems(start.Source(), promise)
+		if s.ownerPromiseCovered(requestItems, promise, start.Message(), id) {
 			return record.InboxItem{}, SessionRef{}, i18n.Err("assistant-owner_promise.covered")
 		}
 	}
@@ -297,7 +298,7 @@ func handoffOp(it *record.InboxItem, op string) *InboxHandoff {
 
 // The connector already checked the sender and exact bot identity. Keep the
 // ordinary saved item and handoff ledger, but never make its receipt Needs You.
-func (s *Service) handoffLarkMentions(ctx context.Context, only ...string) {
+func (s *Service) handoffBotMentions(ctx context.Context, only ...string) {
 	b := &s.inbox
 	go func() {
 		// Wait in the worker: a scoped request must not be lost behind an older global snapshot.
@@ -305,27 +306,20 @@ func (s *Service) handoffLarkMentions(ctx context.Context, only ...string) {
 		defer b.botHandoff.Unlock()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 110*time.Second)
 		defer cancel()
-		s.forwardLarkMentions(ctx, only...)
+		s.forwardBotMentions(ctx, only...)
 	}()
 }
 
-func (s *Service) forwardLarkMentions(ctx context.Context, only ...string) {
-	type pending struct{ id, text, op string }
-	var todo []pending
-	for _, it := range s.inbox.sources.BotMentions(only) {
-		op := namedClientID("lark bot handoff\n" + it.ID + "\n" + it.Last)
-		if handoffOp(&it, op) == nil {
-			todo = append(todo, pending{it.ID, prompts.RenderLarkBotHandoff(it.Context), op})
-		}
-	}
-	for _, p := range todo {
+func (s *Service) forwardBotMentions(ctx context.Context, only ...string) {
+	s.inbox.sources.HandOverBotMentions(only, namedClientID, func(id, text, op string) bool {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
-		if _, _, err := s.handOff(ctx, p.id, handoffReq{Text: p.text, ClientID: p.op}); err != nil {
-			s.logf("inbox: bot mention %s handoff failed; retained for the next round: %v", p.id, err)
+		if _, _, err := s.handOff(ctx, id, handoffReq{Text: text, ClientID: op}); err != nil {
+			s.logf("inbox: bot mention %s handoff failed; retained for the next round: %v", id, err)
 		}
-	}
+		return true
+	})
 }
 
 // renderHandoffNote is a handling note for a conversation the item was handed to, wrapped to name the item.

@@ -39,9 +39,10 @@ type asking struct {
 
 // shown is a message with buttons: whose, for which step, and whether it says how that ended.
 type shown struct {
-	of   *asking
-	step int
-	over bool
+	owner int64
+	of    *asking
+	step  int
+	over  bool
 }
 
 func (a *asking) String() string {
@@ -132,7 +133,7 @@ func rapidPresses(t *testing.T, rt *rapid.T) {
 		}
 	}
 	drawn := func(a *asking) { // a message with the buttons of a's step was sent
-		messages = append(messages, &shown{of: a, step: a.step})
+		messages = append(messages, &shown{of: a, step: a.step, owner: chat.owner})
 		a.message = len(messages) - 1
 	}
 	advance := func(a *asking, answer string) {
@@ -284,6 +285,13 @@ func rapidPresses(t *testing.T, rt *rapid.T) {
 		button, confirmed := rapid.SampledFrom(ids).Draw(rt, "button"), rapid.Bool().Draw(rt, "confirmed")
 		in := assistantwire.ChannelPress{Channel: chat.id, MessageID: "m", Token: a.token, Button: button, Confirmed: confirmed, Action: "act", OwnerGeneration: from()}
 		first := a.press(button, confirmed)
+		if chat.owned {
+			n := slices.Index(messages, m)
+			in.MessageID = assistantwire.ChannelMessageID(fmt.Sprintf("m%d", n+1))
+			if n != a.message || m.owner != chat.owner || !a.booked {
+				first = "over"
+			}
+		}
 		if rapid.IntRange(0, 9).Draw(rt, "the token of another chat") == 0 {
 			in.Token, first = channel.AskToken("otherchat", a.ix.ID, a.ix.CreatedAt), "over"
 		}
@@ -737,4 +745,49 @@ func rapidPresses(t *testing.T, rt *rapid.T) {
 		}
 	}
 	check("presses once all is over")
+}
+
+func TestRapidGroupAdmissionsCannotAnswerPrivateCard(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		ctx := t.Context()
+		c := &bookChat{pressChat: newPressChat(permission("private")), id: channel.Feishu, owner: 2, owned: true}
+		c.start(ctx)
+		defer c.manager.stop()
+		c.manager.AskInChannel(ctx, c.id, c.up[0])
+		if !hasAsk(c.kept(), c.up[0]) {
+			rt.Fatal("missing private card")
+		}
+		targets := map[string]string{}
+		for seq := 1; seq <= 20; seq++ {
+			who := rapid.IntRange(0, 3).Draw(rt, "chat")
+			m := channel.Message{ID: fmt.Sprint(seq), ChatID: fmt.Sprint(who), ChatKind: channel.ChatKindGroup, Text: rapid.SampledFrom([]string{"yes", "/approve", "/new", "/stop", "1"}).Draw(rt, "message")}
+			if who == 0 {
+				m.ChatKind = channel.ChatKindDirect
+				m.Text = "hello"
+			} else if rapid.Bool().Draw(rt, "topic") {
+				m.ChatKind = channel.ChatKindTopic
+				m.TopicID = "same-topic-id"
+			}
+			a, err := c.manager.book.Admit(ctx, c.id, m, "", c.owner)
+			if err != nil {
+				rt.Fatal(err)
+			}
+			row, err := c.data.ChannelAdmission(ctx, int64(seq))
+			if err != nil {
+				rt.Fatal(err)
+			}
+			target := m.ChatID + "/" + m.TopicID
+			if other, ok := targets[row.Topic]; ok && other != target {
+				rt.Fatalf("%s crossed into %s", target, other)
+			}
+			if (who == 0) != (row.Topic == "") {
+				rt.Fatalf("wrong private route %v %q", m, row.Topic)
+			}
+			targets[row.Topic] = target
+			a.Deliver()
+			if !hasAsk(c.kept(), c.up[0]) {
+				rt.Fatal("group answered private card")
+			}
+		}
+	})
 }

@@ -37,6 +37,14 @@ func (c *Component) IsUnattended(ctx context.Context, machine, session string) b
 	return c.recurringCallUnattended(ctx, machine, session) || c.TurnProvenance(ctx, machine, session) != TurnInteractive
 }
 
+// LiveUnattended reports whether (machine, session) has live unattended activity
+// under way right now (scheduled round, clean round, external watch wake, handover,
+// inbox, page routine, or guest conversation) without reading the transcript.
+// Callers that read the transcript themselves call this before and after their read.
+func (c *Component) LiveUnattended(ctx context.Context, machine, session string) bool {
+	return c.recurringCallUnattended(ctx, machine, session)
+}
+
 // recurringCallUnattended checks live activity only. verifiedOwnerTurn calls
 // it before and after its own transcript read and checks scheduledTurn on that read.
 func (c *Component) recurringCallUnattended(ctx context.Context, machine, session string) bool {

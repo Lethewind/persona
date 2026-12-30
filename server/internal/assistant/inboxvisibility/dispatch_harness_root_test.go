@@ -2,6 +2,7 @@ package inboxvisibility_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxvisibility"
@@ -26,6 +27,11 @@ type visibilityResultHub struct {
 func inboxVisibilityResultHub(t *testing.T, tool, raw string, cfg *assistantwire.InboxVisibilityConfig) (*visibilityResultHub, *policyExtensions) {
 	t.Helper()
 	comp, host := inboxvisibility.NewTestFake(t, cfg)
+	source := "lark"
+	if strings.HasPrefix(tool, "larkcli_") {
+		source = "larkcli"
+	}
+	host.Sources()[tool] = source
 	host.Preflight()[tool] = true
 	ext := &policyExtensions{
 		results: map[string]proto.ToolResult{tool: proto.TextResult(raw, false)},

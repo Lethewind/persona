@@ -328,8 +328,8 @@ func fetchSecretEnv(ctx context.Context, ticket string) ([]string, error) {
 // ---- hiding them ----
 //
 // The redaction engine (the rolling-hash form index, JSON-string awareness and base64 folding) lives in
-// internal/secretref/scrub as secretscrub.SecretScrubber. The stage owns the process-wide instance; the two Node entry points
-// below stay as the thin root wiring the send paths call.
+// internal/secretref/scrub as secretscrub.SecretScrubber. The stage owns the process-wide instance; the Node entry point
+// below is the root wiring the send paths call.
 
 // scrubBytes is b, raw bytes the node sends as base64 (the full herdr client's), with the handed-over values hidden.
 // A value split between two pieces is not found.
@@ -339,24 +339,6 @@ func (n *Node) scrubBytes(b []byte) []byte {
 		return b
 	}
 	return s.Bytes(bytes.Clone(b))
-}
-
-// scrubB64 is a base64 payload the node sends (a terminal frame's data) with the values hidden in the bytes it holds:
-// decoded, hidden, encoded again. One that does not decode goes as it is (the connection's own hiding still sees it).
-func (n *Node) scrubB64(data string) string {
-	s := n.handoffs().scrub
-	if !s.Active() || data == "" {
-		return data
-	}
-	raw, err := base64.StdEncoding.DecodeString(data)
-	if err != nil {
-		return data
-	}
-	clean := s.Bytes(raw)
-	if bytes.Equal(clean, raw) {
-		return data
-	}
-	return base64.StdEncoding.EncodeToString(clean)
 }
 
 // ---- the start ----

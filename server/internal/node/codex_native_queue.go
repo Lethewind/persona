@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"slices"
 	"strings"
 	"time"
@@ -60,7 +62,7 @@ func (n *Node) markCodexQueuedConsumed(sessionID, clientID string) {
 	}
 	now := time.Now()
 	n.codexWithdrawals.MarkConsumed(sessionID, clientID, now)
-	if rec, changed, matchedLine := n.echoes.markQueuedStatus(sessionID, clientID, true, now); changed && !matchedLine {
+	if rec, changed, matchedLine := n.echoes.MarkQueuedStatus(sessionID, clientID, true, now); changed && !matchedLine {
 		n.notifyEcho(rec)
 		n.notifySessionsSoon()
 	}
@@ -75,7 +77,7 @@ func (n *Node) markCodexQueuedWithdrawn(sessionID, clientID string, commit func(
 	}
 	now := time.Now()
 	if commit != nil {
-		if n.echoes.matchedLine(sessionID, clientID) {
+		if n.echoes.MatchedLine(sessionID, clientID) {
 			n.codexWithdrawals.DropTracking(sessionID, clientID)
 			return false
 		}
@@ -83,7 +85,7 @@ func (n *Node) markCodexQueuedWithdrawn(sessionID, clientID string, commit func(
 			return false
 		}
 	}
-	rec, marked, matchedLine := n.echoes.markQueuedStatus(sessionID, clientID, false, now)
+	rec, marked, matchedLine := n.echoes.MarkQueuedStatus(sessionID, clientID, false, now)
 	if matchedLine {
 		n.codexWithdrawals.DropTracking(sessionID, clientID)
 		return false
@@ -106,8 +108,8 @@ func (n *Node) observeCodexQueueSnapshot(sessionID, home, threadID string, clien
 	if sessionID == "" {
 		return
 	}
-	for _, gone := range n.codexWithdrawals.ObserveSnapshot(sessionID, home, threadID, clientIDs, source, authoritative, time.Now(), echoWithin, n.echoes.hasExpected) {
-		go n.codexWithdrawals.VerifyDeparture(gone, codexWithdrawLooks, n.codexQueuedInTranscript, n.codexStillQueued, n.echoes.matchedLine,
+	for _, gone := range n.codexWithdrawals.ObserveSnapshot(sessionID, home, threadID, clientIDs, source, authoritative, time.Now(), transcriptindex.EchoWithin, n.echoes.HasExpected) {
+		go n.codexWithdrawals.VerifyDeparture(gone, codexWithdrawLooks, n.codexQueuedInTranscript, n.codexStillQueued, n.echoes.MatchedLine,
 			func(sessionID, clientID string, commit func(time.Time) bool) {
 				n.markCodexQueuedWithdrawn(sessionID, clientID, commit)
 			})
@@ -116,7 +118,7 @@ func (n *Node) observeCodexQueueSnapshot(sessionID, home, threadID string, clien
 
 func (n *Node) codexQueuedInTranscript(sessionID, clientID string) (inTranscript, alreadyWithdrawn, readable bool) {
 	noted := func() (seen, withdrawn bool) {
-		rec, ok := n.echoes.record(sessionID, clientID)
+		rec, ok := n.echoes.Record(sessionID, clientID)
 		seen = ok && (rec.Line != "" || !rec.Consumed.IsZero())
 		return seen, ok && !seen && !rec.Withdrawn.IsZero()
 	}
@@ -160,5 +162,5 @@ func (n *Node) withdrawnQueuedIDs(sessionID string) []wireids.ClientMsgID {
 	}
 	const keep = 20 * time.Minute
 	now := time.Now()
-	return n.codexWithdrawals.MergeWithdrawn(sessionID, n.echoes.withdrawnQueuedMap(sessionID, now, keep), n.echoes.matchedLine, now)
+	return n.codexWithdrawals.MergeWithdrawn(sessionID, n.echoes.WithdrawnQueuedMap(sessionID, now, keep), n.echoes.MatchedLine, now)
 }

@@ -228,11 +228,11 @@ func startSuccessor(t *testing.T, store *botStore) *successor {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := packageFiles(t, "lark", "1.0.0", `"activation_events":["on_startup"],"contributes":{"channel":[
+	files := packageFiles(t, "lark", "1.0.0", `"activation_events":["on_startup"],"permissions":{"storage":{"records":["chat"]}},"contributes":{"channel":[
 		{"id":"feishu","name":"Successor","kind":"im","capabilities":{"asks":"buttons"}},{"id":"examplechat","name":"Ordinary","kind":"im","capabilities":{}}]}`)
 	files["bin/run"] = strings.Replace(files["bin/run"], "SYNCSUCC_TEST_PLUGIN=1", "SYNCSUCC_TEST_PLUGIN=1 SYNCSUCC_TEST_SPEAKS="+at, 1)
 	now := time.Now().UTC()
-	row := extension.Record{ID: "lark", Source: extension.SourceInstalled, Origin: extension.MarketOrigin(extension.MarketID(spec), "lark"),
+	row := extension.Record{Granted: extension.Permissions{Storage: &extension.StoragePermission{Records: []string{"chat"}}}, ID: "lark", Source: extension.SourceInstalled, Origin: extension.MarketOrigin(extension.MarketID(spec), "lark"),
 		MarketKey: extension.Official.SigningKey, Version: "1.0.0", Manifest: json.RawMessage(files[extension.ManifestFile]), Enabled: true, InstalledAt: now, UpdatedAt: now}
 	for name, body := range files {
 		path := filepath.Join(dir, "home", "extensions", "installed", row.StorageKey(), row.Version, name)
@@ -343,7 +343,7 @@ func TestAProgramSpeaksAsTheOwnerItWasStartedUnder(t *testing.T) {
 		t.Helper()
 		n++
 		refused(t, "a message", "", p.say(t, "channel.receive", fmt.Sprintf(`{"contribution":%q,"owner_generation":99,"generation":99,
-			"message":{"id":"om_%d","text":"hello","owner":true,"owner_generation":99,"generation":99}}`, id, n)))
+			"message":{"id":"om_%d","text":"hello","chat_id":"oc_owner","chat_kind":"direct","owner":true,"owner_generation":99,"generation":99}}`, id, n)))
 		got := s.took(assistantwire.MethodChannelReceive)
 		var in assistantwire.ChannelReceive
 		if err := json.Unmarshal(got[len(got)-1], &in); err != nil || len(got) != n || in.Channel != id || in.OwnerGeneration != want {
@@ -387,7 +387,7 @@ func TestAProgramStartedUnderTheBuiltinSpeaksForNobody(t *testing.T) {
 			store.hand(t, capabilitywire.OwnerExtension)
 		}
 		for method, params := range map[string]string{
-			"channel.receive": `{"contribution":"feishu","message":{"id":"om_1","text":"hello","owner":true}}`,
+			"channel.receive": `{"contribution":"feishu","message":{"id":"om_1","text":"hello","chat_id":"oc_owner","chat_kind":"direct","owner":true}}`,
 			"channel.press":   `{"contribution":"feishu","message_id":"om_ask","token":"tok","action":"allow","owner":true}`,
 			"channel.status":  `{"contribution":"feishu"}`,
 		} {
@@ -416,7 +416,7 @@ func TestAProgramIsStartedAgainUntilItsOwnerIsRead(t *testing.T) {
 	}
 	store.unread.Store(false)
 	p := s.program()
-	refused(t, "a message", "", p.say(t, "channel.receive", `{"contribution":"feishu","message":{"id":"om_1","text":"hello","owner":true}}`))
+	refused(t, "a message", "", p.say(t, "channel.receive", `{"contribution":"feishu","message":{"id":"om_1","text":"hello","chat_id":"oc_owner","chat_kind":"direct","owner":true}}`))
 	var in assistantwire.ChannelReceive
 	if err := json.Unmarshal(s.took(assistantwire.MethodChannelReceive)[0], &in); err != nil || in.OwnerGeneration != held.Generation {
 		t.Fatalf("given as generation %d, %v", in.OwnerGeneration, err)
@@ -615,7 +615,7 @@ func TestAProgramFromBeforeLeavesTheOwnersNoticeAlone(t *testing.T) {
 	s.mu.Lock()
 	s.away = true
 	s.mu.Unlock()
-	const message = `{"contribution":"feishu","message":{"id":"om_1","text":"hello","owner":true}}`
+	const message = `{"contribution":"feishu","message":{"id":"om_1","text":"hello","chat_id":"oc_owner","chat_kind":"direct","owner":true}}`
 	for method, params := range map[string]string{"channel.receive": message,
 		"channel.press": `{"contribution":"feishu","message_id":"om_ask","token":"tok","action":"allow","owner":true}`} {
 		if got := p.say(t, method, params); got.Code != extension.CodePermissionDenied {
@@ -647,5 +647,63 @@ func TestAProgramFromBeforeLeavesTheOwnersNoticeAlone(t *testing.T) {
 	}
 	if !soon(func() bool { return slices.Contains(told(), p.early.PID) }) || len(told()) != 1 {
 		t.Fatalf("the owner was told by %v, want once by %d", told(), p.early.PID)
+	}
+}
+
+func TestProgramVisitorRepliesOnlyAtSource(t *testing.T) {
+	store := successorStore(t)
+	held := store.hand(t, capabilitywire.OwnerExtension)
+	s := startSuccessor(t, store)
+	p := s.program()
+	raw, ok, err := s.manager.AppCall(t.Context(), assistantwire.AppCall{AppID: assistantwire.AppChannels, Method: assistantwire.ChannelsList, Params: json.RawMessage(`{}`)})
+	if err != nil || !ok || strings.Count(string(raw), `"id":"feishu"`) != 1 || !strings.Contains(string(raw), `"plugin":"lark"`) {
+		t.Fatalf("provider list %s, %v", raw, err)
+	}
+	refused(t, "visitor", "", p.say(t, "channel.receive", visitor("om_source")))
+	if !soon(func() bool { return len(s.took(assistantwire.MethodFeishuGuest)) == 1 }) {
+		t.Fatal("missing guest question")
+	}
+	src := store.visitors(t)[0]
+	if src.Generation != held.Generation {
+		t.Fatalf("wrong source generation %d", src.Generation)
+	}
+	reply := func(parent string) error {
+		_, _, err := s.manager.AppCall(t.Context(), assistantwire.AppCall{AppID: assistantwire.AppFeishu, Method: assistantwire.FeishuText, Params: json.RawMessage(fmt.Sprintf(`{"guest":%q,"text":"answer","reply_to":%q}`, src.ID, parent))})
+		return err
+	}
+	if reply("om_elsewhere") == nil {
+		t.Fatal("wrong target")
+	}
+	if err := reply("om_source"); err != nil {
+		t.Fatal(err)
+	}
+	if reply("") == nil {
+		t.Fatal("replayed visitor reply")
+	}
+	if !soon(func() bool { s.mu.Lock(); defer s.mu.Unlock(); return len(s.sent) > 0 }) {
+		t.Fatal("no delivery")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.sent) != 1 || s.sent[0].Method != "send" || !strings.Contains(string(s.sent[0].Params), `"reply_to":"om_source"`) {
+		t.Fatalf("not a single anchored reply: %+v", s.sent)
+	}
+}
+
+func TestProgramMustUseTheSavedChat(t *testing.T) {
+	store := successorStore(t)
+	store.hand(t, capabilitywire.OwnerExtension)
+	s := startSuccessor(t, store)
+	p := s.program()
+	for _, payload := range []string{
+		`"chat_id":"oc_wrong","chat_kind":"direct"`,
+		`"chat_id":"oc_group","chat_kind":"group"`,
+		`"chat_id":"oc_owner","chat_kind":"direct","thread":"other"`,
+		`"chat_id":"oc_owner","chat_kind":"group"`,
+	} {
+		refused(t, payload, extension.CodePermissionDenied, p.say(t, "channel.receive", `{"contribution":"feishu","message":{"id":"om_event","text":"hello","owner":true,`+payload+`}}`))
+	}
+	if len(s.took(assistantwire.MethodChannelReceive)) != 0 {
+		t.Fatal("unverified owner message delivered")
 	}
 }

@@ -86,7 +86,7 @@ func TestLivePanes(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	n.terminalUnwatch(res.Terminal)
+	n.terms.Unwatch(res.Terminal)
 	mu.Lock()
 	defer mu.Unlock()
 	if frames == 0 {

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"unicode"
 
-	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 )
 
@@ -169,7 +168,7 @@ func TestConfigHomeForArgv(t *testing.T) {
 	}
 }
 
-func TestRunStartFileChecksCommandLineAfterHerdrFallback(t *testing.T) {
+func TestLaunchChecksCommandLineAfterHerdrFallback(t *testing.T) {
 	t.Setenv("PERSONA_HERDR_NATIVE", "1")
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -177,42 +176,23 @@ func TestRunStartFileChecksCommandLineAfterHerdrFallback(t *testing.T) {
 	if err := os.WriteFile(fakeExe, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	l, err := launchFile(codexstart.StartFile{Argv: []string{"codex"}, Prompt: strings.Repeat("a", 12000), Dir: dir}, fakeExe)
+	if err != nil {
+		t.Fatal(err)
+	}
 	checks := 0
-	execCalled := false
-	err := codexstart.RunStartFile(codexstart.StartFile{
-		Argv:   []string{"codex"},
-		Prompt: strings.Repeat("a", 12000),
-		Dir:    dir,
-	}, true, codexstart.RunnerPorts{
-		StartProgram:          func(p string, _ bool, env []string) (string, []string, error) { return p, env, nil },
-		ShellProgram:          func() string { return "" },
-		HerdrNativeExecutable: func(string) string { return fakeExe },
-		HerdrFallbackArgv: func(_ string, _ []string) ([]string, error) {
-			// Simulate PowerShell -EncodedCommand UTF-16LE base64 expansion past 32,767.
-			return []string{"pwsh.exe", "-NoLogo", "-EncodedCommand", strings.Repeat("A", codexstart.WindowsCommandLineLimit)}, nil
-		},
-		CommandLineCheck: func(argv []string) error {
-			checks++
-			return codexstart.CheckWindowsCommandLine(argv)
-		},
-		HookConfigured:     func([]string) bool { return false },
-		IdentityDataDir:    func(home string) string { return home },
-		InnerSandboxReason: func(_, _ []string, _, _ string) *sandbox.StatusReason { return nil },
-		WrapAgent: func(_, _, _, _ string, _ []string, _ func() *sandbox.StatusReason, argv, env []string, _ func(string, ...any)) ([]string, []string, sandbox.AgentStatus) {
-			return argv, env, sandbox.AgentStatus{State: sandbox.AgentOff}
-		},
-		Exec: func(string, []string, []string) error {
-			execCalled = true
-			return nil
-		},
+	fits := func(argv []string) error { checks++; return codexstart.CheckWindowsCommandLine(argv) }
+	path, _, _, err := l.Command(codexstart.LoginShell{}, &fakeBoundary{}, fits, func(string, []string) ([]string, error) {
+		// Simulate PowerShell -EncodedCommand UTF-16LE base64 expansion past 32,767.
+		return []string{"pwsh.exe", "-NoLogo", "-EncodedCommand", strings.Repeat("A", codexstart.WindowsCommandLineLimit)}, nil
 	})
 	if err == nil || !strings.Contains(err.Error(), "32767") {
-		t.Fatalf("expected 32767 command-line refusal after HerdrFallbackArgv, got: %v", err)
+		t.Fatalf("expected 32767 command-line refusal after the native form, got: %v", err)
 	}
 	if checks != 2 {
-		t.Fatalf("CommandLineCheck calls = %d, want 2 (before and after HerdrFallbackArgv)", checks)
+		t.Fatalf("command line checks = %d, want 2 (before and after the native form)", checks)
 	}
-	if execCalled {
-		t.Fatal("Exec ran despite oversized HerdrFallbackArgv command line")
+	if path != "" {
+		t.Fatalf("%s would run despite an oversized native command line", path)
 	}
 }

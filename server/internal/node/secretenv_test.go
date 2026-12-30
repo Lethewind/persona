@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -218,7 +217,7 @@ func TestStagedValuesAreHidden(t *testing.T) {
 	}
 	for _, lead := range []string{"", "a", "ab"} { // every base64 alignment
 		frame := base64.StdEncoding.EncodeToString([]byte("\x1b[1m" + lead + handoffTestValue + "\r\n"))
-		dec, err := base64.StdEncoding.DecodeString(n.scrubB64(frame))
+		dec, err := base64.StdEncoding.DecodeString(n.handoffs().scrub.Base64(frame))
 		if err != nil || bytes.Contains(dec, []byte(handoffTestValue)) || !bytes.Contains(dec, []byte(lead+proto.Redacted)) {
 			t.Fatalf("frame with %q in front: %v %q", lead, err, dec)
 		}
@@ -282,18 +281,18 @@ func TestSecretStartCommand(t *testing.T) {
 	}
 
 	spec := claudeLaunch{Launcher: "gw"}
-	line := n.withSecretTicket(termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, spec, "--session-id x", shellQuote), "gw", res.Ticket, shellQuote)
+	line := n.withSecretTicket(n.claudeCommandLine(spec, "--session-id x", shellQuote), "gw", res.Ticket, shellQuote)
 	if !strings.HasPrefix(line, "/opt/persona/personad launch --ticket "+res.Ticket+" gw --session-id x") || strings.Contains(line, handoffTestValue) {
 		t.Fatalf("managed: %s", line)
 	}
 	spec.Launcher = "claude"
-	line = n.withSecretTicket(termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, spec, "--session-id x", shellQuote), "claude", res.Ticket, shellQuote)
+	line = n.withSecretTicket(n.claudeCommandLine(spec, "--session-id x", shellQuote), "claude", res.Ticket, shellQuote)
 	if !strings.HasPrefix(line, "/opt/persona/personad launch --ticket "+res.Ticket+" -- claude --session-id x") {
 		t.Fatalf("plain claude: %s", line)
 	}
 	dir := "~/.claude-work"
 	n.claudeStartDir.Store(&dir)
-	line = n.withSecretTicket(termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, spec, "--session-id x", shellQuote), "claude", res.Ticket, shellQuote)
+	line = n.withSecretTicket(n.claudeCommandLine(spec, "--session-id x", shellQuote), "claude", res.Ticket, shellQuote)
 	if !strings.HasPrefix(line, `CLAUDE_CONFIG_DIR="$HOME"/.claude-work /opt/persona/personad launch --ticket `+res.Ticket+" -- claude --session-id x") {
 		t.Fatalf("plain claude with its directory: %s", line)
 	}
@@ -340,11 +339,11 @@ func TestSecretStartThroughScriptsAndShellLaunchers(t *testing.T) {
 			t.Errorf("%s took a hand-off", name)
 		}
 	}
-	line := n.withSecretTicket(termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, claudeLaunch{Launcher: "claude-work"}, "--session-id x", shellQuote), "claude-work", "tk", shellQuote)
+	line := n.withSecretTicket(n.claudeCommandLine(claudeLaunch{Launcher: "claude-work"}, "--session-id x", shellQuote), "claude-work", "tk", shellQuote)
 	if !strings.HasPrefix(line, "/opt/persona/personad launch --ticket tk -- /home/me/.local/bin/claude-work --session-id x") {
 		t.Fatalf("script: %s", line)
 	}
-	line = n.withSecretTicket(termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, claudeLaunch{Launcher: "ca"}, "--session-id x", shellQuote), "ca", "tk", shellQuote)
+	line = n.withSecretTicket(n.claudeCommandLine(claudeLaunch{Launcher: "ca"}, "--session-id x", shellQuote), "ca", "tk", shellQuote)
 	if !strings.HasPrefix(line, "/opt/persona/personad launch --ticket tk --shell -- ca --session-id x") {
 		t.Fatalf("function: %s", line)
 	}

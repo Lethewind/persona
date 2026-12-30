@@ -16,7 +16,7 @@ func TestTaskURLsFromMailAndThread(t *testing.T) {
 		Title:  "Re: [example/repo] Fix bug (#99)",
 		Mail:   &record.InboxMail{MessageID: strings.Join([]string{"<example/repo/pull/99/c12345", "github.com>"}, "@")},
 	}
-	prs, issues, _ := SubjectOf(mailItem).TaskURLs(true)
+	prs, issues, _ := subjectOf(mailItem).TaskURLs(true)
 	if len(prs) != 1 || prs[0] != "https://github.com/example/repo/pull/99" || len(issues) != 0 {
 		t.Fatalf("mail Message-ID extract = prs:%v issues:%v", prs, issues)
 	}
@@ -27,7 +27,7 @@ func TestTaskURLsFromMailAndThread(t *testing.T) {
 			Source:    "github",
 			Connector: &assistantwire.InboxConnector{Thread: invalidThread},
 		}
-		gotPRs, gotIssues, gotFallback := SubjectOf(it).TaskURLs(true)
+		gotPRs, gotIssues, gotFallback := subjectOf(it).TaskURLs(true)
 		if len(gotPRs) != 0 || len(gotIssues) != 0 || len(gotFallback) != 0 {
 			t.Fatalf("TaskURLs(thread=%q) = (%v, %v, %v), want all empty", invalidThread, gotPRs, gotIssues, gotFallback)
 		}
@@ -37,7 +37,7 @@ func TestTaskURLsFromMailAndThread(t *testing.T) {
 		Source:    "github",
 		Connector: &assistantwire.InboxConnector{Thread: " Example/Repo#042 "},
 	}
-	_, _, gotFallback := SubjectOf(validThreadItem).TaskURLs(true)
+	_, _, gotFallback := subjectOf(validThreadItem).TaskURLs(true)
 	if len(gotFallback) != 1 || gotFallback[0] != "example/repo#42" {
 		t.Fatalf("TaskURLs(thread=Example/Repo#042) fallback = %v, want [example/repo#42]", gotFallback)
 	}

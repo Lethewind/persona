@@ -57,7 +57,8 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 		if owner {
 			sharedelegation.RecordAssistantOwnerText(ctx, s.store(), sess.MachineID, sess.SessionID, "", text)
 		}
-		run.MachineID, run.SessionID, run.TargetKind, run.Probe = s.turnResumeComponent().AdoptFeishuStart(sess.MachineID, sess.SessionID, messageID, text, targetPersona, owner)
+		run.MachineID, run.SessionID, run.Probe, _ = s.turnResumeComponent().AdoptChannelStart(sess.MachineID, sess.SessionID, run.Channel, messageID, text, owner)
+		run.TargetKind = targetPersona
 		if t.Task {
 			run.MsgIDs, run.Probe = []string{taskapp.ConversationMessageID(sess)}, ""
 		}

@@ -226,6 +226,23 @@ func (s *SecretScrubber) Bytes(b []byte) []byte {
 	return replaceSpans(b, s.rawIdx.find(b), nil)
 }
 
+// Base64 is a base64 payload the node sends (a terminal frame's data) with the values hidden in the bytes it holds:
+// decoded, hidden, encoded again. One that does not decode goes as it is (Filter still sees it).
+func (s *SecretScrubber) Base64(data string) string {
+	if !s.Active() || data == "" {
+		return data
+	}
+	raw, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		return data
+	}
+	clean := s.Bytes(raw)
+	if bytes.Equal(clean, raw) {
+		return data
+	}
+	return base64.StdEncoding.EncodeToString(clean)
+}
+
 // Line hides the values inside one JSON line's string values, never in object keys: a match must start where a
 // character or escape starts and end inside the same string, so the line stays valid JSON. A value's base64 becomes
 // as many base64 characters, so a base64 payload stays one (its bytes there garbled).

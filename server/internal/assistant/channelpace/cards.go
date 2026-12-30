@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strconv"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -45,6 +46,10 @@ func overText(l i18n.Lang) string { return EndedHow(l, proto.Interaction{}, nil,
 // waits is channel.AskText's, and true for a choice of sender without its buttons, which goes to the app.
 func sendAsk(ctx context.Context, p AskFlowPort, id string, ix proto.Interaction) (a *channel.Ask, waits bool, err error) {
 	l, reply, ref := p.BotLang(ctx), channel.ApprovalReplyTo(p.Runs(id), ix.MachineID, ix.SessionID), "ask:"+ix.ID
+	if gen := p.OwnerGeneration(); gen != 0 {
+		reply = ""
+		ref += ":" + strconv.FormatInt(gen, 10)
+	}
 	if p.DrawsButtons(ctx, id) {
 		a = channel.NewAsk(id, ix, p.Now())
 		settingsCard, uiConfirmTool := p.CardRules(ix)
@@ -105,7 +110,11 @@ func askNext(ctx context.Context, b AskBook, a *channel.Ask, next nextAskStep, r
 		reply(next.text)
 		return
 	}
-	message, err := b.SendCard(ctx, next.before.Channel, "ask:"+next.before.ID+":"+ask.Token+":"+ask.Actions[0].ID, next.text, "", ask)
+	ref := "ask:" + next.before.ID + ":" + ask.Token + ":" + ask.Actions[0].ID
+	if next.before.OwnerGeneration != 0 {
+		ref += ":" + strconv.FormatInt(next.before.OwnerGeneration, 10)
+	}
+	message, err := b.SendCard(ctx, next.before.Channel, ref, next.text, "", ask)
 	if errors.Is(err, channel.ErrNoButtons) {
 		reply(next.text)
 		return

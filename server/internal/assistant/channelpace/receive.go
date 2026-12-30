@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -85,7 +86,21 @@ func Receive(ctx context.Context, b ReceiveBook, data botcard.CommandData, bindi
 		run, err := hooks.forward(m, plugin())
 		return run, false, err
 	}
+	group := (m.ChatKind == channel.ChatKindGroup || m.ChatKind == channel.ChatKindTopic) && botport.ChannelHold(id, 0) != nil
 	text := strings.TrimSpace(m.Text)
+	if group {
+		if !binding.IsThread() || m.TargetOverride != nil {
+			return nil, false, ErrAdmissionChanged
+		}
+		if strings.HasPrefix(text, "/") {
+			switch strings.ToLower(strings.Fields(text)[0]) {
+			case "/new", "/stop", "/status", "/help":
+			default:
+				hooks.commandReply(i18n.T(b.BotLang(ctx), "http-status.unavailable"))
+				return nil, true, nil
+			}
+		}
+	}
 	if strings.HasPrefix(text, "/") && len(m.Images) == 0 && len(m.Files) == 0 {
 		cmd := &pluginMessage{p: b, binding: binding, message: m, hooks: hooks, plugin: func() (channel.View, error) { return plugin(), pluginErr }}
 		cmdHandled, rest, cmdErr := botcard.RunCommand(ctx, b.BotLang(ctx), pluginCommands, data, cmd, m.ID, text)
@@ -106,12 +121,14 @@ func Receive(ctx context.Context, b ReceiveBook, data botcard.CommandData, bindi
 	if !b.ThreadBindingCurrent(binding) {
 		return nil, false, ErrAdmissionChanged
 	}
-	answered, aerr := b.AnswerAsk(ctx, binding, m, text, action, hooks.reply)
-	if aerr != nil {
-		return nil, false, aerr
-	}
-	if answered {
-		return nil, true, nil
+	if !group {
+		answered, aerr := b.AnswerAsk(ctx, binding, m, text, action, hooks.reply)
+		if aerr != nil {
+			return nil, false, aerr
+		}
+		if answered {
+			return nil, true, nil
+		}
 	}
 	v := plugin()
 	if pluginErr != nil {

@@ -176,6 +176,7 @@ func (a larkMeetingHost) DecorateOwnerCard(ctx context.Context, cardJSON string)
 	if a.h == nil || cardJSON == "" {
 		return cardJSON
 	}
+	cardJSON = a.h.markCard(cardJSON)
 	b := &a.h.bots
 	b.mu.Lock()
 	set := b.set.copy()

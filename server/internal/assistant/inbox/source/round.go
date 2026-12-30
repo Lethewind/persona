@@ -11,7 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
-	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 )
@@ -204,17 +203,6 @@ func (d *Desk) FollowsDue(items []ledger.Ref, now time.Time) (due bool) {
 func (d *Desk) Recorded(id string) (there bool) {
 	d.aside(func(b *Pass) { there = b.Has(id) })
 	return there
-}
-
-// Replayed are copies of the items whose newest message is one of those wanted of the chat base names.
-func (d *Desk) Replayed(base string, wanted map[string]struct{}) []record.InboxItem {
-	return d.copies(func(it *record.InboxItem) bool {
-		if !it.FromTrustedSource() || it.Connector == nil {
-			return false
-		}
-		_, ok := wanted[inboxview.LarkReplayMessage(base, it.Connector.Thread, it.Last)]
-		return ok
-	})
 }
 
 // BotMentions are copies of the open items that hand a mention of the user's bot over, those among only (all when empty).

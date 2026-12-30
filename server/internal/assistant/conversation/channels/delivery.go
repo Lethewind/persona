@@ -484,7 +484,7 @@ func (b *Book) forget(id string) (anchorGone bool, err error) {
 	if store := b.host.ChannelStore(); store != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), channelpace.ForgetTimeout)
 		defer cancel()
-		if q, ok := store.(AdmissionStore); ok && id != channel.Feishu {
+		if q, ok := store.(AdmissionStore); ok {
 			err = q.CancelChannelAdmissions(ctx, id, map[string]any{StateKey: st})
 		} else {
 			err = store.PutSetting(ctx, StateKey, st)

@@ -642,6 +642,12 @@ var (
 // botCardAction answers a press on one of the bot's cards: only the owner's count, and the assistant answers them.
 func (h *Manager) botCardAction(ctx context.Context, source botport.Client, appID string, a *botcard.CardAction, raw json.RawMessage) any {
 	callbackDeadline := time.Now().Add(feishuCardCallbackBudget)
+	h.bots.mu.Lock()
+	current := botguard.CurrentCard(a, h.bots.owner)
+	h.bots.mu.Unlock()
+	if !current {
+		return toast("error", i18n.T(h.userLang(), "channel-asks.press_gone"))
+	}
 	api, set := h.botAPI()
 	if api == nil || api != source || set.Owner == nil || a.Operator.OpenID == "" || a.Operator.OpenID != set.Owner.OpenID {
 		return toast("error", i18n.T(h.userLang(), "hub-bots_chat.owner_only_action"))
@@ -983,9 +989,16 @@ func (h *Manager) botPostJSONKeyed(ctx context.Context, api botport.Client, chat
 }
 
 func (h *Manager) botPostJSONKeyedOpt(ctx context.Context, api botport.Client, chatID, replyTo, card, fallback, key string, inThread, noDetour bool) (string, error) {
-	return botguard.PostCard(ctx, api, chatID, replyTo, card, fallback, key, inThread, noDetour, func() string {
+	return botguard.PostCard(ctx, api, chatID, replyTo, h.markCard(card), fallback, key, inThread, noDetour, func() string {
 		return i18n.T(h.botLang(ctx), "hub-bots_chat.card_refused")
 	}, h.rememberMessageKind, h.logf)
+}
+
+func (h *Manager) markCard(raw string) string {
+	h.bots.mu.Lock()
+	held := h.bots.owner
+	h.bots.mu.Unlock()
+	return botguard.MarkCard(raw, held)
 }
 
 // uploadBytes saves a file on a machine (its temp directory, like the app's uploads) and returns the path.

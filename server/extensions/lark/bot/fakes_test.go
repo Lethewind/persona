@@ -366,14 +366,14 @@ func buildService(t *testing.T, feishu *feishuFake, recs *fakeRecords, host Host
 	client := larkauth.NewClient(http.DefaultClient, time.Now, larkauth.App{
 		AppID: testAppID, AppSecret: "secret", Open: feishu.server.URL,
 	}, nil)
-	id := &fakeIdentity{owner: testOwnerOpenID, groups: map[string]bool{"oc_group_1": true}}
+	id := &fakeIdentity{owner: testOwnerOpenID, ownerChat: "oc_dm", groups: map[string]bool{"oc_group_1": true}}
 	cfg := config{
 		appID:        testAppID,
 		domain:       feishu.server.URL,
 		contribution: "feishu",
 		platform:     client,
 		host:         host,
-		identity:     id,
+		identity:     id.read,
 		httpClient:   http.DefaultClient,
 		records:      recs,
 		now:          time.Now,

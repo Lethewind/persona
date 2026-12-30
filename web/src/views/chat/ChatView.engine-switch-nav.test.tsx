@@ -6,7 +6,7 @@
 import { openAgentMore } from "../../test/agent-menu";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "../../lib/types";
 
 vi.hoisted(() => {
@@ -28,6 +28,9 @@ vi.mock("./NavRail", async (importOriginal) => ({ ...await importOriginal<typeof
 vi.mock("./ChatSearch", async (importOriginal) => ({ ...await importOriginal<typeof import("./ChatSearch")>(), ChatSearch: (p: { items: Item[]; hasMore: boolean }) => { seen.search = p; return null; } }));
 
 const { ChatView } = await import("../shell/chat/ChatView");
+const { preloadAfterPaint } = await import("../after-paint");
+// what a page asks for right after its first render
+beforeAll(async () => { await preloadAfterPaint(); });
 const { getState, reset, upsertSession } = await import("../../lib/store");
 const { t } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

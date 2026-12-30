@@ -24,7 +24,7 @@ func TestStartEchoCorrelatesItsFirstInput(t *testing.T) {
 	if !slices.ContainsFunc(pageItems(t, n, startID), func(it proto.Item) bool { return it.ClientMsgID == "inline-first" && it.Role == "user" }) {
 		t.Fatal("first transcript input did not receive the start correlator")
 	}
-	rec, ok := n.echoes.record(startID, "inline-first")
+	rec, ok := n.echoes.Record(startID, "inline-first")
 	if !ok || !rec.StartInput || rec.Text != echomatch.Clip(prompt+"\n\n"+attachments) || rec.AfterSeq != 0 {
 		t.Fatalf("record %+v present=%v", rec, ok)
 	}

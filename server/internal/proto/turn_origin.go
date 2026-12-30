@@ -13,6 +13,10 @@ import "slices"
 type TurnOrigin struct {
 	// Complete reports that Opening and UserItems cover the entire latest turn authoritatively without truncation.
 	Complete bool `json:"complete"`
+	// AllRoleProvenance reports that UserItems retains every non-user item carrying Wake, Task, Source, Injected,
+	// or From provenance across the full turn (not only non-user Wake items emitted by older nodes). Callers
+	// checking all-role provenance on capped pages fail closed when this is false.
+	AllRoleProvenance bool `json:"all_role_provenance,omitempty"`
 	// Opening is the first item of the latest turn's opening entry (matching turnread.SplitLastTurn's turn[0]).
 	Opening *Item `json:"opening,omitempty"`
 	// UserItems lists every non-tool-result user item (text, image, wake, injected, queued, peer, task-notice, etc.)

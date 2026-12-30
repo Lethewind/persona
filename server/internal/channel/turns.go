@@ -153,7 +153,7 @@ func (m Message) PluginRunExt(v View) map[string]string {
 			delete(ext, key)
 		}
 	}
-	if v.Kind == KindMention {
+	if v.Kind == KindMention || m.ChatKind == ChatKindGroup || m.ChatKind == ChatKindTopic {
 		ext["public"] = "1"
 	}
 	if v.Capabilities.Threads {

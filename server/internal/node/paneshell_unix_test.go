@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 )
 
 // A classic herdr pane reads its start line with the shell herdr actually opened, not the node's login shell.
@@ -177,7 +176,7 @@ func TestHerdrFishPaneStartFile(t *testing.T) {
 	if !slices.Equal(shells, []string{fish}) {
 		t.Errorf("pane shells = %q, want fish %q", shells, fish)
 	}
-	line := termherdr.ClaudeCommandLine(resumeBuildDeps{n: n}, claudeLaunch{Launcher: "claude"}, "--session-id "+startID, shellQuote)
+	line := n.claudeCommandLine(claudeLaunch{Launcher: "claude"}, "--session-id "+startID, shellQuote)
 	cmd := n.agentStartCommand(withHerdrAgent(typedHerdrAgent(launch, "claude", shells...), line), shellQuote, shells...)
 	if strings.Contains(cmd, "unset ") {
 		t.Errorf("fish start command contains bash-only unset: %q", cmd)

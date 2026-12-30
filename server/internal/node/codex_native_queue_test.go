@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -167,8 +169,8 @@ func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
  INSERT INTO queued_items VALUES ('q1','` + remoteRaw + `','{"UserInput":{"client_id":"` + cidDeleted + `","content":[{"type":"text","text":"delete me"}]}}',1,1);
  INSERT INTO queued_items VALUES ('q2','` + remoteRaw + `','{"UserInput":{"client_id":"` + cidConsumed + `","content":[{"type":"text","text":"run me"}]}}',2,2);`)
 	sentAt := time.Now()
-	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: cidDeleted, Text: "delete me", SentAt: sentAt, Accepted: true, In: echoInTranscript})
-	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: cidConsumed, Text: "run me", SentAt: sentAt, Accepted: true, In: echoInTranscript})
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: sid, ClientMsgID: cidDeleted, Text: "delete me", SentAt: sentAt, Accepted: true, In: transcriptindex.EchoInTranscript})
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: sid, ClientMsgID: cidConsumed, Text: "run me", SentAt: sentAt, Accepted: true, In: transcriptindex.EchoInTranscript})
 	n.noteCodexQueued(sid, home, remoteRaw, cidDeleted, codexqueue.SourceSQLite)
 	n.noteCodexQueued(sid, home, remoteRaw, cidConsumed, codexqueue.SourceSQLite)
 	_ = n.codexSessions(map[string]bool{})
@@ -198,7 +200,7 @@ func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
 		t.Fatal("session missing")
 	}
 	sentAt2 := time.Now()
-	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: "cid-new", Text: "delete me", SentAt: sentAt2, Accepted: true, In: echoInTranscript})
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: sid, ClientMsgID: "cid-new", Text: "delete me", SentAt: sentAt2, Accepted: true, In: transcriptindex.EchoInTranscript})
 	f, err = os.OpenFile(rollout, os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal(err)
@@ -210,25 +212,25 @@ func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
 		t.Fatalf("refresh: %v", err)
 	}
 	n.echoed(sid, tf, nil)
-	if rec, ok := n.echoes.record(sid, cidDeleted); !ok || rec.Line != "" || rec.Withdrawn.IsZero() {
+	if rec, ok := n.echoes.Record(sid, cidDeleted); !ok || rec.Line != "" || rec.Withdrawn.IsZero() {
 		t.Fatalf("withdrawn record must stay unmatched: %+v", rec)
 	}
-	if rec, ok := n.echoes.record(sid, "cid-new"); !ok || rec.Line == "" {
+	if rec, ok := n.echoes.Record(sid, "cid-new"); !ok || rec.Line == "" {
 		t.Fatalf("new send must match transcript line: %+v", rec)
 	}
 
 	// Matched transcript lines are never marked withdrawn, and restored withdrawn echoes survive restart.
-	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: "cid-matched", Text: "already ran", SentAt: time.Now(), Accepted: true, Line: "line-1"})
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: sid, ClientMsgID: "cid-matched", Text: "already ran", SentAt: time.Now(), Accepted: true, Line: "line-1"})
 	if n.markCodexQueuedWithdrawn(sid, "cid-matched", nil) {
 		t.Fatal("matched line must never be marked withdrawn")
 	}
-	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: "cid-restored", Text: "restored", SentAt: time.Now(), Withdrawn: time.Now()})
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: sid, ClientMsgID: "cid-restored", Text: "restored", SentAt: time.Now(), Withdrawn: time.Now()})
 	if ids := n.withdrawnQueuedIDs(sid); len(ids) != 2 || ids[1] != "cid-restored" {
 		t.Fatalf("restored withdrawn ids = %v, want [%s cid-restored]", ids, cidDeleted)
 	}
 	// A late Codex rollout flush repairs a premature withdrawal through readEcho / echoed and drops it from withdrawn_queued_ids.
 	lateAt := time.Now()
-	n.echoes.expect(echoRecord{SessionID: sid, ClientMsgID: "cid-late", Text: "slow flush", SentAt: lateAt, Accepted: true, In: echoInTranscript})
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: sid, ClientMsgID: "cid-late", Text: "slow flush", SentAt: lateAt, Accepted: true, In: transcriptindex.EchoInTranscript})
 	if !n.markCodexQueuedWithdrawn(sid, "cid-late", nil) {
 		t.Fatal("expected cid-late to be marked withdrawn")
 	}
@@ -241,7 +243,7 @@ func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
 	if got := n.readEcho(t.Context(), sid, "cid-late").state; got != proto.EchoSeen {
 		t.Fatalf("late rollout readEcho = %q, want %q", got, proto.EchoSeen)
 	}
-	if rec, ok := n.echoes.record(sid, "cid-late"); !ok || rec.Line == "" || !rec.Withdrawn.IsZero() {
+	if rec, ok := n.echoes.Record(sid, "cid-late"); !ok || rec.Line == "" || !rec.Withdrawn.IsZero() {
 		t.Fatalf("late rollout did not self-repair echo: %+v", rec)
 	}
 	if ids := n.withdrawnQueuedIDs(sid); len(ids) != 2 || ids[0] != cidDeleted || ids[1] != "cid-restored" {
@@ -250,12 +252,12 @@ func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
 }
 
 // afterRestart is a node that knows only what the hub kept of rec.
-func afterRestart(t interface{ Fatal(...any) }, rec echoRecord) *Node {
-	kept, err := json.Marshal([]echoRecord{rec})
+func afterRestart(t interface{ Fatal(...any) }, rec transcriptindex.EchoRecord) *Node {
+	kept, err := json.Marshal([]transcriptindex.EchoRecord{rec})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var back []echoRecord
+	var back []transcriptindex.EchoRecord
 	if err := json.Unmarshal(kept, &back); err != nil {
 		t.Fatal(err)
 	}
@@ -267,23 +269,23 @@ func afterRestart(t interface{ Fatal(...any) }, rec echoRecord) *Node {
 func TestMarkCodexQueuedConsumedClearsDurableEchoWithdrawal(t *testing.T) {
 	n := remoteTestNode(t)
 	hub := withEchoHub(t, n)
-	n.echoes.expect(echoRecord{SessionID: "s1", ClientMsgID: "cid-steered", SentAt: time.Now()})
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: "s1", ClientMsgID: "cid-steered", SentAt: time.Now()})
 
 	// The departure check wins the race and has a withdrawal kept first.
 	if !n.markCodexQueuedWithdrawn("s1", "cid-steered", nil) {
 		t.Fatal("expected initial withdrawal to record")
 	}
-	if got := n.echoes.withdrawnQueuedMap("s1", time.Now(), 20*time.Minute); len(got) != 1 {
+	if got := n.echoes.WithdrawnQueuedMap("s1", time.Now(), 20*time.Minute); len(got) != 1 {
 		t.Fatalf("expected echo withdrawal before Send-now, got %v", got)
 	}
 
 	// Send now supersedes it, in the record and at the hub.
 	n.markCodexQueuedConsumed("s1", "cid-steered")
-	rec, ok := n.echoes.record("s1", "cid-steered")
+	rec, ok := n.echoes.Record("s1", "cid-steered")
 	if !ok || !rec.Withdrawn.IsZero() || rec.Consumed.IsZero() {
 		t.Fatalf("echo record after Send now = %+v (ok=%v), want zero withdrawn + non-zero consumed", rec, ok)
 	}
-	if got := n.echoes.withdrawnQueuedMap("s1", time.Now(), 20*time.Minute); len(got) != 0 {
+	if got := n.echoes.WithdrawnQueuedMap("s1", time.Now(), 20*time.Minute); len(got) != 0 {
 		t.Fatalf("withdrawnQueuedMap leaked consumed item: %v", got)
 	}
 	waitFor(t, "both echo notifications", func() bool { return len(hub.got()) == 2 })
@@ -296,7 +298,7 @@ func TestMarkCodexQueuedConsumedClearsDurableEchoWithdrawal(t *testing.T) {
 	if got := restarted.withdrawnQueuedIDs("s1"); len(got) != 0 {
 		t.Fatalf("restarted node re-projected consumed message as withdrawn: %v", got)
 	}
-	if n.echoes.hasExpected("s1", "cid-steered") || restarted.echoes.hasExpected("s1", "cid-steered") {
+	if n.echoes.HasExpected("s1", "cid-steered") || restarted.echoes.HasExpected("s1", "cid-steered") {
 		t.Fatal("consumed echo must not be re-tracked as a pending queued withdrawal candidate")
 	}
 	if inT, alreadyW, readable := restarted.codexQueuedInTranscript("s1", "cid-steered"); !inT || alreadyW || !readable {
@@ -308,14 +310,14 @@ func TestMarkCodexQueuedConsumedClearsDurableEchoWithdrawal(t *testing.T) {
 func TestMarkCodexQueuedWithdrawnFencedByCommitCallback(t *testing.T) {
 	n := remoteTestNode(t)
 	hub := withEchoHub(t, n)
-	n.echoes.expect(echoRecord{SessionID: "s1", ClientMsgID: "cid-requeued", SentAt: time.Now()})
+	n.echoes.Expect(transcriptindex.EchoRecord{SessionID: "s1", ClientMsgID: "cid-requeued", SentAt: time.Now()})
 	if n.markCodexQueuedWithdrawn("s1", "cid-requeued", func(time.Time) bool { return false }) {
 		t.Fatal("rejected commit callback reported withdrawal")
 	}
-	if rec, ok := n.echoes.record("s1", "cid-requeued"); !ok || !rec.Withdrawn.IsZero() {
+	if rec, ok := n.echoes.Record("s1", "cid-requeued"); !ok || !rec.Withdrawn.IsZero() {
 		t.Fatalf("rejected commit polluted echo record: %+v", rec)
 	}
-	n.notifyEcho(echoRecord{SessionID: "s1", ClientMsgID: "after"}) // in order: whatever came before it has arrived too
+	n.notifyEcho(transcriptindex.EchoRecord{SessionID: "s1", ClientMsgID: "after"}) // in order: whatever came before it has arrived too
 	waitFor(t, "the later notification", func() bool { return len(hub.got()) > 0 })
 	if got := hub.got(); len(got) != 1 || got[0].ClientMsgID != "after" {
 		t.Fatalf("rejected commit emitted echo notifications: %+v", got)
@@ -325,7 +327,7 @@ func TestMarkCodexQueuedWithdrawnFencedByCommitCallback(t *testing.T) {
 func TestRapidCodexQueuedConsumedVsWithdrawnEchoInvariants(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		n := &Node{}
-		n.echoes.expect(echoRecord{SessionID: "s1", ClientMsgID: "cid", SentAt: time.Now()})
+		n.echoes.Expect(transcriptindex.EchoRecord{SessionID: "s1", ClientMsgID: "cid", SentAt: time.Now()})
 		consumedEver := false
 		for range rapid.IntRange(1, 15).Draw(rt, "steps") {
 			switch rapid.IntRange(0, 3).Draw(rt, "op") {
@@ -344,7 +346,7 @@ func TestRapidCodexQueuedConsumedVsWithdrawnEchoInvariants(t *testing.T) {
 			if !consumedEver {
 				continue
 			}
-			rec, _ := n.echoes.record("s1", "cid")
+			rec, _ := n.echoes.Record("s1", "cid")
 			if got := afterRestart(rt, rec).withdrawnQueuedIDs("s1"); len(got) != 0 {
 				rt.Fatalf("after consumption, restarted node projected withdrawn IDs %v", got)
 			}

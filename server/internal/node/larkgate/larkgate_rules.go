@@ -296,6 +296,168 @@ func ClassifyGateAction(method, path string) (string, int) {
 	return "", larkgateport.BoundaryOrdinary
 }
 
+type gateCurlMethodInfo struct {
+	posMethod        string
+	posDynamic       bool
+	explicitOverride string
+	overrideDynamic  bool
+	hasGetFlag       bool
+	hasBodyUpload    bool
+	forcePost        bool
+}
+
+func scanGateCurlMethodFlags(args []string) gateCurlMethodInfo {
+	var info gateCurlMethodInfo
+	if len(args) == 0 {
+		return info
+	}
+	start := 0
+	if !strings.HasPrefix(args[0], "-") {
+		info.posMethod = strings.ToUpper(args[0])
+		info.posDynamic = strings.ContainsAny(args[0], "$`")
+		start = 1
+		if start < len(args) && !strings.HasPrefix(args[start], "-") {
+			start++
+		}
+		if start < len(args) && (strings.HasPrefix(args[start], "{") || strings.HasPrefix(args[start], "[") || strings.HasPrefix(args[start], "@")) {
+			start++
+		}
+	}
+	setOverride := func(val string) {
+		if val == "" || strings.ContainsAny(val, "$`") {
+			info.overrideDynamic = true
+			return
+		}
+		info.explicitOverride = strings.ToUpper(val)
+	}
+	rest := args[start:]
+	for i := 0; i < len(rest); i++ {
+		f := rest[i]
+		if f == "--" {
+			break
+		}
+		if f == "-X" || f == "--request" {
+			if i+1 < len(rest) {
+				i++
+				setOverride(rest[i])
+			} else {
+				info.overrideDynamic = true
+			}
+			continue
+		}
+		if val, ok := strings.CutPrefix(f, "--request="); ok {
+			setOverride(val)
+			continue
+		}
+		if strings.HasPrefix(f, "-X") && len(f) > 2 {
+			setOverride(f[2:])
+			continue
+		}
+		if f == "-G" || f == "--get" {
+			info.hasGetFlag = true
+			continue
+		}
+		name, _, inline := strings.Cut(f, "=")
+		switch name {
+		case "-d", "--data", "--data-raw", "--data-urlencode", "--data-binary", "--data-ascii":
+			info.hasBodyUpload = true
+			if !inline && i+1 < len(rest) {
+				i++
+			}
+			continue
+		case "--json", "-F", "--form", "--form-string", "--upload", "--upload-file", "-T":
+			info.hasBodyUpload = true
+			info.forcePost = true
+			if !inline && i+1 < len(rest) {
+				i++
+			}
+			continue
+		}
+		if !strings.HasPrefix(f, "--") && len(f) > 2 {
+			if strings.HasPrefix(f, "-d") {
+				info.hasBodyUpload = true
+				continue
+			}
+			if strings.HasPrefix(f, "-T") || strings.HasPrefix(f, "-F") {
+				info.hasBodyUpload = true
+				info.forcePost = true
+				continue
+			}
+			consumed := false
+			for j := 1; j < len(f); j++ {
+				switch f[j] {
+				case 'G':
+					info.hasGetFlag = true
+				case 'X':
+					if j+1 < len(f) {
+						setOverride(f[j+1:])
+					} else if i+1 < len(rest) {
+						i++
+						setOverride(rest[i])
+					} else {
+						info.overrideDynamic = true
+					}
+					consumed = true
+				case 'd':
+					info.hasBodyUpload = true
+					if j+1 == len(f) && i+1 < len(rest) {
+						i++
+					}
+					consumed = true
+				case 'T', 'F':
+					info.hasBodyUpload = true
+					info.forcePost = true
+					if j+1 == len(f) && i+1 < len(rest) {
+						i++
+					}
+					consumed = true
+				case 'o', 'm', 'H':
+					if j+1 == len(f) && i+1 < len(rest) {
+						i++
+					}
+					consumed = true
+				}
+				if consumed {
+					break
+				}
+			}
+			if consumed {
+				continue
+			}
+		}
+		if takes, known := GateCurlFlags[name]; known && takes && !inline && i+1 < len(rest) {
+			i++
+		}
+	}
+	return info
+}
+
+// effectiveGateRawMethod derives the effective HTTP method of a raw gated
+// invocation when ParseGateCall rejected the route, honoring -X/--request
+// overrides and body-upload flags (-d/--data/--data-raw/--data-urlencode/--json/
+// -F/--form/--form-string/--upload) without -G/--get (or always for --json/-F/--form/--upload).
+func effectiveGateRawMethod(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	info := scanGateCurlMethodFlags(args)
+	effective := info.posMethod
+	if info.posDynamic {
+		effective = http.MethodPost
+	}
+	if info.explicitOverride != "" {
+		effective = info.explicitOverride
+	}
+	if info.overrideDynamic {
+		effective = http.MethodPost
+	}
+	if (info.forcePost || info.hasBodyUpload && !info.hasGetFlag) &&
+		(info.explicitOverride == "" && !info.overrideDynamic || effective == http.MethodGet || effective == http.MethodHead) {
+		effective = http.MethodPost
+	}
+	return effective
+}
+
 // gateRawRouteSuspectsOutbound is the fail-closed net for a gate route the strict parser rejects (dot segments,
 // encoded separators or other ambiguous encoding) or that decodes to a case variant the canonical table misses. It
 // best-effort unescapes (repeatedly, to see through double encoding) and cleans the route, then asks the outbound

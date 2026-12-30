@@ -5,74 +5,17 @@ import (
 	"testing"
 )
 
-type stubVisitorBuildDeps struct{}
-
-func (stubVisitorBuildDeps) Logf(string, ...any)                                 {}
-func (stubVisitorBuildDeps) Bin() string                                         { return "/usr/local/bin/personad" }
-func (stubVisitorBuildDeps) Home() string                                        { return "/home/owner" }
-func (stubVisitorBuildDeps) Dir() string                                         { return "/home/owner/.persona" }
-func (stubVisitorBuildDeps) PSQuote(s string) string                             { return "'" + s + "'" }
-func (stubVisitorBuildDeps) LauncherQ(name string, q func(string) string) string { return q(name) }
-func (stubVisitorBuildDeps) LauncherIn(name, dir string, q func(string) string) string {
-	return "CLAUDE_CONFIG_DIR=" + q(dir) + " " + q(name)
+// testClaudeLine is spec's start line on a computer with Persona's plugins, tools and servers of the owner.
+func testClaudeLine(spec Launch, args string) string {
+	line := NewClaudeLine(Dquote(spec.Launcher), args).WithPlugins("/home/owner/.persona/skills-plugin", "/home/owner/.persona/ro-hooks")
+	tools := "mcp__persona__task_get,Bash(sh /script *)"
+	if spec.Visitor {
+		tools = "mcp__persona"
+	}
+	return line.WithMCP("/home/owner/.persona/mcp.json", tools, " --mcp-config /home/owner/custom-mcp.json").Command(spec, Dquote)
 }
-func (stubVisitorBuildDeps) CommandInProfile(cmd, dir string, q func(string) string) string {
-	return "CLAUDE_CONFIG_DIR=" + q(dir) + " " + cmd
-}
-func (stubVisitorBuildDeps) PluginDir() string     { return "/home/owner/.persona/skills-plugin" }
-func (stubVisitorBuildDeps) WriteMCPConfig() error { return nil }
-func (stubVisitorBuildDeps) MCPConfigPath() string { return "/home/owner/.persona/mcp.json" }
-func (stubVisitorBuildDeps) AllowedTools(plugin string) string {
-	return "mcp__persona__task_get,Bash(sh /script *)"
-}
-func (stubVisitorBuildDeps) VisitorAllowedTools() string { return "mcp__persona" }
-func (stubVisitorBuildDeps) ReadonlyHooksPlugin(string) string {
-	return "/home/owner/.persona/ro-hooks"
-}
-func (stubVisitorBuildDeps) MCPSuffix(spec Launch, q func(string) string) string {
-	return " --mcp-config /home/owner/custom-mcp.json"
-}
-func (stubVisitorBuildDeps) LocalEnvironment(name, value, command string) string {
-	return name + "=" + value + " " + command
-}
-func (stubVisitorBuildDeps) AgentCommand(cmd string, _ func(string) string, _ ...string) string {
-	return cmd
-}
-func (stubVisitorBuildDeps) AgentStartCommand(cmd string, _ func(string) string, _ ...string) string {
-	return cmd
-}
-func (stubVisitorBuildDeps) RestoreShells(string) []string       { return []string{"/bin/sh"} }
-func (stubVisitorBuildDeps) PaneShell() string                   { return "/bin/sh" }
-func (stubVisitorBuildDeps) PSPane(...string) bool               { return false }
-func (stubVisitorBuildDeps) ValidModes(string, string) error     { return nil }
-func (stubVisitorBuildDeps) PlanThenFlags(string, string) string { return "" }
-func (stubVisitorBuildDeps) OmpKnownFile(string) string          { return "" }
-func (stubVisitorBuildDeps) LocalInvocation(program string, q func(string) string) string {
-	return q(program)
-}
-func (stubVisitorBuildDeps) CodexLauncher(spec Launch, q func(string) string) string {
-	return q(spec.Launcher)
-}
-func (stubVisitorBuildDeps) CodexTaskFlags(string, func(string) string) string { return "" }
-func (stubVisitorBuildDeps) WorkAgent(string) (string, string, bool)           { return "", "", false }
-func (stubVisitorBuildDeps) WorkAgentCommand(string, string, string, string, string) string {
-	return ""
-}
-func (stubVisitorBuildDeps) VisitorCommand(_, command, _ string, _ func(string) string) string {
-	return command
-}
-func (stubVisitorBuildDeps) WorkAgentResume(string, string, string) string       { return "" }
-func (stubVisitorBuildDeps) AgyPaneLauncherQ(string, func(string) string) string { return "" }
-func (stubVisitorBuildDeps) AgyRuntimeModelEffort(string, string, string) (string, string) {
-	return "", ""
-}
-func (stubVisitorBuildDeps) HerdrAgentName(kind string) string   { return kind }
-func (stubVisitorBuildDeps) WithHerdrAgent(_, cmd string) string { return cmd }
-func (stubVisitorBuildDeps) TakesAssign(...string) bool          { return true }
-func (stubVisitorBuildDeps) RuntimeIDMatch(string) bool          { return false }
 
 func TestVisitorClaudeCommandLineAndResumeArgv(t *testing.T) {
-	d := stubVisitorBuildDeps{}
 	const sid = "11111111-1111-4111-8111-111111111111"
 
 	visitorSpec := Launch{
@@ -84,7 +27,7 @@ func TestVisitorClaudeCommandLineAndResumeArgv(t *testing.T) {
 		Visitor:        true,
 		Mode:           "default",
 	}
-	cmd := ClaudeCommandLine(d, visitorSpec, "--session-id "+sid, Dquote)
+	cmd := testClaudeLine(visitorSpec, "--session-id "+sid)
 	for _, want := range []string{
 		`--setting-sources ""`,
 		`--tools ""`,
@@ -107,7 +50,7 @@ func TestVisitorClaudeCommandLineAndResumeArgv(t *testing.T) {
 		}
 	}
 
-	argv, ok := ClaudeResumeArgv(d, visitorSpec, sid)
+	argv, ok := EvalResumeArgv(WithVisitorEnv(testClaudeLine(visitorSpec, "--resume "+sid), true))
 	if !ok || len(argv) < 2 {
 		t.Fatalf("visitor ClaudeResumeArgv failed: ok=%v argv=%v", ok, argv)
 	}
@@ -127,7 +70,7 @@ func TestVisitorClaudeCommandLineAndResumeArgv(t *testing.T) {
 	// Owner parity: owner command keeps --add-dir, skills plugin, Bash no-ask rules, custom MCP, and no --tools "".
 	ownerSpec := visitorSpec
 	ownerSpec.Visitor = false
-	ownerCmd := ClaudeCommandLine(d, ownerSpec, "--session-id "+sid, Dquote)
+	ownerCmd := testClaudeLine(ownerSpec, "--session-id "+sid)
 	for _, want := range []string{"--add-dir", "skills-plugin", "Bash(", "custom-mcp.json"} {
 		if !strings.Contains(ownerCmd, want) {
 			t.Errorf("owner ClaudeCommandLine missing %q in:\n%s", want, ownerCmd)

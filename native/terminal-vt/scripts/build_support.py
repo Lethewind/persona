@@ -120,15 +120,26 @@ def command(arguments, **kwargs):
     subprocess.run(arguments, check=True, stdout=sys.stderr, **kwargs)
 
 
+MAX_JOBS = 16
+
+
+def parse_jobs(raw):
+    text = str(raw).strip()
+    if not text.isdigit():
+        raise ValueError(f"PERSONA_TERMINAL_VT_JOBS must be an integer between 1 and {MAX_JOBS}")
+    count = int(text)
+    if count < 1 or count > MAX_JOBS:
+        raise ValueError(f"PERSONA_TERMINAL_VT_JOBS must be an integer between 1 and {MAX_JOBS}")
+    return str(count)
+
+
 class Build:
     def __init__(self, tmp=None, archives=None):
         self.parent_tmp = tmp
         self.archives = archives
         self.offline = os.environ.get("PERSONA_TERMINAL_VT_OFFLINE") == "1"
         jobs = os.environ.get("PERSONA_TERMINAL_VT_JOBS", str(MANIFEST["defaults"]["jobs"]))
-        if jobs not in ("1", "2"):
-            raise ValueError("PERSONA_TERMINAL_VT_JOBS must be 1 or 2")
-        self.jobs = jobs
+        self.jobs = parse_jobs(jobs)
         custom_cache = os.environ.get("PERSONA_TERMINAL_VT_CACHE")
         if custom_cache == "0":
             self.cache = None
@@ -301,13 +312,18 @@ class Build:
 
         def compile_archive(output):
             say(f"building Ghostty VT {target} offline (-j{self.jobs}, strip={str(strip).lower()})")
+            staging_root = output.parent
+            compile_env = env.copy()
+            compile_env["ZIG_GLOBAL_CACHE_DIR"] = str(staging_root / "zig-global")
+            compile_env["ZIG_LOCAL_CACHE_DIR"] = str(staging_root / "zig-local")
+            compile_env["CLANG_MODULE_CACHE_PATH"] = str(staging_root / "clang-cache")
             command([
                 zig, "build", "install-vt-static", "--system", deps, "--prefix", output,
                 "-j" + self.jobs, "-Demit-lib-vt", "-Demit-xcframework=false",
                 "-Dlib-version-string=" + MANIFEST["ghostty"]["version"],
                 "-Dtarget=" + target, "-Doptimize=" + defaults["optimize"],
                 "-Dsimd=" + str(defaults["simd"]).lower(), "-Dstrip=" + str(strip).lower(),
-            ], cwd=source, env=env)
+            ], cwd=source, env=compile_env)
 
         # Zig names a static library for Windows targets <name>.lib; Ghostty's is ghostty-vt-static.
         archive = "lib/ghostty-vt-static.lib" if WINDOWS_TARGET.match(target) else "lib/libghostty-vt.a"

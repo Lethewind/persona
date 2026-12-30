@@ -75,14 +75,7 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 		}
 		accepted := n.segmentInputAccepted(id, client)
 		if !accepted {
-			n.echoes.mu.Lock()
-			for _, r := range n.echoes.recs[id] {
-				if r.ClientMsgID == client && r.Accepted {
-					accepted = true
-					break
-				}
-			}
-			n.echoes.mu.Unlock()
+			accepted = n.echoes.AcceptedRecord(id, client)
 		}
 		return map[string]bool{"accepted": accepted}, nil
 	}

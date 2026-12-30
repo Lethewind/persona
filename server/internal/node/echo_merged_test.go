@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -83,9 +85,9 @@ func TestEchoTiesEachChannelMessageClaudeCodeQueuedIntoOneLine(t *testing.T) {
 		images int
 	}
 	sends := []send{{"m1", chat(""), 1}, {"m2", chat(""), 1}, {"m3", chat(""), 1}, {"m4", chat(""), 1}, {"m5", chat("Which of these should I print?"), 0}}
-	var l echoLog
+	var l transcriptindex.EchoLog
 	for i, s := range sends {
-		l.expect(echoRecord{SessionID: "s", ClientMsgID: s.id, Text: s.text, Images: s.images, SentAt: t0.Add(time.Duration(i) * time.Second), AfterSeq: 1})
+		l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: s.id, Text: s.text, Images: s.images, SentAt: t0.Add(time.Duration(i) * time.Second), AfterSeq: 1})
 	}
 	first := mergedMessageBlocks(sends[0].text, 1, false)
 	var queued [][]map[string]any
@@ -102,7 +104,7 @@ func TestEchoTiesEachChannelMessageClaudeCodeQueuedIntoOneLine(t *testing.T) {
 		mergedUserLine(t, "queued", t0.Add(11*time.Second), queued...),
 		assistantLine("a2", t0.Add(20*time.Second), "Second answer"),
 	)
-	found := l.match("s", echoInTranscript, items[1:])
+	found := l.Match("s", transcriptindex.EchoInTranscript, items[1:])
 	if len(found) != len(sends) {
 		t.Fatalf("tied %d of %d sends: %+v", len(found), len(sends), found)
 	}
@@ -118,9 +120,9 @@ func TestEchoTiesEachChannelMessageClaudeCodeQueuedIntoOneLine(t *testing.T) {
 	for id, c := range wantMergedTags(t, items, "queued", owners) {
 		want[id] = c
 	}
-	tagged := l.tag("s", echoInTranscript, items)
+	tagged := l.Tag("s", transcriptindex.EchoInTranscript, items)
 	sameTags(t, tagged, want)
-	if _, waiting := l.waitingFrom("s", echoInTranscript); waiting {
+	if _, waiting := l.WaitingFrom("s", transcriptindex.EchoInTranscript); waiting {
 		t.Fatal("a queued send is still expected")
 	}
 
@@ -138,28 +140,28 @@ func TestEchoTiesEachChannelMessageClaudeCodeQueuedIntoOneLine(t *testing.T) {
 	}
 
 	// The hub keeps each record and hands it back to a node that started again: the parts come back with it.
-	var restored echoLog
+	var restored transcriptindex.EchoLog
 	for _, r := range found {
 		raw, err := json.Marshal(r)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var back echoRecord
+		var back transcriptindex.EchoRecord
 		if err := json.Unmarshal(raw, &back); err != nil {
 			t.Fatal(err)
 		}
-		restored.expect(back)
+		restored.Expect(back)
 	}
-	sameTags(t, restored.tag("s", echoInTranscript, items), want)
+	sameTags(t, restored.Tag("s", transcriptindex.EchoInTranscript, items), want)
 }
 
 // The same for messages sent from the app while the assistant answers, with words only: each takes its own text.
 func TestEchoTiesEachAppMessageClaudeCodeQueuedIntoOneLine(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "plan", Text: "Here is the plan for tomorrow, please check it", SentAt: t0})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "remind", Text: "Add a reminder", SentAt: t0.Add(time.Second)})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "book", Text: "and book a table for seven people at eight", SentAt: t0.Add(2 * time.Second)})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "plan", Text: "Here is the plan for tomorrow, please check it", SentAt: t0})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "remind", Text: "Add a reminder", SentAt: t0.Add(time.Second)})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "book", Text: "and book a table for seven people at eight", SentAt: t0.Add(2 * time.Second)})
 	remind := mergedMessageBlocks("Add a reminder", 0, true)
 	book := mergedMessageBlocks("and book a table for seven people at eight", 0, true)
 	items := echoItems(t,
@@ -167,35 +169,35 @@ func TestEchoTiesEachAppMessageClaudeCodeQueuedIntoOneLine(t *testing.T) {
 		assistantLine("a1", t0.Add(5*time.Second), "Looks good"),
 		mergedUserLine(t, "queued", t0.Add(6*time.Second), remind, book),
 	)
-	if found := l.match("s", echoInTranscript, items); len(found) != 3 {
+	if found := l.Match("s", transcriptindex.EchoInTranscript, items); len(found) != 3 {
 		t.Fatalf("found %+v", found)
 	}
 	want := wantMergedTags(t, items, "plan", blockOwners("plan", mergedMessageBlocks("", 0, false)))
 	for id, c := range wantMergedTags(t, items, "queued", append(blockOwners("remind", remind), blockOwners("book", book)...)) {
 		want[id] = c
 	}
-	sameTags(t, l.tag("s", echoInTranscript, items), want)
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), want)
 }
 
 // A line of one message is not split, even when a send expected after it could fit a part of it (a picture-only
 // message after a message with words and a picture): the line stays the first send's, the other waits for its own.
 func TestEchoDoesNotSplitALineOfOneMessage(t *testing.T) {
 	t0 := time.Now()
-	var l echoLog
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "words", Text: "Look at this error and tell me what broke", Images: 1, SentAt: t0})
-	l.expect(echoRecord{SessionID: "s", ClientMsgID: "picture", Images: 1, SentAt: t0.Add(time.Second)})
+	var l transcriptindex.EchoLog
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "words", Text: "Look at this error and tell me what broke", Images: 1, SentAt: t0})
+	l.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "picture", Images: 1, SentAt: t0.Add(time.Second)})
 	line := mergedMessageBlocks("Look at this error and tell me what broke", 1, false)
 	items := echoItems(t, mergedUserLine(t, "u1", t0.Add(2*time.Second), line))
-	found := l.match("s", echoInTranscript, items)
+	found := l.Match("s", transcriptindex.EchoInTranscript, items)
 	if len(found) != 1 || found[0].ClientMsgID != "words" || len(found[0].Parts) != 0 {
 		t.Fatalf("found %+v", found)
 	}
-	sameTags(t, l.tag("s", echoInTranscript, items), wantMergedTags(t, items, "u1", blockOwners("words", line)))
-	if _, waiting := l.waitingFrom("s", echoInTranscript); !waiting {
+	sameTags(t, l.Tag("s", transcriptindex.EchoInTranscript, items), wantMergedTags(t, items, "u1", blockOwners("words", line)))
+	if _, waiting := l.WaitingFrom("s", transcriptindex.EchoInTranscript); !waiting {
 		t.Fatal("the picture-only send should still be expected")
 	}
 	later := echoItems(t, mergedUserLine(t, "u1", t0.Add(2*time.Second), line), mergedUserLine(t, "u2", t0.Add(3*time.Second), mergedMessageBlocks("", 1, false)))
-	if found := l.match("s", echoInTranscript, later); len(found) != 1 || found[0].ClientMsgID != "picture" || found[0].Line != "u2" {
+	if found := l.Match("s", transcriptindex.EchoInTranscript, later); len(found) != 1 || found[0].ClientMsgID != "picture" || found[0].Line != "u2" {
 		t.Fatalf("found %+v", found)
 	}
 }

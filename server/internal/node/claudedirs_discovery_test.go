@@ -3,6 +3,7 @@
 package node
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
@@ -350,25 +352,25 @@ func TestMachineChangeDetachesOutputViewers(t *testing.T) {
 	}
 	t.Cleanup(func() { transcript.LocalMachine.Store("") })
 
-	const nonce = "nonce-machine-change"
-	if viewer := n.termOutput.ReserveLocked(t.Context(), nonce, oldMachine, 1); viewer == nil {
-		t.Fatal("could not reserve an output viewer")
-	}
+	u := outputLease(n, localOutputSecret(3))
+	n.peer = rpc.New("n", io.Discard)
+	installLocalOutputWatch(t.Context(), n, u.WatchID)
+	viewer := localOutputSocket(t, t.Context(), n, u.Nonce)
+	viewer.pending(t)
 	// Repeating the same machine id changes nothing and leaves the viewer attached.
 	if _, err := request(t, n, "node.configure", map[string]any{"machine_id": oldMachine}); err != nil {
 		t.Fatal(err)
 	}
-	if got := n.termOutput.Viewer(nonce); got == nil {
+	if !applyTerminalOutput(t.Context(), n, u, true) {
 		t.Fatal("same machine id detached the output viewer")
 	}
+	viewer.admitted(t, u)
 
 	if _, err := request(t, n, "node.configure", map[string]any{"machine_id": "m-new"}); err != nil {
 		t.Fatal(err)
 	}
 
-	if got := n.termOutput.Viewer(nonce); got != nil {
-		t.Fatal("terminal output viewer stayed attached after the machine id changed")
-	}
+	viewer.closed(t) // the terminal output viewer does not stay attached after the machine id changed
 	if got, _ := transcript.LocalMachine.Load().(string); got != "m-new" {
 		t.Fatalf("transcript machine = %q, want m-new after the change", got)
 	}

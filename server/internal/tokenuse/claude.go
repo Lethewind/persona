@@ -29,9 +29,14 @@ func ClaudeTokens(model string, u *ClaudeUsage, apiError bool) (t Tokens, fast, 
 	if u == nil || apiError || model == "<synthetic>" {
 		return Tokens{}, false, false
 	}
-	t = Tokens{Input: u.InputTokens, Output: u.OutputTokens, CacheRead: u.CacheReadInputTokens, CacheWrite: u.CacheCreationInputTokens}
+	t = Tokens{
+		Input:      max(u.InputTokens, 0),
+		Output:     max(u.OutputTokens, 0),
+		CacheRead:  max(u.CacheReadInputTokens, 0),
+		CacheWrite: max(u.CacheCreationInputTokens, 0),
+	}
 	if u.CacheCreation != nil {
-		t.CacheWrite1h = u.CacheCreation.Ephemeral1h
+		t.CacheWrite1h = max(u.CacheCreation.Ephemeral1h, 0)
 	}
 	return t, u.Speed == "fast", t.Input > 0 || t.Output > 0 || t.CacheRead > 0 || t.CacheWrite > 0
 }
@@ -49,10 +54,29 @@ func (r *Request) Add(id string, u Tokens) (Tokens, bool) {
 	if id == "" || id != r.id {
 		r.id, r.got = id, Tokens{}
 	}
+	u = clampNonNegTokens(u)
 	g := &r.got
-	add := Tokens{Input: max(u.Input-g.Input, 0), Output: max(u.Output-g.Output, 0), CacheRead: max(u.CacheRead-g.CacheRead, 0),
-		CacheWrite: max(u.CacheWrite-g.CacheWrite, 0), CacheWrite1h: max(u.CacheWrite1h-g.CacheWrite1h, 0)}
-	g.raise(u)
+	var add Tokens
+	if u.Input > g.Input {
+		add.Input = u.Input - g.Input
+		g.Input = u.Input
+	}
+	if u.Output > g.Output {
+		add.Output = u.Output - g.Output
+		g.Output = u.Output
+	}
+	if u.CacheRead > g.CacheRead {
+		add.CacheRead = u.CacheRead - g.CacheRead
+		g.CacheRead = u.CacheRead
+	}
+	if u.CacheWrite > g.CacheWrite {
+		add.CacheWrite = u.CacheWrite - g.CacheWrite
+		g.CacheWrite = u.CacheWrite
+	}
+	if u.CacheWrite1h > g.CacheWrite1h {
+		add.CacheWrite1h = u.CacheWrite1h - g.CacheWrite1h
+		g.CacheWrite1h = u.CacheWrite1h
+	}
 	return add, !add.Zero()
 }
 
@@ -71,8 +95,20 @@ func Saturated(id string) Request {
 		CacheWrite: math.MaxInt64, CacheWrite1h: math.MaxInt64}}
 }
 
+func clampNonNegTokens(u Tokens) Tokens {
+	return Tokens{
+		Input:        max(u.Input, 0),
+		Output:       max(u.Output, 0),
+		CacheRead:    max(u.CacheRead, 0),
+		CacheWrite:   max(u.CacheWrite, 0),
+		CacheWrite1h: max(u.CacheWrite1h, 0),
+		Reasoning:    max(u.Reasoning, 0),
+	}
+}
+
 // raise raises each count of g to u's where u's is larger.
 func (g *Tokens) raise(u Tokens) {
+	u = clampNonNegTokens(u)
 	g.Input, g.Output, g.CacheRead = max(g.Input, u.Input), max(g.Output, u.Output), max(g.CacheRead, u.CacheRead)
 	g.CacheWrite, g.CacheWrite1h = max(g.CacheWrite, u.CacheWrite), max(g.CacheWrite1h, u.CacheWrite1h)
 }

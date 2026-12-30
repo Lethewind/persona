@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"context"
 	"encoding/json"
 
@@ -59,7 +61,7 @@ func (n *Node) transcriptNavigation(ctx context.Context, id, method string, raw 
 	if page, ok := out.(proto.ItemsWindow); ok && err == nil {
 		n.toolViews.attach(id, page.Items, false, nil)
 		n.ttft.annotate(id, page.Items, false)
-		page.Items = n.echoes.tag(id, echoInTranscript, page.Items)
+		page.Items = n.echoes.Tag(id, transcriptindex.EchoInTranscript, page.Items)
 		markTextLang(page.Items)
 		return page, nil
 	}

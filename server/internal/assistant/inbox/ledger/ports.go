@@ -86,7 +86,7 @@ type SourceNamer interface {
 // ThreadTargets normalizes a stored generic connector thread to the conversation target it names. The root owns the
 // outbound thread grammar; the ledger only compares the normalized target.
 type ThreadTargets interface {
-	MessageTarget(thread string) string
+	MessageTarget(source, thread string) (string, bool)
 }
 
 // Titles knows how the conversations an item can be handed to are titled now. The book keeps it under its lock.

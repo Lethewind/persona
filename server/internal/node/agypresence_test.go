@@ -3,6 +3,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -563,13 +565,13 @@ func TestAgyTerminalHeldAllowsEchoStatus(t *testing.T) {
 	readyAs(companion, agyAgent, agyAgent)
 	n.runtimes.setSessions(companion, []proto.Session{{SessionID: acpRow, Agent: agyAgent, Status: proto.StatusIdle}})
 
-	n.echoes.expect(echoRecord{
+	n.echoes.Expect(transcriptindex.EchoRecord{
 		SessionID:   acpRow,
 		ClientMsgID: "m-seen",
 		Text:        "hello",
 		SentAt:      time.Now(),
 		Line:        "1#0",
-		In:          echoInRuntime,
+		In:          transcriptindex.EchoInRuntime,
 	})
 
 	if _, _, isHeld := n.agyOpenCall(proto.MethodSessionEchoStatus, acpRow); isHeld {

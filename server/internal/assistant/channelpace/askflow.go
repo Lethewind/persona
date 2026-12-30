@@ -34,7 +34,7 @@ func AskInChannel(ctx context.Context, p AskFlowPort, id string, ix proto.Intera
 	p.Lock()
 	p.LoadState(ctx)
 	known := slices.ContainsFunc(p.Asks(), func(a *channel.Ask) bool {
-		return a.Channel == id && SameAskOccurrence(a, ix)
+		return a.Channel == id && a.OwnerGeneration == p.OwnerGeneration() && SameAskOccurrence(a, ix)
 	})
 	generation := p.GenerationLocked(id)
 	p.Unlock()
@@ -51,24 +51,30 @@ func AskInChannel(ctx context.Context, p AskFlowPort, id string, ix proto.Intera
 	over := false
 	var past []channel.Ask
 	p.Lock()
+	a.OwnerGeneration = p.OwnerGeneration()
 	a.At = p.Now() // the chat has it now: several can be on their way at once
 	switch {
 	case p.GenerationLocked(id) != generation || slices.ContainsFunc(p.Asks(), func(x *channel.Ask) bool {
-		return x.Channel == id && SameAskOccurrence(x, ix)
+		return x.Channel == id && x.OwnerGeneration == a.OwnerGeneration && SameAskOccurrence(x, ix)
 	}):
 	case p.EndedForLocked(ix): // while its text was on its way: a reply to that is late
 		p.NoteEndedLocked(a)
 		over = true
 	default:
 		// The card asks anew: what is left of the time before it was put away is past.
-		p.SetAsks(append(slices.DeleteFunc(p.Asks(), func(x *channel.Ask) bool {
-			replaced := x.Channel == id && x.ID == ix.ID && !x.AwayAt.IsZero()
+		before := p.Asks()
+		p.SetAsks(append(slices.DeleteFunc(slices.Clone(before), func(x *channel.Ask) bool {
+			replaced := x.Channel == id && x.ID == ix.ID && (!x.AwayAt.IsZero() || SameAskOccurrence(x, ix) && x.OwnerGeneration != a.OwnerGeneration)
 			if replaced {
 				past = append(past, *x)
 			}
 			return replaced
 		}), a))
-		_ = p.SaveStateLocked(ctx)
+		if err := p.SaveStateLocked(ctx); err != nil && a.OwnerGeneration != 0 {
+			p.SetAsks(before)
+			past = nil
+			over = true
+		}
 	}
 	p.Unlock()
 	if over {
@@ -97,7 +103,10 @@ func InteractionAway(ctx context.Context, b AskBook, ix proto.Interaction) {
 // InteractionBack has the asks of a card that went and is back as the same question (ix) wait for its answer again,
 // without sending it a second time. Buttons name the asking they are for, so those are asked anew: the old message says
 // so.
-func InteractionBack(ctx context.Context, p AskFlowPort, ix proto.Interaction) {
+func InteractionBack(ctx context.Context, p interface {
+	AskFlowPort
+	AskInChannel(context.Context, string, proto.Interaction)
+}, ix proto.Interaction) {
 	var anew []channel.Ask
 	p.Lock()
 	if p.StateLoaded() {
@@ -125,7 +134,7 @@ func InteractionBack(ctx context.Context, p AskFlowPort, ix proto.Interaction) {
 	p.Unlock()
 	for _, a := range anew {
 		takeDown(p, a, i18n.T(p.BotLang(ctx), "channel-asks.press_asked_again"))
-		AskInChannel(ctx, p, a.Channel, ix)
+		p.AskInChannel(ctx, a.Channel, ix)
 	}
 }
 

@@ -159,7 +159,7 @@ func (st Store) Reserved(committed uint64) (sessionhost.Snapshot, error) {
 		if saved.Generation == 0 || !saved.CreatedAt.After(s.CreatedAt) {
 			return s, err
 		}
-		mergeInto(&saved, s.Entries, s.Companions)
+		mergeMissingInto(&saved, s.Entries, s.Companions)
 		return st.publishReserved(saved)
 	}
 	missing := errors.Is(err, ErrNoSnapshot)
@@ -197,14 +197,27 @@ func (st Store) MergeRecords(s sessionhost.Snapshot, records, companions []sessi
 	return st.publishReserved(s)
 }
 
+func mergeMissingInto(s *sessionhost.Snapshot, records, companions []sessionhost.Hosted) bool {
+	return mergeWith(s, records, companions, false)
+}
+
 func mergeInto(s *sessionhost.Snapshot, records, companions []sessionhost.Hosted) bool {
+	return mergeWith(s, records, companions, true)
+}
+
+func mergeWith(s *sessionhost.Snapshot, records, companions []sessionhost.Hosted, overwrite bool) bool {
 	changed := false
 	merge := func(entries, extra []sessionhost.Hosted) []sessionhost.Hosted {
 		for _, e := range extra {
-			i := slices.IndexFunc(entries, func(h sessionhost.Hosted) bool { return h.Conv == e.Conv })
+			i := slices.IndexFunc(entries, func(h sessionhost.Hosted) bool {
+				return h.Conv == e.Conv && h.Companion == e.Companion
+			})
 			if i < 0 {
 				entries = append(entries, e)
 				changed = true
+				continue
+			}
+			if !overwrite {
 				continue
 			}
 			h := entries[i]

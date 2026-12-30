@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
+
 	"encoding/json"
 	"strings"
 	"testing"
@@ -16,10 +18,10 @@ const echoLiteralText = "<system-reminder>literal user text</system-reminder>"
 // user line is still the pending send's copy, and every item on that line carries its client_msg_id.
 func TestEchoLiteralMarkupOnlyMatchAndTag(t *testing.T) {
 	now := time.Now()
-	var log echoLog
-	if !log.expect(echoRecord{
+	var log transcriptindex.EchoLog
+	if !log.Expect(transcriptindex.EchoRecord{
 		SessionID: "s", ClientMsgID: "c", Text: echoLiteralText,
-		SentAt: now, In: echoInRuntime,
+		SentAt: now, In: transcriptindex.EchoInRuntime,
 	}) {
 		t.Fatal("expect rejected a new send")
 	}
@@ -27,11 +29,11 @@ func TestEchoLiteralMarkupOnlyMatchAndTag(t *testing.T) {
 		ID: "user-line#0", Seq: 1, TS: now,
 		Role: "user", Kind: proto.KindText, Text: echoLiteralText,
 	}}
-	found := log.match("s", echoInRuntime, items)
+	found := log.Match("s", transcriptindex.EchoInRuntime, items)
 	if len(found) != 1 || found[0].Line != "user-line" {
 		t.Fatalf("transcript contains the sent text, but match returned %+v", found)
 	}
-	sameTags(t, log.tag("s", echoInRuntime, items), map[string]string{"user-line#0": "c"})
+	sameTags(t, log.Tag("s", transcriptindex.EchoInRuntime, items), map[string]string{"user-line#0": "c"})
 }
 
 // The raw-literal fallback must not turn unrelated markup, or two empty normalized strings, into a match. Each of
@@ -48,13 +50,13 @@ func TestEchoLiteralDoesNotClaimEarlierUnrelatedLines(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now()
-			var log echoLog
-			log.expect(echoRecord{SessionID: "s", ClientMsgID: "c", Text: echoLiteralText, SentAt: now, In: echoInRuntime})
+			var log transcriptindex.EchoLog
+			log.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "c", Text: echoLiteralText, SentAt: now, In: transcriptindex.EchoInRuntime})
 			items := []proto.Item{{ID: "earlier#0", Seq: 1, TS: now, Role: "user", Kind: proto.KindText, Text: tc.text}}
-			if found := log.match("s", echoInRuntime, items); len(found) != 0 {
+			if found := log.Match("s", transcriptindex.EchoInRuntime, items); len(found) != 0 {
 				t.Fatalf("claimed an earlier unrelated line: %+v", found)
 			}
-			sameTags(t, log.tag("s", echoInRuntime, items), map[string]string{})
+			sameTags(t, log.Tag("s", transcriptindex.EchoInRuntime, items), map[string]string{})
 		})
 	}
 }
@@ -87,17 +89,17 @@ func TestEchoLiteralDoesNotClaimEarlierVisibleContext(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			now := time.Now()
-			var log echoLog
-			log.expect(echoRecord{SessionID: "s", ClientMsgID: "c", Text: tc.literal, SentAt: now, In: echoInRuntime})
+			var log transcriptindex.EchoLog
+			log.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "c", Text: tc.literal, SentAt: now, In: transcriptindex.EchoInRuntime})
 			items := []proto.Item{
 				{ID: "earlier#0", Seq: 1, TS: now, Role: "user", Kind: proto.KindText, Text: tc.earlier},
 				{ID: "literal#0", Seq: 2, TS: now, Role: "user", Kind: proto.KindText, Text: tc.literal},
 			}
-			found := log.match("s", echoInRuntime, items)
+			found := log.Match("s", transcriptindex.EchoInRuntime, items)
 			if len(found) != 1 || found[0].Line != "literal" {
 				t.Fatalf("matched %+v, want only the later exact literal", found)
 			}
-			sameTags(t, log.tag("s", echoInRuntime, items), map[string]string{"literal#0": "c"})
+			sameTags(t, log.Tag("s", transcriptindex.EchoInRuntime, items), map[string]string{"literal#0": "c"})
 		})
 	}
 }
@@ -191,7 +193,7 @@ func TestEchoLiteralRuntimePage(t *testing.T) {
 func TestEchoLiteralRoundTripAfterRestart(t *testing.T) {
 	n := &Node{}
 	hub := withEchoHub(t, n)
-	if err := n.sendEchoed("s", "c", echoLiteralText, 0, echoAfter{in: echoInRuntime}, func() error { return nil }); err != nil {
+	if err := n.sendEchoed("s", "c", echoLiteralText, 0, echoAfter{in: transcriptindex.EchoInRuntime}, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the pending echo", func() bool { return len(hub.got()) == 1 })
@@ -204,20 +206,20 @@ func TestEchoLiteralRoundTripAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := []proto.Item{{ID: "after-restart#0", Seq: 1, TS: time.Now(), Role: "user", Kind: proto.KindText, Text: echoLiteralText}}
-	found := n2.echoes.match("s", echoInRuntime, items)
+	found := n2.echoes.Match("s", transcriptindex.EchoInRuntime, items)
 	if len(found) != 1 || found[0].Line != "after-restart" {
 		t.Fatalf("restored echo did not match: %+v", found)
 	}
-	sameTags(t, n2.echoes.tag("s", echoInRuntime, items), map[string]string{"after-restart#0": "c"})
+	sameTags(t, n2.echoes.Tag("s", transcriptindex.EchoInRuntime, items), map[string]string{"after-restart#0": "c"})
 }
 
 // The optional literal is bounded like Text and is not added to ordinary, mixed hook, image, or whitespace-only
 // records. Its raw prefix still matches when the original literal is longer than the bound.
 func TestEchoLiteralRecordBounds(t *testing.T) {
 	long := "<system-reminder>" + strings.Repeat("界", echomatch.TextLen) + "</system-reminder>"
-	var log echoLog
-	log.expect(echoRecord{SessionID: "s", ClientMsgID: "long", Text: long, SentAt: time.Now(), In: echoInRuntime})
-	r, ok := log.record("s", "long")
+	var log transcriptindex.EchoLog
+	log.Expect(transcriptindex.EchoRecord{SessionID: "s", ClientMsgID: "long", Text: long, SentAt: time.Now(), In: transcriptindex.EchoInRuntime})
+	r, ok := log.Record("s", "long")
 	if !ok {
 		t.Fatal("missing the pending record")
 	}
@@ -234,21 +236,21 @@ func TestEchoLiteralRecordBounds(t *testing.T) {
 		t.Fatalf("bounded literal %q (%d runes) in %s", literal, len([]rune(literal)), wire)
 	}
 	items := []proto.Item{{ID: "long#0", Seq: 1, TS: time.Now(), Role: "user", Kind: proto.KindText, Text: long}}
-	if found := log.match("s", echoInRuntime, items); len(found) != 1 {
+	if found := log.Match("s", transcriptindex.EchoInRuntime, items); len(found) != 1 {
 		t.Fatalf("the bounded literal's raw prefix did not match: %+v", found)
 	}
 
-	for name, record := range map[string]echoRecord{
+	for name, record := range map[string]transcriptindex.EchoRecord{
 		"ordinary":   {Text: "plain words"},
 		"mixed hook": {Text: "<system-reminder>hook context</system-reminder>\nplain words"},
 		"image":      {Text: echoLiteralText, Images: 1},
 		"whitespace": {Text: " \n\t"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var log echoLog
+			var log transcriptindex.EchoLog
 			record.SessionID, record.ClientMsgID, record.SentAt = "s", "c", time.Now()
-			log.expect(record)
-			r, _ := log.record("s", "c")
+			log.Expect(record)
+			r, _ := log.Record("s", "c")
 			wire, err := json.Marshal(r)
 			if err != nil {
 				t.Fatal(err)

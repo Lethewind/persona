@@ -525,7 +525,7 @@ class HttpAssistantManagement private constructor(
                 val refusal = failure.body?.takeIf(String::isNotBlank)?.let { raw ->
                     runCatching { JsonCodec.decodeFromString<DirectionClearRefusal>(raw) }.getOrNull()
                 }
-                if (refusal != null && refusal.code.isNotBlank()) DirectionClearAnswer.Refused(refusal) else throw failure
+                if (refusal != null && refusal.code.raw.isNotBlank()) DirectionClearAnswer.Refused(refusal) else throw failure
             } else {
                 throw HubFailure.from(response)
             }

@@ -51,6 +51,12 @@ func Seal(pub *ecdh.PublicKey, plaintext []byte) ([]byte, error) {
 
 // Open is Seal's inverse (tests, and the relay's end-to-end script).
 func Open(priv *ecdh.PrivateKey, sealed []byte) ([]byte, error) {
+	if priv == nil {
+		return nil, errors.New("push key: missing")
+	}
+	if len(sealed) < MinSealed {
+		return nil, errors.New("push payload: too short")
+	}
 	k, err := hpke.NewDHKEMPrivateKey(priv)
 	if err != nil {
 		return nil, err
