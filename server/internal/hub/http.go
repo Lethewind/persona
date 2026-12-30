@@ -1808,6 +1808,7 @@ type client struct {
 	traffic        trafficAttribution   // inferred once from the upgrade; hello may refine platform
 	indexedSubs    map[[2]string]uint64 // subscription generation under Hub.mu
 	subs           map[[2]string]bool
+	subWG          sessioncache.BacklogWorkers
 	termSubs       map[[3]string]bool       // canonical machine, session, requested machine; independent of stream retries
 	fsw            map[[3]string]fsWatchReq // {machine id, cwd, asked id} -> the folders this browser has open there (fswatch.go)
 	phone          bool
@@ -2487,6 +2488,7 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request) {
 		for _, manager := range c.extTerm.Managers() {
 			_ = h.notifyBus(manager, extwire.EventExtTerminalConnectionGone, h.uiPrincipal(c))
 		}
+		c.subWG.Wait()
 	}()
 
 	// Track registration too: shutdown must not miss a newly hijacked connection.
@@ -2719,10 +2721,9 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		h.sendLiveText(c, m.cfg.ID, msg.SessionID)
 		m.replayLiveTools(c, msg.SessionID)
 		// Watch setup can wait for the node and must leave the socket reader free.
-		go func() {
-			m.syncWatchWithRetry(ctx, msg.SessionID)
-			h.sendBacklog(ctx, c, m, msg.SessionID, msg.SinceSeq)
-		}()
+		c.subWG.Start(ctx, key, func() { m.syncWatchWithRetry(ctx, msg.SessionID) }, func(sub context.Context) {
+			h.sendBacklog(sub, c, m, msg.SessionID, msg.SinceSeq)
+		})
 	case "unsubscribe":
 		m := h.localMachine(msg.MachineID)
 		if m == nil {
@@ -2736,6 +2737,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 		c.mu.Unlock()
 		h.bus.audience.unsubscribe(c, key)
 		h.mu.Unlock()
+		c.subWG.Cancel(key)
 		if had {
 			m.watcherLeft(msg.SessionID)
 			h.fleetClientsChanged()
@@ -2860,13 +2862,11 @@ func (h *Hub) sendBacklog(ctx context.Context, c *client, m *Machine, sid string
 			}
 			if frames, err := marshalItemsFrames(opts); err == nil {
 				if !m.queueConversationBacklog(sid, func() {
-					for _, b := range frames {
-						if !c.queue(b) {
-							break
-						}
-					}
+					sessioncache.QueueBacklog(ctx, frames, c.queue)
 				}) {
-					c.sendJSON(deletedConversationEvent(m.cfg.ID, sid))
+					if ctx.Err() == nil {
+						c.sendJSON(deletedConversationEvent(m.cfg.ID, sid))
+					}
 					return false
 				}
 			}

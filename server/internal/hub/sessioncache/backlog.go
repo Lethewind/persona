@@ -296,8 +296,11 @@ func (c *Cache) RunBacklog(
 	cb BacklogCallbacks,
 ) {
 	after := since
-	for page := 0; ; page++ {
+	for page := 0; ctx.Err() == nil; page++ {
 		res, err := c.BacklogReconcile(ctx, key, session, sid, since, after, page, lazy, fold, offline, policy, cb.fetch)
+		if ctx.Err() == context.Canceled {
+			return
+		}
 		if err != nil {
 			if cb.onError != nil {
 				cb.onError(after, err)
