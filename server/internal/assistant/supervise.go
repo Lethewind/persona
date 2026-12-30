@@ -454,6 +454,10 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 			return Supervision{}, false, taskapp.TerminalEvent{}, err
 		}
 	}
+	var revision *int64
+	if pgLedger {
+		revision = records.SupervisionRevision(ctx, s.todoDB(), id)
+	}
 	s.todos.mu.Lock()
 	clearedFailedStart := false
 	if cur := s.todos.todos[id]; cur != nil {
@@ -475,18 +479,7 @@ func (s *Service) updateSupervisionGuardedLockedAtEvent(ctx context.Context, id 
 				return Supervision{}, false, taskapp.TerminalEvent{}, db.ErrTodoStateConflict
 			}
 		}
-		next := v.Clone()
-		if cur.Supervision != nil { // the progress is noteProgress's: a report that came meanwhile stays
-			next.Progress = todobook.OwnCopy(cur.Supervision.Progress)
-		}
-		if direction != nil && (!sg.DirectionIfEmpty || cur.DirectionID == "") {
-			cur.DirectionID, cur.DirectionStored = *direction, true
-		}
-		cur.Supervision = next
-		if sg.ExternalRun != nil {
-			cur.ExternalRun = cloneExternalRun(&sg.ExternalRun.Next)
-			cur.UpdatedAt = now.UTC()
-		}
+		cur.PublishSupervision(v, sg, direction, revision, now.UTC())
 	}
 	s.todos.unlockMutated(id)
 	s.todosChanged(ctx)
