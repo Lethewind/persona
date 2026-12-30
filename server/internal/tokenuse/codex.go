@@ -19,8 +19,26 @@ type CodexCounts struct {
 // Tokens are the counts in the four kinds: input without the cached and cache-written parts, cached input as cache
 // reads, cache writes, output (reasoning included).
 func (c CodexCounts) Tokens() Tokens {
-	return Tokens{Input: max(c.Input-c.Cached-c.CacheWrite, 0), CacheRead: max(c.Cached, 0), CacheWrite: max(c.CacheWrite, 0),
-		Output: max(c.Output, 0), Reasoning: max(c.Reasoning, 0)}
+	in := max(c.Input, 0)
+	cr := max(c.Cached, 0)
+	cw := max(c.CacheWrite, 0)
+	if cr >= in {
+		in = 0
+	} else {
+		in -= cr
+	}
+	if cw >= in {
+		in = 0
+	} else {
+		in -= cw
+	}
+	return Tokens{
+		Input:      in,
+		CacheRead:  cr,
+		CacheWrite: cw,
+		Output:     max(c.Output, 0),
+		Reasoning:  max(c.Reasoning, 0),
+	}
 }
 
 // CodexInfo is a token_count's info.
