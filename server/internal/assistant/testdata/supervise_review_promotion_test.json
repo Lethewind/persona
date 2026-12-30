@@ -1,0 +1,5 @@
+{
+  "Replace": {
+    "internal/assistant/supervise_review_promotion_test.go": "internal/assistant/testdata/supervise_review_promotion_test.go"
+  }
+}

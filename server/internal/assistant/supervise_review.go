@@ -332,7 +332,7 @@ func (s *Service) verifiedOwnerAutoReviewDecision(ctx context.Context, t Todo, i
 	return id
 }
 
-func (s *Service) toolTaskReview(ctx context.Context, self string, args json.RawMessage) (string, error) {
+func (s *Service) toolTaskReview(ctx context.Context, self string, args json.RawMessage, report ...*todobook.ReviewOutcome) (string, error) {
 	modelLed := s.autonomousOrchestration(ctx)
 	reworkCap := s.maxReworkRounds(ctx)
 	rc, err := readTaskReviewArgs(ctx, args, modelLed, time.Now(), s.settings(ctx).Features.On(featurechannel.FeatureCoveredByTask()))
@@ -358,6 +358,10 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	t, ok := s.todoNow(a.TodoID)
 	if !ok {
 		return "", fmt.Errorf("no task %q", a.TodoID)
+	}
+	verdict := a.Verdict
+	if len(report) != 0 {
+		defer func() { report[0].Record(t.ID, verdict, a.UserCheck) }()
 	}
 	// Covered-by registration (#31238): gate + target validation before any review write. The write-boundary guard
 	// re-checks the target so a closing race cannot leave an edge to a terminal task.
@@ -542,7 +546,7 @@ func (s *Service) toolTaskReview(ctx context.Context, self string, args json.Raw
 	if err != nil {
 		return "", err
 	}
-	verdict, note := a.Verdict, clip(a.Note, 2000)
+	note := clip(a.Note, 2000)
 	if verdict == todobook.ReviewRework {
 		if err := s.preflightRolePipelineRework(ctx, t, note, checks, time.Now().UTC()); err != nil {
 			return "", err
