@@ -10,6 +10,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
+	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/tokens"
 	"github.com/nwverse/persona/server/internal/db"
@@ -227,15 +229,13 @@ func (s *Service) writeDelayedDoneCreation(ctx context.Context, todoID, machine 
 	if err != nil || !inserted {
 		return false, err
 	}
+	syncIDs := append(slices.Clone(released), todoID)
+	committedRevs := records.LinkRevisions(ctx, s.store(), syncIDs)
 	recoveredFailed := false
 	s.todos.mu.Lock()
 	for _, oid := range released {
 		if other := s.todos.todos[oid]; other != nil {
-			for i := range other.Agents {
-				if a := &other.Agents[i]; a.MachineID == machine && a.SessionID == c.SessionID && a.ReleasedAt == nil {
-					a.ReleasedAt, other.UpdatedAt = &linkedAt, linkedAt
-				}
-			}
+			other.ReleaseSession(machine, c.SessionID, linkedAt, linkedAt, false)
 		}
 	}
 	if target := s.todos.todos[todoID]; target != nil {
@@ -255,7 +255,8 @@ func (s *Service) writeDelayedDoneCreation(ctx context.Context, todoID, machine 
 			target.UpdatedAt = linkedAt
 		}
 	}
-	s.todos.unlockMutated(append(released, todoID)...)
+	todobook.ApplyLinkRevisions(s.todos.todos, committedRevs)
+	s.todos.unlockMutated(syncIDs...)
 	if recoveredFailed {
 		s.resolveCard(taskFailedCardID(todoID))
 	}
@@ -296,6 +297,7 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session, contex
 		}
 	}
 
+	store := s.todoDB()
 	s.todos.writing.Lock()
 	now := time.Now().UTC()
 	var pending []pendingAutoLink
@@ -311,21 +313,21 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session, contex
 		// hand and the store have it (#2904).
 		var released []string
 		for oid, other := range s.todos.todos {
-			for i := range other.Agents {
-				if a := &other.Agents[i]; a.MachineID == machine && a.SessionID == c.SessionID && a.ReleasedAt == nil {
-					a.ReleasedAt = &now
-					other.UpdatedAt = now
-					released = append(released, oid)
-				}
+			if other.ReleaseSession(machine, c.SessionID, now, now, store == nil) {
+				released = append(released, oid)
 			}
 		}
+		hadActiveAgentBefore := target.HasRunningAgent()
 		startError := startErrors.of(c)
 		target.Agents = append(target.Agents, TodoAgent{MachineID: machine, SessionID: c.SessionID, LinkedAt: now, Title: c.Title,
 			Cwd: c.Cwd, Agent: c.Agent, StartError: startError, Source: source, Via: via})
 		s.todos.activeBySession[[2]string{machine, c.SessionID}] = target.ID
 		target.UpdatedAt = now
+		if store == nil && target.DoneAt == nil && startError == "" && !hadActiveAgentBefore {
+			target.StateRevision++
+		}
 		s.tasks.rounds.Linked(target.ID, c, now, time.Time{}, source == "assistant_start") // a start's session has no turn before it
-		s.todos.touched(append(released, target.ID)...)
+		s.todos.touched(append(slices.Clone(released), target.ID)...)
 		pending = append(pending, pendingAutoLink{todoID: target.ID, machineID: machine, sessionID: c.SessionID, title: c.Title,
 			cwd: c.Cwd, agent: c.Agent, startError: startError, source: source, via: via, linkedAt: now, run: run, released: released})
 	}
@@ -421,9 +423,15 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session, contex
 							continue // the move/unlink removed this pending link before it reached the store
 						}
 					}
-					inserted, _, err := st.AutoLinkUnlinkedTodoAgent(ctx, item.todoID, item.machineID, item.sessionID, item.title, item.cwd,
+					inserted, released, err := st.AutoLinkUnlinkedTodoAgent(ctx, item.todoID, item.machineID, item.sessionID, item.title, item.cwd,
 						item.agent, item.startError, item.source, item.via, item.linkedAt, item.run)
 					if err == nil && inserted {
+						syncIDs := append(slices.Concat(item.released, released), item.todoID)
+						if revs := records.LinkRevisions(ctx, s.store(), syncIDs); len(revs) > 0 {
+							s.todos.mu.Lock()
+							todobook.ApplyLinkRevisions(s.todos.todos, revs)
+							s.todos.unlockMutated(syncIDs...)
+						}
 						s.todos.writing.Unlock()
 						s.markRound(ctx, item.todoID, time.Time{})
 						if item.source == "assistant_start" {

@@ -2370,9 +2370,13 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 		s.todos.mu.RUnlock()
 	}
 
-	if st := s.todoDB(); mode.storeLink != nil || st != nil {
+	st := s.todoDB()
+	storeUsed := mode.storeLink != nil || st != nil
+	var releasedIDs []string
+	if storeUsed {
 		if mode.storeLink != nil {
-			if _, err := mode.storeLink(linkedAt); err != nil {
+			releasedIDs, err = mode.storeLink(linkedAt)
+			if err != nil {
 				return err
 			}
 		} else if mode.recovered != nil {
@@ -2380,13 +2384,14 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 			if len(runs) > 0 {
 				run = runs[0]
 			}
-			inserted, _, err := st.AutoLinkUnlinkedTodoAgent(ctx, todoID, mid, sid, title, cwd, agent, startError, source, via, linkedAt, run)
+			inserted, released, err := st.AutoLinkUnlinkedTodoAgent(ctx, todoID, mid, sid, title, cwd, agent, startError, source, via, linkedAt, run)
 			if err != nil {
 				return err
 			}
 			if !inserted {
 				return i18n.Err("assistant-tasks.start_outcome_unknown")
 			}
+			releasedIDs = released
 		} else {
 			link := st.LinkTodoAgentWithSource
 			if mode.allowDone {
@@ -2394,9 +2399,11 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 			} else if leavesSomeday {
 				link = taskapp.HandedOverLink(st)
 			}
-			if _, err := link(ctx, todoID, mid, sid, title, cwd, agent, startError, source, via, linkedAt, runs...); err != nil {
+			released, err := link(ctx, todoID, mid, sid, title, cwd, agent, startError, source, via, linkedAt, runs...)
+			if err != nil {
 				return err
 			}
+			releasedIDs = released
 		}
 	} else {
 		t, ok := s.todoNow(todoID)
@@ -2417,22 +2424,21 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 	if r := mode.replacement; r != nil {
 		r.Release(ctx, s.todoDB(), todoID, activeAgentLinks(before.Agents), mid, sid, linkedAt)
 	}
+	syncIDs := append(slices.Clone(releasedIDs), todoID)
+	var revisions map[string]int64
+	if storeUsed {
+		revisions = records.LinkRevisions(ctx, s.store(), syncIDs)
+	}
 	s.todos.mu.Lock()
-	// mark active rows in all other todos (including completed) as released
 	for oid, other := range s.todos.todos {
-		if oid != todoID {
-			for i := range other.Agents {
-				if other.Agents[i].MachineID == mid && other.Agents[i].SessionID == sid && other.Agents[i].ReleasedAt == nil {
-					other.Agents[i].ReleasedAt = &linkedAt
-					other.UpdatedAt = now
-					s.todos.cutoffs.Touch(oid)
-				}
-			}
+		if oid != todoID && other.ReleaseSession(mid, sid, linkedAt, now, !storeUsed) {
+			s.todos.cutoffs.Touch(oid)
 		}
 	}
 
 	recoveredFailed := false
 	if target, ok := s.todos.todos[todoID]; ok {
+		hadActiveAgentBefore := target.HasRunningAgent()
 		if mode.recoverStartFailed && startError == "" && target.FailedStart() {
 			recoveredFailed = true
 			s.todos.applyStartFailureLocked(target, nil, "", now, target.StateRevision+1)
@@ -2440,29 +2446,8 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 		if r := mode.replacement; r != nil {
 			s.todos.releaseAgentsLocked(target, r.Released(), linkedAt)
 		}
-		found, was := false, time.Time{}
-		for i := range target.Agents {
-			if target.Agents[i].MachineID == mid && target.Agents[i].SessionID == sid {
-				if target.Agents[i].Active() && target.DoneAt == nil {
-					was = target.Agents[i].LinkedAt // it stays linked: its round starts where it did
-				}
-				target.Agents[i].ReleasedAt = nil
-				target.Agents[i].DismissedAt = nil
-				target.Agents[i].Source = source
-				target.Agents[i].Via = via
-				target.Agents[i].LinkedAt = linkedAt
-				target.Agents[i].Title = cmp.Or(title, target.Agents[i].Title)
-				target.Agents[i].Cwd = cmp.Or(cwd, target.Agents[i].Cwd)
-				target.Agents[i].Agent = cmp.Or(agent, target.Agents[i].Agent)
-				target.Agents[i].StartError = startError
-				found = true
-				break
-			}
-		}
-		if !found {
-			target.Agents = append(target.Agents, TodoAgent{MachineID: mid, SessionID: sid, LinkedAt: linkedAt, Title: title, Cwd: cwd,
-				Agent: agent, StartError: startError, Source: source, Via: via})
-		}
+		was := target.RecordAgentLink(TodoAgent{MachineID: mid, SessionID: sid, LinkedAt: linkedAt, Title: title,
+			Cwd: cwd, Agent: agent, StartError: startError, Source: source, Via: via})
 		s.tasks.rounds.Linked(todoID, proto.Session{MachineID: mid, SessionID: sid}, linkedAt, was, len(runs) > 0 || mode.started) // the link's time: Mark takes no later write as its own (#38902)
 		if source == "assistant_start" || source == sourceSpawned || source == todobook.SourceReview || source == "dispatched" {
 			s.recordAgentIntroduced(mid, sid)
@@ -2470,6 +2455,9 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 		target.UpdatedAt = now
 		if leavesSomeday {
 			target.SomedayUntil = nil
+		}
+		if !storeUsed && !recoveredFailed && target.DoneAt == nil && startError == "" && (leavesSomeday || !hadActiveAgentBefore) {
+			target.StateRevision++
 		}
 		if target.Supervision != nil && target.Supervision.Progress != nil && target.Supervision.Progress.Kind == upReportDone &&
 			(target.Supervision.Progress.Machine != mid || target.Supervision.Progress.Session != sid) {
@@ -2484,7 +2472,8 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 			*mode.linkedAt = linkedAt
 		}
 	}
-	s.todos.unlockMutated(todoID)
+	todobook.ApplyLinkRevisions(s.todos.todos, revisions)
+	s.todos.unlockMutated(syncIDs...)
 	if recoveredFailed {
 		s.resolveCard(taskFailedCardID(todoID))
 	}
