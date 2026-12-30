@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -134,7 +135,7 @@ func (ss *session) exchange(ctx context.Context, rq request, limit int64, raw bo
 			}
 			fail = &wire.Error{Kind: wire.ErrKindTransient, Op: rq.op, Msg: err.Error()}
 		default:
-			fail = classify(rq.op, a, raw, out)
+			fail = classifyAt(rq.op, a, raw, out, s.now())
 		}
 		if fail == nil {
 			return a, nil
@@ -206,6 +207,11 @@ func (ss *session) once(ctx context.Context, method, u string, payload []byte, t
 
 // classify is a's failure, or nil when a is a success (and then out holds its data).
 func classify(op string, a answer, raw bool, out any) *wire.Error {
+	return classifyAt(op, a, raw, out, time.Now())
+}
+
+// classifyAt is classify using now to evaluate HTTP-date Retry-After headers.
+func classifyAt(op string, a answer, raw bool, out any, now time.Time) *wire.Error {
 	var env struct {
 		Code  int             `json:"code"`
 		Msg   string          `json:"msg"`
@@ -216,7 +222,7 @@ func classify(op string, a answer, raw bool, out any) *wire.Error {
 		return nil
 	}
 	jerr := json.Unmarshal(a.body, &env)
-	after := retryWait(a.header, a.status, env.Code)
+	after := retryWaitAt(a.header, a.status, env.Code, now)
 	fail := func(kind wire.ErrorKind) *wire.Error {
 		msg := env.Msg
 		if msg == "" {
@@ -290,23 +296,55 @@ func errorEnvelopeDetail(raw json.RawMessage) string {
 	return strings.TrimSpace(detail.Message)
 }
 
-// retryWait is the wait a throttled answer names: Retry-After (seconds) or x-ogw-ratelimit-reset, the seconds until
-// the gateway's window resets, whichever is longer; a chat's own limit is a second.
+const maxDurationSeconds = math.MaxInt64 / int64(time.Second)
+
+// retryWait is the wait a throttled answer names: Retry-After (seconds or HTTP-date) or x-ogw-ratelimit-reset,
+// the seconds until the gateway's window resets, whichever is longer; a chat's or drive download's own limit
+// is at least a second.
 // https://open.feishu.cn/document/server-docs/api-call-guide/frequency-control
 func retryWait(h http.Header, status, code int) time.Duration {
+	return retryWaitAt(h, status, code, time.Now())
+}
+
+// retryWaitAt is retryWait evaluated at now.
+func retryWaitAt(h http.Header, status, code int, now time.Time) time.Duration {
+	if status != http.StatusTooManyRequests && code != codeRateLimited && code != codeChatRateLimited && code != codeDriveDownloadRateLimited {
+		return 0
+	}
 	var after time.Duration
-	for _, name := range []string{"Retry-After", "X-Ogw-Ratelimit-Reset"} {
-		if secs, err := strconv.Atoi(strings.TrimSpace(h.Get(name))); err == nil && secs > 0 {
-			after = max(after, time.Duration(secs)*time.Second)
-		}
+	if d, ok := parseDeltaSeconds(h.Get("Retry-After")); ok {
+		after = max(after, d)
+	} else if t, err := http.ParseTime(strings.TrimSpace(h.Get("Retry-After"))); err == nil && t.After(now) {
+		after = max(after, t.Sub(now))
+	}
+	if d, ok := parseDeltaSeconds(h.Get("X-Ogw-Ratelimit-Reset")); ok && d > 0 {
+		after = max(after, d)
 	}
 	if code == codeChatRateLimited || code == codeDriveDownloadRateLimited {
 		after = max(after, time.Second)
 	}
-	if status != http.StatusTooManyRequests && code != codeRateLimited && code != codeChatRateLimited && code != codeDriveDownloadRateLimited {
-		return 0
-	}
 	return after
+}
+
+func parseDeltaSeconds(v string) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
+	}
+	secs, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		if errors.Is(err, strconv.ErrRange) && !strings.HasPrefix(v, "-") {
+			return time.Duration(math.MaxInt64), true
+		}
+		return 0, false
+	}
+	if secs <= 0 {
+		return 0, true
+	}
+	if secs >= maxDurationSeconds {
+		return time.Duration(math.MaxInt64), true
+	}
+	return time.Duration(secs) * time.Second, true
 }
 
 // pathEsc escapes one path segment (a token or an id).
