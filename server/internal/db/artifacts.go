@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -1670,19 +1672,50 @@ func (d *DB) FlushArtifactViewCounts(ctx context.Context, deltas []ArtifactViewD
 	if len(deltas) == 0 {
 		return nil
 	}
-	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
-		for _, item := range deltas {
-			if item.ArtifactID == "" || item.Count <= 0 {
-				continue
-			}
-			if _, err := tx.Exec(ctx, `UPDATE published_artifacts
-				SET view_count = view_count + $2,
-				    last_viewed_at = GREATEST(COALESCE(last_viewed_at, $3), $3)
-				WHERE artifact_id = $1`, item.ArtifactID, item.Count, item.LastAt); err != nil {
-				return err
-			}
+	// UPDATE ... FROM needs one source row per target. Merge repeated IDs
+	// and give the planner stable input even when the caller iterates a map.
+	merged := make(map[string]ArtifactViewDelta, len(deltas))
+	for _, item := range deltas {
+		if item.ArtifactID == "" || item.Count <= 0 {
+			continue
 		}
+		m, ok := merged[item.ArtifactID]
+		if !ok {
+			merged[item.ArtifactID] = item
+			continue
+		}
+		// The old per-row additions let PostgreSQL reject a bigint overflow.
+		if m.Count > math.MaxInt64-item.Count {
+			return errors.New("artifact view count overflow")
+		}
+		m.Count += item.Count
+		if item.LastAt.After(m.LastAt) {
+			m.LastAt = item.LastAt
+		}
+		merged[item.ArtifactID] = m
+	}
+	if len(merged) == 0 {
 		return nil
+	}
+	ids := make([]string, 0, len(merged))
+	for id := range merged {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	counts := make([]int64, len(ids))
+	lastAts := make([]time.Time, len(ids))
+	for i, id := range ids {
+		counts[i], lastAts[i] = merged[id].Count, merged[id].LastAt
+	}
+	// Views.Flush retries the whole batch on error. Keep an explicit commit
+	// boundary so a cancelled UPDATE cannot autocommit before that retry.
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE published_artifacts AS a
+			SET view_count = a.view_count + v.count,
+			    last_viewed_at = GREATEST(COALESCE(a.last_viewed_at, v.last_at), v.last_at)
+			FROM unnest($1::text[], $2::bigint[], $3::timestamptz[]) AS v(artifact_id, count, last_at)
+			WHERE a.artifact_id = v.artifact_id`, ids, counts, lastAts)
+		return err
 	})
 }
 
