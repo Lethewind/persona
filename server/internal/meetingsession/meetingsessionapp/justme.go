@@ -36,17 +36,32 @@ func (s *Service) JustMeMarkE(machine, session string) (func(), error) {
 	if err := s.loadJustMeLocked(context.Background()); err != nil {
 		return nil, err
 	}
+	if s.justMeProvisional == nil {
+		s.justMeProvisional = map[*meetingsessionwire.JustMeRecord]*justMeProvNode{}
+	}
 	key := s.machineKey(machine, session)
-	var previous *meetingsessionwire.JustMeRecord
+	var node *justMeProvNode
 	if current := s.justMe[key]; current != nil {
-		copy := *current
-		previous = &copy
+		if prevNode, ok := s.justMeProvisional[current]; ok {
+			node = &justMeProvNode{
+				prev: current,
+				base: prevNode.base,
+			}
+		} else {
+			copy := *current
+			node = &justMeProvNode{
+				base: &copy,
+			}
+		}
+	} else {
+		node = &justMeProvNode{}
 	}
 	mark := &meetingsessionwire.JustMeRecord{
 		MachineID: wireids.MachineID(machine),
 		SessionID: wireids.SessionID(session),
 		SentAt:    s.clock.Now(),
 	}
+	s.justMeProvisional[mark] = node
 	s.justMe[key] = mark
 	rollback := func() {
 		s.mu.Lock()
@@ -54,15 +69,34 @@ func (s *Service) JustMeMarkE(machine, session string) (func(), error) {
 		if err := s.loadJustMeLocked(context.Background()); err != nil {
 			return
 		}
+		node.rolledBack = true
 		curKey := s.machineKey(machine, session)
 		if s.justMe[curKey] != mark || mark.Started {
 			return
 		}
-		if previous != nil {
-			s.justMe[curKey] = previous
+		delete(s.justMeProvisional, mark)
+		var restoredProv *meetingsessionwire.JustMeRecord
+		for anc := node.prev; anc != nil; {
+			ancNode, ok := s.justMeProvisional[anc]
+			if !ok {
+				break
+			}
+			if !ancNode.rolledBack && !anc.Started {
+				restoredProv = anc
+				break
+			}
+			delete(s.justMeProvisional, anc)
+			anc = ancNode.prev
+		}
+		if restoredProv != nil {
+			s.justMe[curKey] = restoredProv
+		} else if node.base != nil {
+			copy := *node.base
+			s.justMe[curKey] = &copy
 		} else {
 			delete(s.justMe, curKey)
 		}
+		s.sweepJustMeLocked(s.Now())
 		s.saveJustMeLocked()
 	}
 	return rollback, s.saveJustMeMarkE()
@@ -110,14 +144,17 @@ func (s *Service) JustMeStarted(machine, session string, newTurn, woken bool) {
 	}
 	switch decision := meetingsession.JustMeStartDecision(mark, kind, wake); {
 	case decision.Begins():
+		s.pruneJustMeProvisionalLocked(rec)
 		row := meetingsessionadapt.JustMeToRecord(mark.MarkStarted())
 		s.justMe[key] = &row
 		s.saveJustMeLocked()
 	case decision.Reopens():
+		s.pruneJustMeProvisionalLocked(rec)
 		row := meetingsessionadapt.JustMeToRecord(mark.ContinueSameWork())
 		s.justMe[key] = &row
 		s.saveJustMeLocked()
 	case decision.Drops():
+		s.pruneJustMeProvisionalLocked(rec)
 		delete(s.justMe, key)
 		s.saveJustMeLocked()
 	case decision.Keeps():
@@ -145,6 +182,7 @@ func (s *Service) JustMeEnded(machine, session string, held bool) {
 	if held {
 		hold = meetingsession.HoldHeld()
 	}
+	s.pruneJustMeProvisionalLocked(rec)
 	row := meetingsessionadapt.JustMeToRecord(mark.EndAt(s.Now(), hold))
 	s.justMe[key] = &row
 	s.saveJustMeLocked()

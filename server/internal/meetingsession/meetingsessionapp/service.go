@@ -53,6 +53,12 @@ type Service struct {
 	justMe map[string]*meetingsessionwire.JustMeRecord
 	guests map[string]*meetingsessionwire.GuestRecord
 
+	// justMeProvisional tracks active unstarted provisional marks installed by JustMeMarkE so overlapping rollbacks
+	// never resurrect a rolled-back sibling provisional mark and always restore either an active non-rolled-back
+	// provisional ancestor or the pre-provisional record. Every pointer key is removed when promoted, swept, or rolled
+	// back, keeping the map bounded to active provisional marks.
+	justMeProvisional map[*meetingsessionwire.JustMeRecord]*justMeProvNode
+
 	// captures is the in-memory one-way projection of active capture sources, keyed by domain id. It is never
 	// persisted: the capture port's authoritative lists and lifecycle events rebuild it. captureRev is the monotonic
 	// revision assigned to every projection change.
@@ -65,17 +71,26 @@ type Service struct {
 	captureArtifacts map[meetingsessionwire.DomainID]map[int]struct{}
 }
 
+// justMeProvNode records the provisional lineage for one JustMeMarkE call. All fields are unexported and accessed only
+// under Service.mu.
+type justMeProvNode struct {
+	prev       *meetingsessionwire.JustMeRecord
+	base       *meetingsessionwire.JustMeRecord
+	rolledBack bool
+}
+
 // NewService builds the resident book over store. A nil store keeps the marks in memory only (the previous books
 // tolerated a missing store the same way).
 func NewService(store SettingsStore, options ...Option) *Service {
 	s := &Service{
-		store:            store,
-		clock:            systemClock{},
-		loadTimeout:      loadTimeout,
-		canonicalMachine: func(machine string) string { return machine },
-		sameMachine:      func(a, b string) bool { return a == b },
-		captures:         map[meetingsessionwire.DomainID]*meetingsessionwire.CaptureProjection{},
-		captureArtifacts: map[meetingsessionwire.DomainID]map[int]struct{}{},
+		store:             store,
+		clock:             systemClock{},
+		loadTimeout:       loadTimeout,
+		canonicalMachine:  func(machine string) string { return machine },
+		sameMachine:       func(a, b string) bool { return a == b },
+		justMeProvisional: map[*meetingsessionwire.JustMeRecord]*justMeProvNode{},
+		captures:          map[meetingsessionwire.DomainID]*meetingsessionwire.CaptureProjection{},
+		captureArtifacts:  map[meetingsessionwire.DomainID]map[int]struct{}{},
 	}
 	for _, option := range options {
 		option(s)
@@ -249,6 +264,7 @@ func (s *Service) sweepJustMeLocked(now instant.Instant) {
 			continue
 		}
 		if meetingsession.JustMeSweep(mark, now).IsDrop() {
+			s.pruneJustMeProvisionalLocked(rec)
 			delete(s.justMe, key)
 		}
 	}
@@ -275,8 +291,26 @@ func (s *Service) rekeyJustMeLocked() {
 		delete(s.justMe, oldKey)
 		canonKey := s.canonicalEntryKey(oldKey, string(rec.MachineID), string(rec.SessionID))
 		if existing := s.justMe[canonKey]; existing == nil || rec.SentAt.After(existing.SentAt) {
+			if existing != nil {
+				s.pruneJustMeProvisionalLocked(existing)
+			}
 			s.justMe[canonKey] = rec
+		} else {
+			s.pruneJustMeProvisionalLocked(rec)
 		}
+	}
+}
+
+// pruneJustMeProvisionalLocked drops rec and any provisional ancestors chained behind it from justMeProvisional.
+// The mutex is held.
+func (s *Service) pruneJustMeProvisionalLocked(rec *meetingsessionwire.JustMeRecord) {
+	for cur := rec; cur != nil; {
+		node, ok := s.justMeProvisional[cur]
+		if !ok {
+			return
+		}
+		delete(s.justMeProvisional, cur)
+		cur = node.prev
 	}
 }
 
