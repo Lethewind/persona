@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -37,48 +38,56 @@ func TestFeishuMirrorRetryKeepsItsKey(t *testing.T) {
 func TestFeishuMirrorGivesUpAfterItsTries(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	w := mirrorRetryHub(t, func(int) error { return errLost })
-	w.s.feishuMirror(context.Background(), "server", "m1")
-	waitFor(t, "all tries", func() bool { return len(w.tried()) == 1+feishuMirrorRetries })
-	time.Sleep(100 * time.Millisecond)
-	if got := len(w.tried()); got != 1+feishuMirrorRetries {
-		t.Fatalf("tried %d times", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w.s.feishuMirror(context.Background(), "server", "m1")
+		waitFor(t, "all tries", func() bool { return len(w.tried()) == 1+feishuMirrorRetries })
+		elapse(100 * time.Millisecond)
+		if got := len(w.tried()); got != 1+feishuMirrorRetries {
+			t.Fatalf("tried %d times", got)
+		}
+	})
 }
 
 // A refusal Feishu will repeat (the card's content, a permission) is not tried again.
 func TestFeishuMirrorRefusedIsNotTriedAgain(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	w := mirrorRetryHub(t, func(int) error { return &botcard.APIError{Op: "send", Code: 230002, Msg: "bot not in chat"} })
-	w.s.feishuMirror(context.Background(), "server", "m1")
-	time.Sleep(100 * time.Millisecond)
-	if got := len(w.tried()); got != 1 {
-		t.Fatalf("tried %d times", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w.s.feishuMirror(context.Background(), "server", "m1")
+		elapse(100 * time.Millisecond)
+		if got := len(w.tried()); got != 1 {
+			t.Fatalf("tried %d times", got)
+		}
+	})
 }
 
 // The main conversation's mirror needs sync: with sync turned off between tries (pushes still on), it stops.
 func TestFeishuMirrorRetryLooksAtItsOwnSwitch(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	w := mirrorRetryHub(t, func(int) error { return errLost })
-	w.s.feishuMirror(context.Background(), "server", "m1")
-	w.setFeatures(FeishuFeatures{Main: true, Pushes: true})
-	time.Sleep(150 * time.Millisecond)
-	if got := len(w.tried()); got != 1 {
-		t.Fatalf("tried %d times after sync went off", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w.s.feishuMirror(context.Background(), "server", "m1")
+		w.setFeatures(FeishuFeatures{Main: true, Pushes: true})
+		elapse(150 * time.Millisecond)
+		if got := len(w.tried()); got != 1 {
+			t.Fatalf("tried %d times after sync went off", got)
+		}
+	})
 }
 
 // A newer turn meanwhile: the old answer is not sent under it.
 func TestFeishuMirrorRetryDropsAnOldTurn(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's
 	w := mirrorRetryHub(t, func(int) error { return errLost })
-	w.s.feishuMirror(context.Background(), "server", "m1")
-	w.f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "早报"}, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "今天三件事"},
-		proto.Item{Role: "user", Kind: proto.KindText, Text: "再说说第二件"}, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "第二件是……"})
-	time.Sleep(150 * time.Millisecond)
-	if got := len(w.tried()); got != 1 {
-		t.Fatalf("tried %d times after a newer turn", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		w.s.feishuMirror(context.Background(), "server", "m1")
+		w.f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "早报"}, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "今天三件事"},
+			proto.Item{Role: "user", Kind: proto.KindText, Text: "再说说第二件"}, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "第二件是……"})
+		elapse(150 * time.Millisecond)
+		if got := len(w.tried()); got != 1 {
+			t.Fatalf("tried %d times after a newer turn", got)
+		}
+	})
 }
 
 // Two runs that asked and answered alike (a task's "no change" twice within Feishu's hour) are two sends: the turn is
