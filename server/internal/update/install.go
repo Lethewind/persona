@@ -51,9 +51,14 @@ func replaceFile(path string, perm os.FileMode, write func(*os.File) error) erro
 
 // replaceFileBy is replaceFile with the step that puts the synced temp file in path's place.
 func replaceFileBy(place func(tmp, path string) error, path string, perm os.FileMode, write func(*os.File) error) error {
-	tmp := path + ".new"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm)
+	out, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.new")
 	if err != nil {
+		return err
+	}
+	tmp := out.Name()
+	if err := out.Chmod(perm); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
 		return err
 	}
 	err = write(out)
