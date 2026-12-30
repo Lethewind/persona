@@ -4,6 +4,7 @@ package osproc
 
 import (
 	"errors"
+	"math"
 	"os"
 	"syscall"
 	"time"
@@ -31,6 +32,9 @@ func DetachedAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: t
 
 // StopGroup signals the process group led by pid: SIGTERM, or SIGKILL when force.
 func StopGroup(pid int, force bool) error {
+	if pid <= 0 || pid > math.MaxInt32 {
+		return syscall.EINVAL
+	}
 	sig := syscall.SIGTERM
 	if force {
 		sig = syscall.SIGKILL
@@ -45,6 +49,9 @@ func StopGroup(pid int, force bool) error {
 // is the leader group's, as StopGroup's. Call it only while sid's process has not been reaped (alive or a zombie), so
 // neither its pid nor its session can have been reused.
 func StopSession(sid int, force bool) error {
+	if sid <= 0 || sid > math.MaxInt32 {
+		return syscall.EINVAL
+	}
 	sig := syscall.SIGTERM
 	if force {
 		sig = syscall.SIGKILL
@@ -66,6 +73,9 @@ const sweepEvery = 10 * time.Millisecond
 // not order the two (Linux does), and the child lives on, adopted by launchd, holding what the group held (#5942).
 // Killed members count until their parent reaps them, which is quick: the caller's Wait, or launchd for orphans.
 func SweepGroup(pid int, within time.Duration) bool {
+	if pid <= 0 || pid > math.MaxInt32 {
+		return true
+	}
 	deadline := time.Now().Add(within)
 	for {
 		if err := syscall.Kill(-pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
@@ -80,6 +90,9 @@ func SweepGroup(pid int, within time.Duration) bool {
 
 // Kill ends the process pid at once (SIGKILL); one already gone is not an error.
 func Kill(pid int) error {
+	if pid <= 0 || pid > math.MaxInt32 {
+		return syscall.EINVAL
+	}
 	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
 		return err
 	}
@@ -90,7 +103,11 @@ func Kill(pid int) error {
 func TerminateSelf() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) }
 
 // Alive says whether a process with this pid exists (one owned by another user counts).
+// Negative pids other than -1 check whether any process remains in process group -pid.
 func Alive(pid int) bool {
+	if pid < -math.MaxInt32 || pid > math.MaxInt32 || pid == 0 || pid == -1 {
+		return false
+	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
@@ -99,7 +116,7 @@ func Alive(pid int) bool {
 // for a pid this user's own program wrote down. A pid that now belongs to another user (kill gives EPERM) is not the
 // process that wrote it: that one has exited and the pid was reused (#2141).
 func AliveMine(pid int) bool {
-	return pid > 0 && syscall.Kill(pid, 0) == nil
+	return pid > 0 && pid <= math.MaxInt32 && syscall.Kill(pid, 0) == nil
 }
 
 // OwnedByMe says whether the file belongs to the current user.

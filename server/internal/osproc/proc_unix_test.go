@@ -3,7 +3,9 @@
 package osproc
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"syscall"
@@ -118,6 +120,125 @@ func TestSweepGroupLeavesNothing(t *testing.T) {
 		}
 		if err := syscall.Kill(-pid, 0); err != syscall.ESRCH {
 			t.Fatalf("round %d: kill(-group, 0) = %v, want ESRCH", round, err)
+		}
+	}
+}
+
+func TestInvalidPIDGuardsHelper(t *testing.T) {
+	if os.Getenv("OSPROC_INVALID_PID_HELPER") == "" {
+		t.Skip("helper process only")
+	}
+	check := []int{0}
+	if math.MaxInt > math.MaxInt32 {
+		shift32 := int64(1) << 32
+		check = append(check, int(shift32))
+	}
+	for _, pid := range check {
+		if err := StopGroup(pid, true); !errors.Is(err, syscall.EINVAL) {
+			t.Fatalf("StopGroup(%d, true) = %v, want EINVAL", pid, err)
+		}
+		if err := StopSession(pid, true); !errors.Is(err, syscall.EINVAL) {
+			t.Fatalf("StopSession(%d, true) = %v, want EINVAL", pid, err)
+		}
+		if err := Kill(pid); !errors.Is(err, syscall.EINVAL) {
+			t.Fatalf("Kill(%d) = %v, want EINVAL", pid, err)
+		}
+		if !SweepGroup(pid, 20*time.Millisecond) {
+			t.Fatalf("SweepGroup(%d, 20ms) = false, want true", pid)
+		}
+	}
+}
+
+func TestInvalidPIDGuards(t *testing.T) {
+	// Probe invalid selectors with signal zero. Never send a real signal to
+	// a broadcast selector, even if a future change removes a guard.
+	invalid := []int{0, -1, math.MinInt32, math.MinInt}
+	if math.MaxInt > math.MaxInt32 {
+		wrap := int64(1) << 32
+		invalid = append(invalid, math.MaxInt, int(wrap), int(-wrap), int(wrap-1), int(-wrap-1))
+	}
+	for _, pid := range invalid {
+		if Alive(pid) {
+			t.Errorf("Alive(%d) = true, want false", pid)
+		}
+		if AliveMine(pid) {
+			t.Errorf("AliveMine(%d) = true, want false", pid)
+		}
+	}
+	if t.Failed() {
+		return
+	}
+
+	// Preserve negative-pgid liveness polling (used by node/secretrun.go).
+	groupCmd := exec.Command("sleep", "30")
+	groupCmd.SysProcAttr = GroupAttr()
+	if err := groupCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	group := groupCmd.Process.Pid
+	groupReaped := make(chan struct{})
+	go func() {
+		_ = groupCmd.Wait()
+		close(groupReaped)
+	}()
+	t.Cleanup(func() {
+		_ = StopGroup(group, true)
+		<-groupReaped
+	})
+	if !Alive(-group) {
+		t.Fatalf("Alive(-%d) = false for live process group, want true", group)
+	}
+	if err := StopGroup(group, true); err != nil {
+		t.Fatalf("StopGroup(%d, true) = %v", group, err)
+	}
+	if !SweepGroup(group, 2*time.Second) {
+		t.Fatalf("SweepGroup(%d, 2s) = false", group)
+	}
+	<-groupReaped
+	if Alive(-group) {
+		t.Fatalf("Alive(-%d) = true after group termination and wait, want false", group)
+	}
+
+	// Isolated helper in its own process group ensures pid==0 guards do not signal self group.
+	helper := exec.Command(os.Args[0], "-test.run=^TestInvalidPIDGuardsHelper$")
+	helper.SysProcAttr = GroupAttr()
+	helper.Env = append(os.Environ(), "OSPROC_INVALID_PID_HELPER=1")
+	if out, err := helper.CombinedOutput(); err != nil {
+		t.Fatalf("helper failed: %v\n%s", err, out)
+	}
+
+	// Negative-PID targeting protection: StopGroup(-p, true) and Kill(-p) must not signal p.
+	decoy := exec.Command("sleep", "30")
+	decoy.SysProcAttr = SessionGroupAttr()
+	if err := decoy.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p := decoy.Process.Pid
+	t.Cleanup(func() {
+		_ = Kill(p)
+		_ = decoy.Wait()
+	})
+	// If truncated, each selector below can only address our own test
+	// process or its private group. Use both signs and both signal modes.
+	selectors := []int{-p}
+	if math.MaxInt > math.MaxInt32 {
+		wrap := int64(1) << 32
+		selectors = append(selectors, int(wrap)+p, int(wrap)-p, -int(wrap)+p, -int(wrap)-p)
+	}
+	for _, pid := range selectors {
+		for _, force := range []bool{false, true} {
+			if err := StopGroup(pid, force); !errors.Is(err, syscall.EINVAL) {
+				t.Fatalf("StopGroup(%d, %v) = %v, want EINVAL", pid, force, err)
+			}
+			if err := StopSession(pid, force); !errors.Is(err, syscall.EINVAL) {
+				t.Fatalf("StopSession(%d, %v) = %v, want EINVAL", pid, force, err)
+			}
+		}
+		if err := Kill(pid); !errors.Is(err, syscall.EINVAL) {
+			t.Fatalf("Kill(%d) = %v, want EINVAL", pid, err)
+		}
+		if !SweepGroup(pid, 0) || AliveMine(pid) || !Alive(p) {
+			t.Fatalf("invalid selector %d affected the live group %d", pid, p)
 		}
 	}
 }
