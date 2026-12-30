@@ -137,14 +137,14 @@ func CaptureSession(parent context.Context, dir, id, transcript string, p Compac
 	if dir == "" || id == "" || filepath.Base(transcript) != id+".jsonl" || parent.Err() != nil {
 		return false
 	}
-	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
-	defer cancel()
 	dest := path(dir, id)
-	unlock := acquire(ctx, dest)
+	unlock := acquire(parent, dest)
 	if unlock == nil {
 		return false
 	}
 	defer unlock()
+	ctx, cancel := context.WithTimeout(parent, 2*time.Second)
+	defer cancel()
 	f := regular(transcript)
 	if f == nil {
 		return false

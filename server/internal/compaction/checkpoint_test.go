@@ -192,3 +192,82 @@ func TestCompactHookCanFallBackDuringSlowWrite(t *testing.T) {
 		t.Fatal("hook blocked behind storage")
 	}
 }
+
+func TestCaptureSessionDoesNotStarveBehindStripeWait(t *testing.T) {
+	dir := t.TempDir()
+	const id = "starve"
+	file := filepath.Join(dir, id+".jsonl")
+	if err := os.WriteFile(file, []byte(`{"type":"user","sessionId":"starve","message":{"content":"Check plan.md:42"}}`+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	saved := ""
+	loadSaved := func() string { return saved }
+	saveRecord := func(record string) bool {
+		saved = record
+		return true
+	}
+
+	unlock := acquire(t.Context(), path(dir, id))
+	if unlock == nil {
+		t.Fatal("could not hold the checkpoint stripe")
+	}
+	release := sync.OnceFunc(unlock)
+	t.Cleanup(release)
+
+	// Hold the stripe longer than the two-second execution budget. The
+	// timer models the lock owner, independent of goroutine scheduling.
+	timer := time.AfterFunc(2200*time.Millisecond, release)
+	defer timer.Stop()
+
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if CaptureSession(cancelled, dir, id, file, Discussion(), loadSaved, saveRecord) {
+		t.Fatal("cancelled parent unexpectedly succeeded")
+	}
+
+	short, cancelShort := context.WithTimeout(t.Context(), 25*time.Millisecond)
+	defer cancelShort()
+	if CaptureSession(short, dir, id, file, Discussion(), loadSaved, saveRecord) || short.Err() != context.DeadlineExceeded {
+		t.Fatal("waiting for the stripe should honor the parent deadline")
+	}
+
+	start := time.Now()
+	if !CaptureSession(t.Context(), dir, id, file, Discussion(), loadSaved, saveRecord) {
+		t.Fatalf("queued capture failed after %v", time.Since(start))
+	}
+	if elapsed := time.Since(start); elapsed < 2*time.Second {
+		t.Fatalf("stripe wait was only %v, want at least two seconds", elapsed)
+	}
+	if saved == "" {
+		t.Fatal("session update was not published")
+	}
+	if Restore(Load(dir, id), Discussion()) == "" {
+		t.Fatal("published snapshot not loadable")
+	}
+}
+
+func BenchmarkCaptureSession(b *testing.B) {
+	dir := b.TempDir()
+	const id = "bench"
+	file := filepath.Join(dir, id+".jsonl")
+	content := strings.Join([]string{
+		`{"type":"user","sessionId":"bench","message":{"content":"Scope server/internal/compaction/checkpoint.go\nCorrection: keep 2s execution timeout after acquire"}}`,
+		`{"type":"assistant","sessionId":"bench","message":{"content":"Verified plan.md:42 and checkpoint.go:140"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(file, []byte(content), 0600); err != nil {
+		b.Fatal(err)
+	}
+	saved := ""
+	load := func() string { return saved }
+	save := func(record string) bool {
+		saved = record
+		return true
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if !CaptureSession(context.Background(), dir, id, file, Discussion(), load, save) {
+			b.Fatal("CaptureSession failed")
+		}
+	}
+}
