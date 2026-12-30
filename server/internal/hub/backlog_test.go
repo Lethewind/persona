@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -72,32 +76,13 @@ func fakeNode(t *testing.T, n int) *Machine {
 	})
 }
 
-type batch struct {
-	Items          []proto.Item `json:"items"`
-	MoreAfter      bool         `json:"more_after"`
-	BatchMore      bool         `json:"batch_more"`
-	HasMore        *bool        `json:"has_more"`
-	History        string       `json:"history"`
-	FromSeq        *int         `json:"from_seq"`
-	ToSeq          *int         `json:"to_seq"`
-	CommittedToSeq *int         `json:"committed_to_seq"`
-}
-
-func drain(t *testing.T, c *client) []batch {
+func drain(t *testing.T, c *client) []decodedItemsFrame {
 	t.Helper()
-	var out []batch
-	for {
-		select {
-		case b := <-c.out:
-			var x batch
-			if err := json.Unmarshal(b, &x); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, x)
-		default:
-			return out
-		}
+	var out []decodedItemsFrame
+	for _, raw := range ringSent(c) {
+		out = append(out, decodeItemsFrame(t, raw))
 	}
+	return out
 }
 
 func TestBacklogCatchUpSendsEverything(t *testing.T) {
@@ -154,9 +139,7 @@ func TestBacklogCatchUpCapsAndSaysSo(t *testing.T) {
 // TestRuntimeItemsForwardMoreAfter drives the five testdata/session_push_flags.json cases through real onEvent, with per-query Lookup hits and the forwarded more_after flag.
 func TestRuntimeItemsForwardMoreAfter(t *testing.T) {
 	raw, err := os.ReadFile("testdata/session_push_flags.json")
-	if err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, err)
 	var cs []struct {
 		SID     string          `json:"sid"`
 		Event   json.RawMessage `json:"event"`
@@ -166,9 +149,7 @@ func TestRuntimeItemsForwardMoreAfter(t *testing.T) {
 			Want  bool   `json:"want"`
 		} `json:"queries"`
 	}
-	if err := json.Unmarshal(raw, &cs); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, json.Unmarshal(raw, &cs))
 	sess := sessioncache.NewSession(false, false, false, 0)
 	m := newMachine(&Hub{}, MachineConfig{ID: "m1", Name: "m1"})
 	subs := map[[2]string]bool{}
@@ -248,6 +229,16 @@ func TestBacklogRequestParams(t *testing.T) {
 
 func TestWebSocketItemsAndBacklogSerializeCommittedToSeq(t *testing.T) {
 	intPtr := func(v int) *int { return &v }
+	checkCommitted := func(t *testing.T, raw []byte, want *int) {
+		t.Helper()
+		got := meshDecode[map[string]any](t, raw)
+		v, has := got["committed_to_seq"]
+		if want == nil {
+			requireThat(t, !has, "expected committed_to_seq to be omitted, got %v", got)
+		} else if !has || v != float64(*want) {
+			t.Fatalf("expected committed_to_seq=%d, got %v (present=%v)", *want, v, has)
+		}
+	}
 	// 1. Live session.items push forwards explicit zero, positive, and omitted committed_to_seq.
 	for _, tc := range []struct {
 		name      string
@@ -275,23 +266,9 @@ func TestWebSocketItemsAndBacklogSerializeCommittedToSeq(t *testing.T) {
 				payload["committed_to_seq"] = *tc.committed
 			}
 			rawEvent, err := json.Marshal(payload)
-			if err != nil {
-				t.Fatal(err)
-			}
+			requireNoError(t, err)
 			m.onEvent("session.items", rawEvent)
-			raw := <-cl.out
-			var got map[string]any
-			if err := json.Unmarshal(raw, &got); err != nil {
-				t.Fatal(err)
-			}
-			v, has := got["committed_to_seq"]
-			if tc.committed == nil {
-				if has {
-					t.Fatalf("expected committed_to_seq to be omitted, got %v", got)
-				}
-			} else if !has || v != float64(*tc.committed) {
-				t.Fatalf("expected committed_to_seq=%d, got %v (present=%v)", *tc.committed, v, has)
-			}
+			checkCommitted(t, <-cl.out, tc.committed)
 		})
 	}
 
@@ -329,19 +306,7 @@ func TestWebSocketItemsAndBacklogSerializeCommittedToSeq(t *testing.T) {
 			})
 			c := &client{out: make(chan []byte, 4), subs: map[[2]string]bool{}}
 			(&Hub{}).sendBacklog(context.Background(), c, m, "s1", tc.since)
-			raw := <-c.out
-			var got map[string]any
-			if err := json.Unmarshal(raw, &got); err != nil {
-				t.Fatal(err)
-			}
-			v, has := got["committed_to_seq"]
-			if tc.committed == nil {
-				if has {
-					t.Fatalf("expected committed_to_seq to be omitted, got %v", got)
-				}
-			} else if !has || v != float64(*tc.committed) {
-				t.Fatalf("expected committed_to_seq=%d, got %v (present=%v)", *tc.committed, v, has)
-			}
+			checkCommitted(t, <-c.out, tc.committed)
 		})
 	}
 
@@ -402,23 +367,6 @@ func TestWebSocketItemsAndBacklogSerializeCommittedToSeq(t *testing.T) {
 	}
 }
 
-func drainFramesMap(t *testing.T, c *client) []map[string]any {
-	t.Helper()
-	var out []map[string]any
-	for {
-		select {
-		case raw := <-c.out:
-			var m map[string]any
-			if err := json.Unmarshal(raw, &m); err != nil {
-				t.Fatal(err)
-			}
-			out = append(out, m)
-		default:
-			return out
-		}
-	}
-}
-
 func TestSendBacklogReconcileHotCacheRetryStaleAndErrorFrame(t *testing.T) {
 	intPtr := func(v int) *int { return &v }
 	t.Run("hot_cache_hit_skips_node_rpc", func(t *testing.T) {
@@ -437,7 +385,7 @@ func TestSendBacklogReconcileHotCacheRetryStaleAndErrorFrame(t *testing.T) {
 		})
 		c := &client{out: make(chan []byte, 4), subs: map[[2]string]bool{}, lazy: true}
 		h.sendBacklog(context.Background(), c, m, "s1", 3)
-		frames := drainFramesMap(t, c)
+		frames := ringDecoded(t, ringSent(c))
 		if calls.Load() != 0 || len(frames) != 1 || frames[0]["type"] != "items" || frames[0]["backlog"] != true || frames[0]["stale"] == true {
 			t.Fatalf("hot-cache hit: calls=%d frames=%+v", calls.Load(), frames)
 		}
@@ -466,7 +414,7 @@ func TestSendBacklogReconcileHotCacheRetryStaleAndErrorFrame(t *testing.T) {
 		})
 		c := &client{out: make(chan []byte, 4), subs: map[[2]string]bool{}}
 		h.sendBacklog(context.Background(), c, m, "s1", 10)
-		frames := drainFramesMap(t, c)
+		frames := ringDecoded(t, ringSent(c))
 		if attempts.Load() != 2 || len(frames) != 1 || frames[0]["type"] != "items" || frames[0]["backlog"] != true {
 			t.Fatalf("retry recovery: attempts=%d frames=%+v", attempts.Load(), frames)
 		}
@@ -492,7 +440,7 @@ func TestSendBacklogReconcileHotCacheRetryStaleAndErrorFrame(t *testing.T) {
 		// Forward progress (after=10 < coveredTo=13): serves stale items with more_after=true.
 		c1 := &client{out: make(chan []byte, 4), subs: map[[2]string]bool{}, lazy: true}
 		h.sendBacklog(context.Background(), c1, m, "s1", 10)
-		f1 := drainFramesMap(t, c1)
+		f1 := ringDecoded(t, ringSent(c1))
 		if len(f1) != 1 || f1[0]["type"] != "items" || f1[0]["stale"] != true || f1[0]["fallback"] != true || f1[0]["partial"] != true || f1[0]["more_after"] != true {
 			t.Fatalf("stale forward fallback = %+v", f1)
 		}
@@ -500,7 +448,7 @@ func TestSendBacklogReconcileHotCacheRetryStaleAndErrorFrame(t *testing.T) {
 		// Zero progress (after=13 == coveredTo=13, rev lagged): emits structured BacklogErrorFrame.
 		c2 := &client{out: make(chan []byte, 4), subs: map[[2]string]bool{}, lazy: true}
 		h.sendBacklog(context.Background(), c2, m, "s1", 13)
-		f2 := drainFramesMap(t, c2)
+		f2 := ringDecoded(t, ringSent(c2))
 		if len(f2) != 1 || f2[0]["type"] != "error" || f2[0]["backlog"] != true || f2[0]["incomplete"] != true || f2[0]["retryable"] != true ||
 			f2[0]["since_seq"] != float64(13) || f2[0]["after_seq"] != float64(13) || f2[0]["latest_seq"] != float64(20) ||
 			f2[0]["history"] != "hist-3" || f2[0]["session_status"] != "done" || f2[0]["session_rev"] != float64(5) {
@@ -518,9 +466,57 @@ func TestSendBacklogReconcileHotCacheRetryStaleAndErrorFrame(t *testing.T) {
 		})
 		c := &client{out: make(chan []byte, 4), subs: map[[2]string]bool{}}
 		h.sendBacklog(context.Background(), c, m, "s1", 10)
-		frames := drainFramesMap(t, c)
+		frames := ringDecoded(t, ringSent(c))
 		if calls.Load() != 1 || len(frames) != 1 || frames[0]["type"] != "error" || frames[0]["backlog"] != true || frames[0]["incomplete"] != true || frames[0]["retryable"] != false {
 			t.Fatalf("protocol refusal: calls=%d frames=%+v", calls.Load(), frames)
 		}
 	})
+}
+
+func TestSubscribeBacklogLifecycle(t *testing.T) {
+	for _, action := range []string{"unsubscribe", "disconnect"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h := newTestHub(t)
+				m := newMachine(h, MachineConfig{ID: "m1"})
+				var fetch context.Context
+				release := make(chan struct{}, 1)
+				defer close(release)
+				m.peer = newNeverDoneCaller(func(ctx context.Context, method string, _, _ any) error {
+					if method == "session.items" {
+						fetch = ctx
+						<-release // The node may return after cancellation.
+					}
+					return nil
+				})
+				registerMachine(h, m)
+				ended := make(chan struct{})
+				transport := relayPipeTransport{handler: http.HandlerFunc(h.serveWS), ended: ended}
+				conn, _, err := websocket.Dial(t.Context(), "ws://hub.example.com/api/v1/ws", &websocket.DialOptions{
+					HTTPClient: &http.Client{Transport: transport},
+				})
+				requireNoError(t, err)
+				defer conn.CloseNow()
+				a := &app{conn: conn}
+				a.send(t, map[string]any{"type": "subscribe", "machine_id": "m1", "session_id": "s1", "since_seq": 1})
+				synctest.Wait()
+				requireThat(t, fetch != nil && fetch.Err() == nil, "expected an in-flight session.items")
+				if action == "unsubscribe" {
+					a.send(t, map[string]any{"type": "unsubscribe", "machine_id": "m1", "session_id": "s1"})
+					synctest.Wait()
+					requireThat(t, fetch.Err() == context.Canceled, "unsubscribe left session.items active")
+				}
+				requireNoError(t, conn.CloseNow())
+				synctest.Wait()
+				requireErrorIs(t, fetch.Err(), context.Canceled)
+				select {
+				case <-ended:
+					t.Fatal("serveWS returned with session.items still blocked")
+				default:
+				}
+				release <- struct{}{}
+				waitDone(t, ended, "serveWS after session.items exited")
+			})
+		})
+	}
 }
