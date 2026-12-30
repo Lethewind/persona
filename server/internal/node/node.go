@@ -370,11 +370,10 @@ type Node struct {
 	bgWait           bgWatch      // whether background commands only wait (bgwait.go)
 	codices          *codexRegistry
 	cdxOnce          sync.Once
-	cdx              *codexdesktop.Driver               // made on first use: cdxDriver (codex_desktop.go)
-	codexQueues      codexqueue.WireCache[*codexRemote] // short-TTL app-server queue text projection (#21867)
-	codexWithdrawals codexqueue.Withdrawals             // Codex queued messages removed before entering the transcript (#32509)
-	codexHooks       map[string]codexHookState          // session -> last observation, under mu
-	codexHookPanes   map[string]string                  // pane -> observed Codex session, under mu
+	cdx              *codexdesktop.Driver      // made on first use: cdxDriver (codex_desktop.go)
+	codexWithdrawals codexqueue.Withdrawals    // Codex queued messages removed before entering the transcript (#32509)
+	codexHooks       map[string]codexHookState // session -> last observation, under mu
+	codexHookPanes   map[string]string         // pane -> observed Codex session, under mu
 
 	foregroundStall panes.ForegroundStallWatch
 
@@ -1381,6 +1380,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		return n.claudeTakeoverCall(ctx, method, params)
 	}
 	type callParams struct {
+		ExpectedQueueRevision string `json:"expected_queue_revision"`
 		// What a start reads (start_op.go); other calls share some of it.
 		sessionStartParams
 
@@ -1500,6 +1500,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, fmt.Errorf("bad params: %w", err)
 		}
+	}
+	if method == "session.queue.send_now" {
+		ctx = context.WithValue(ctx, queueRevisionKey{}, p.ExpectedQueueRevision)
 	}
 	if devicewire.IsSessionStart(method) {
 		ctx, release, err := n.prepareSessionStart(ctx, method, &p.sessionStartParams, params)
@@ -2384,7 +2387,6 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		// claudepeer.go: who wrote it, for the relay head of an outside Claude's inbox and the card of a message it holds
 		ctx = withRelayFrom(ctx, dialogwire.HeldSend{From: opts.RelayFrom, FromRuntime: opts.RelayFromRuntime, FromSession: opts.RelayFromSession}, opts.RelayFromMachine)
 		ctx, waits := claude.WithComputerWait(ctx) // claudebg.go: an outside Claude took it behind a dialog
-		ctx, queued := withSendQueued(ctx)         // codex_desktop_queue.go: it waits behind the turn under way
 		ctx, compacted := withCompactNote(ctx)     // compact_before_send.go: compacted first, or held for it (#11137)
 		var owner *ownerDelivery
 		if opts.OwnerInput && ownerInputExact(params) {
@@ -2399,7 +2401,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			ctx = sessionassistant.WithInterject(ctx, interject)
 		}
 		syntheticSegment := nodeassistant.IsSyntheticSegmentMsgID(opts.ClientMsgID)
-		err := n.execution().Deliveries().OnceReplacing(opts.ClientMsgID, previous, func() error {
+		receipt, err := n.execution().Deliveries().SendOnce(ctx, opts.ClientMsgID, previous, func(ctx context.Context) error {
 			if retry != nil {
 				if clearTaint && n.awaitStateLoaded(ctx) == nil {
 					n.applySessionContentTaint(p.SessionID, nil, true)
@@ -2476,9 +2478,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if *waits {
 			res["waits_on_computer"] = true
 		}
-		if *queued {
+		if receipt.Queued() {
 			res["queued"] = true
-			runtimeextras.QueuedInput(p.SessionID, runtimeextras.InputNamed(opts.ClientMsgID, opts.OnceID)).Send(n.peer) // autonomy/taint
+			if !receipt.Replayed() {
+				runtimeextras.QueuedInput(p.SessionID, runtimeextras.InputNamed(opts.ClientMsgID, opts.OnceID)).Send(n.peer) // autonomy/taint
+			}
 		}
 		if compacted.held {
 			res["compact_after_turn"] = true

@@ -590,7 +590,7 @@ items:
       issues: [28999, 30829]
       paths:
         - server/internal/proto/usagewindows.go
-        - server/internal/node/usagewindows_codex.go
+        - server/internal/node/agentexec/usagequota/codex.go
         - integrations/antigravity/src/usage.ts
         - web/src/views/UsagePopover.tsx
         - harmony/entry/src/main/ets/core/SubscriptionQuota.ts
@@ -603,6 +603,39 @@ items:
         - harmony/tests/subscription-usage.test.mjs
         - harmony/tests/overview-resources.test.mjs
         - docs/server/usage-windows.md
+  - id: verified-queue-handoff
+    title: Keep queued follow-ups through a temporary read failure
+    priority: P1
+    kind: sync-fix
+    client_changes:
+      - Retain claimed queue receipts when capabilities.queue_unverified is true and hide stale actions until the next verified snapshot.
+      - Pass the displayed queue_revision as expected_queue_revision on Send now, including confirmation retries.
+    impact: A long turn can outlive the queue projection. A later submission can carry the same text as the one the owner saw.
+    rollout: Update Web and the node together. A guarded Codex node refreshes and refuses an unversioned Send now request.
+    clients:
+      server:
+        status: experiment
+        note: Renew live projections, report uncertainty and compare a click with the ordered submission IDs under the write lock.
+      web:
+        status: experiment
+        note: Preserve the displayed revision and keep claimed rows through an unverified full snapshot.
+      ios:
+        status: gap
+        note: Verify native queue handoff and forward the displayed revision for Codex Send now.
+      android:
+        status: gap
+        note: Verify native queue handoff and forward the displayed revision for Codex Send now.
+      harmony:
+        status: gap
+        note: Verify native queue handoff and forward the displayed revision for Codex Send now.
+    exit_bar: Verify that each client retains queued evidence through a failed read and refuses a changed head.
+    evidence:
+      issues: [21867, 40262]
+      paths:
+        - server/internal/proto/codex.go
+        - server/internal/node/codexqueue/renewal_test.go
+        - web/src/views/chat/ChatView.queue-restore.test.tsx
+        - web/src/views/chat/QueuePanel.send-now-background.test.tsx
   - id: quiet-relay-deliver-now
     title: Deliver kept quiet conversation messages now
     priority: P2

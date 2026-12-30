@@ -39,8 +39,8 @@ func TestPlanCodexQueuedNow(t *testing.T) {
 
 	// The screen prefix and surrounding whitespace Persona's parse leaves are normalized.
 	got, err = PlanCodexQueuedNow("  ↳ second queued note\n", entries)
-	if err != nil || got.id != "q2" {
-		t.Fatalf("normalized match: id=%q err=%v", got.id, err)
+	if err == nil || err.Code != "send_now_unrecognized" {
+		t.Fatalf("later normalized match: id=%q err=%v", got.id, err)
 	}
 
 	// A one-line truncated projection matches the longer stored text by prefix.

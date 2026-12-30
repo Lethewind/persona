@@ -278,3 +278,56 @@ func TestQueuedReceiptSurvivesRetryUntilRestartOrExpiry(t *testing.T) {
 		check(new(Deliveries), 3, false)
 	}
 }
+
+func TestSendOnceSharesQueueReceipt(t *testing.T) {
+	var deliveries Deliveries
+	start, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	send := func(ctx context.Context) error {
+		if calls.Add(1) == 1 {
+			close(start)
+			<-release
+		}
+		MarkQueued(ctx, false)
+		return nil
+	}
+	results := make(chan QueueReceipt, 2)
+	attempt := func() {
+		q, err := deliveries.SendOnce(t.Context(), "msg", nil, send)
+		if err != nil {
+			t.Error(err)
+		}
+		results <- q
+	}
+	go attempt()
+	<-start
+	go attempt()
+	close(release)
+	a, b := <-results, <-results
+	if !a.Queued() || !b.Queued() || a.Replayed() == b.Replayed() || calls.Load() != 1 {
+		t.Fatalf("receipts=%+v %+v calls=%d", a, b, calls.Load())
+	}
+	if r, _ := deliveries.Completed("msg"); r == nil || r.ttl != sentTTL {
+		t.Fatal("changed client receipt lifetime")
+	}
+	// A checked ambiguous attempt may be replaced, but only once.
+	deliveries.Replace("msg", Uncertain(errors.New("synthetic lost reply")))
+	prev, ok := deliveries.Completed("msg")
+	if !ok {
+		t.Fatal("ambiguous attempt not replaceable")
+	}
+	for _, replay := range []bool{false, true} {
+		q, err := deliveries.SendOnce(t.Context(), "msg", prev, send)
+		if err != nil || !q.Queued() || q.Replayed() != replay {
+			t.Fatalf("replacement: %+v err=%v", q, err)
+		}
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls=%d", calls.Load())
+	}
+	deliveries.sent["msg"].at = time.Now().Add(-sentTTL - time.Second)
+	fresh, err := deliveries.SendOnce(t.Context(), "msg", nil, func(context.Context) error { return nil })
+	if err != nil || fresh.Replayed() || fresh.Queued() {
+		t.Fatalf("expired receipt affected an immediate send: %+v %v", fresh, err)
+	}
+}

@@ -44,6 +44,9 @@ func (o *Owner) registerLocked(id, key string, p *Process) {
 		if o.bySession == nil {
 			o.bySession = map[string]*Process{}
 		}
+		if old := o.bySession[id]; old != nil && old != p {
+			old.retireQueue()
+		}
 		o.bySession[id] = p
 	}
 	if key != "" {
@@ -103,6 +106,7 @@ func (o *Owner) leaveLocked(id string, p *Process) bool {
 	if current, ok := o.bySession[id]; !ok || current != p {
 		return false
 	}
+	p.retireQueue()
 	delete(o.bySession, id)
 	return true
 }
@@ -112,6 +116,9 @@ func (o *Owner) Drain() map[string]*Process {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	active := o.bySession
+	for _, p := range active {
+		p.retireQueue()
+	}
 	o.bySession, o.byKey = nil, nil
 	return active
 }

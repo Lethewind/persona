@@ -24,8 +24,8 @@ type pendingQueue struct {
 
 func (w *pendingQueue) ThreadSnapshot() (string, string, string) { return "thread", "turn", "" }
 func (w *pendingQueue) TurnStarted(string)                       { panic("unexpected start") }
-func (w *pendingQueue) CachedWant(string) ([]string, string, bool, *QueueRecovery) {
-	return nil, "", false, &w.recovery
+func (w *pendingQueue) DisplayedQueue() (string, *QueueRecovery) {
+	return CodexQueueRevision("thread", w.entries), &w.recovery
 }
 func (w *pendingQueue) RememberTexts(string, []string, string)    {}
 func (w *pendingQueue) EditState(string) (string, *QueueRecovery) { return w.pending, &w.recovery }

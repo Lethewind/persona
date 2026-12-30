@@ -34,6 +34,7 @@
 | [progressive-context-inspector](#progressive-context-inspector) | `P2` | `feature` | `gap` | `experiment` | `gap` | `gap` | `experiment` |
 | [persona-chat-total](#persona-chat-total) | `P2` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `experiment` |
 | [subscription-quota-account-label](#subscription-quota-account-label) | `P2` | `feature` | `experiment` | `experiment` | `gap` | `gap` | `experiment` |
+| [verified-queue-handoff](#verified-queue-handoff) | `P1` | `sync-fix` | `experiment` | `experiment` | `gap` | `gap` | `gap` |
 | [quiet-relay-deliver-now](#quiet-relay-deliver-now) | `P2` | `feature` | `experiment` | `experiment` | `experiment` | `gap` | `experiment` |
 | [park-watch-auto-approve](#park-watch-auto-approve) | `P2` | `feature` | `experiment` | `experiment` | `experiment` | `experiment` | `experiment` |
 | [task-dependencies-and-one-todo-home](#task-dependencies-and-one-todo-home) | `P1` | `sync-fix` | `gap` | `gap` | `gap` | `gap` | `experiment` |
@@ -411,7 +412,27 @@
 5. **Exit bar**: Verify and ship the server and Web change; add native secondary-label rendering or record a product decision.
 6. **Evidence**:
    - Issues: [#28999](https://github.com/nwverse/persona/issues/28999), [#30829](https://github.com/nwverse/persona/issues/30829)
-   - Paths: `server/internal/proto/usagewindows.go`, `server/internal/node/usagewindows_codex.go`, `integrations/antigravity/src/usage.ts`, `web/src/views/UsagePopover.tsx`, `harmony/entry/src/main/ets/core/SubscriptionQuota.ts`, `harmony/entry/src/main/ets/components/FoldInspectorPanel.ets`, `harmony/entry/src/main/ets/models/ResourcesModel.ets`, `harmony/entry/src/main/ets/models/MachineSubscriptionUsage.ets`, `harmony/entry/src/main/ets/components/MachineSubscriptionCards.ets`, `harmony/entry/src/main/ets/core/ResourcesCore.ts`, `harmony/entry/src/main/ets/components/ResourcesPage.ets`, `harmony/tests/subscription-usage.test.mjs`, `harmony/tests/overview-resources.test.mjs`, `docs/server/usage-windows.md`
+   - Paths: `server/internal/proto/usagewindows.go`, `server/internal/node/agentexec/usagequota/codex.go`, `integrations/antigravity/src/usage.ts`, `web/src/views/UsagePopover.tsx`, `harmony/entry/src/main/ets/core/SubscriptionQuota.ts`, `harmony/entry/src/main/ets/components/FoldInspectorPanel.ets`, `harmony/entry/src/main/ets/models/ResourcesModel.ets`, `harmony/entry/src/main/ets/models/MachineSubscriptionUsage.ets`, `harmony/entry/src/main/ets/components/MachineSubscriptionCards.ets`, `harmony/entry/src/main/ets/core/ResourcesCore.ts`, `harmony/entry/src/main/ets/components/ResourcesPage.ets`, `harmony/tests/subscription-usage.test.mjs`, `harmony/tests/overview-resources.test.mjs`, `docs/server/usage-windows.md`
+
+### verified-queue-handoff
+
+**Title:** Keep queued follow-ups through a temporary read failure · **Priority:** `P1` · **Kind:** `sync-fix`
+
+1. **Client changes** (`sync-fix`):
+   - Retain claimed queue receipts when capabilities.queue_unverified is true and hide stale actions until the next verified snapshot.
+   - Pass the displayed queue_revision as expected_queue_revision on Send now, including confirmation retries.
+2. **Impact**: A long turn can outlive the queue projection. A later submission can carry the same text as the one the owner saw.
+3. **Rollout**: Update Web and the node together. A guarded Codex node refreshes and refuses an unversioned Send now request.
+4. **Client status**:
+   - **Server** (`experiment`): Renew live projections, report uncertainty and compare a click with the ordered submission IDs under the write lock.
+   - **Web** (`experiment`): Preserve the displayed revision and keep claimed rows through an unverified full snapshot.
+   - **iOS** (`gap`): Verify native queue handoff and forward the displayed revision for Codex Send now.
+   - **Android** (`gap`): Verify native queue handoff and forward the displayed revision for Codex Send now.
+   - **Harmony** (`gap`): Verify native queue handoff and forward the displayed revision for Codex Send now.
+5. **Exit bar**: Verify that each client retains queued evidence through a failed read and refuses a changed head.
+6. **Evidence**:
+   - Issues: [#21867](https://github.com/nwverse/persona/issues/21867), [#40262](https://github.com/nwverse/persona/issues/40262)
+   - Paths: `server/internal/proto/codex.go`, `server/internal/node/codexqueue/renewal_test.go`, `web/src/views/chat/ChatView.queue-restore.test.tsx`, `web/src/views/chat/QueuePanel.send-now-background.test.tsx`
 
 ### quiet-relay-deliver-now
 

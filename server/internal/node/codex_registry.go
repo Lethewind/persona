@@ -906,6 +906,10 @@ func (p *codexRound) keepLiveRow(row proto.Session) {
 	if p == nil || p.unavailable[row.SessionID] {
 		return
 	}
+	// A pane's app-server overlay belongs to the current connection only.
+	if caps := row.Capabilities; caps != nil && caps.QueueSendNow != nil && *caps.QueueSendNow {
+		row.Queued = nil
+	}
 	p.liveRows[row.SessionID] = row
 }
 
@@ -1712,6 +1716,13 @@ func (n *Node) codexSessionsIn(seen map[string]bool, pass *listRound) []proto.Se
 		}
 		if !cdx.rowUnavailable(id) {
 			saved[id] = out[i]
+		}
+		// Keep only native observations in lastRows. Read the current owner's
+		// projection even on passes which could not access the home.
+		if out[i].SourceKind == "codex_app_server" {
+			if owner, t, err := n.codexOwner(id); err == nil && owner.spec.ID == out[i].SourceInstanceID {
+				owner.projectQueue(&out[i], t)
+			}
 		}
 	}
 	n.codices.publishQuestionSources(seq, cdx, saved, desktopAsks)

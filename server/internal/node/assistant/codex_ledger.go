@@ -43,7 +43,10 @@ func (c *CodexConn) Unanswered() []agentexec.CodexAsk {
 
 // HandedOver: the next node process has c's conversation, its unanswered requests included. Nothing of this process
 // answers for it any more.
-func (c *CodexConn) HandedOver() { c.ledger.gone.Store(true) }
+func (c *CodexConn) HandedOver() {
+	c.queueCache.Retire()
+	c.ledger.gone.Store(true)
+}
 
 // AskAgain asks an approval or question the earlier node process had not answered again, as Serve does, but waiting no
 // longer than its original expiry: the interaction id is derived from the request, so the hub sees the same card, and

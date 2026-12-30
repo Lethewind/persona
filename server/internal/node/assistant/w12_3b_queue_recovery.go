@@ -8,7 +8,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
@@ -144,7 +143,7 @@ func (m *QueueMove) reconcile(ctx context.Context, call CodexQueueCallFunc, entr
 }
 
 func (r *QueueRecovery) snapshot(ctx context.Context, call CodexQueueCallFunc, thread string) ([]string, []string, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, codexqueue.ListTimeout)
 	defer cancel()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -179,22 +178,60 @@ func QueueCall(call func(context.Context, string, any, any) error) CodexQueueCal
 	}
 }
 
-// RememberCodexQueue keeps what the app-server's queue of thread holds now under the conversation's own id: two Codex homes
-// may hold a thread of one id.
-func RememberCodexQueue[R any](ctx context.Context, cache *codexqueue.WireCache[R], r *QueueRecovery, call CodexQueueCallFunc, session agentexec.SessionID, thread string) {
-	texts, _, revision, err := r.snapshot(ctx, call, thread)
-	if err == nil {
-		cache.RememberRevision(string(session), texts, revision, time.Now())
+// The process table retires exactly the outgoing connection, even when
+// detach precedes process exit. Its replacement starts with a new cache.
+func (p *Process) retireQueue() {
+	if p != nil && p.cx != nil {
+		p.cx.queueCache.Retire()
 	}
 }
 
-// RefreshCodexQueue reads the queue again for the same cache entry, in the background.
-func RefreshCodexQueue[R any](cache *codexqueue.WireCache[R], remote R, session agentexec.SessionID, thread string, read func(R) (*QueueRecovery, CodexQueueCallFunc), notify func()) {
-	cache.RefreshRevision(string(session), remote, func(remote R, _ string) ([]string, []string, string, error) {
-		r, call := read(remote)
-		defer r.Begin()()
-		return r.snapshot(context.Background(), call, thread)
-	}, func(R, []string) { notify() })
+func (c *CodexConn) RememberQueue(ctx context.Context, thread string) {
+	texts, _, revision, err := c.queueRecovery.snapshot(ctx, QueueCall(c.Call), thread)
+	if err == nil {
+		c.RememberQueueSnapshot(texts, revision, time.Now())
+	}
+}
+
+// RefreshQueue serializes notification-driven edit recovery with user actions.
+func (c *CodexConn) RefreshQueue(thread string, notify func()) {
+	c.queueCache.RefreshRevision(string(c.p.Identity().ID), c, func(c *CodexConn, _ string) ([]string, []string, string, error) {
+		defer c.queueRecovery.Begin()()
+		if current, _, open := c.Usable(); !open || current != thread || !c.p.Attributable() || c.p.Stopped() {
+			return nil, nil, "", context.Canceled
+		}
+		return c.queueRecovery.snapshot(context.Background(), QueueCall(c.Call), thread)
+	}, func(*CodexConn, []string, bool) { notify() })
+}
+
+// ProjectCodexQueue keeps the full text and submission revision together until
+// display. A list pass can verify a quiet queue, but must never repair an edit.
+func (c *CodexConn) ProjectCodexQueue(session, thread string, ttl time.Duration, notify func()) ([]string, string, bool) {
+	p := c.Process()
+	live := func() bool {
+		current, _, open := c.Usable()
+		return open && current == thread && p.Attributable() && !p.Stopped() && string(p.Identity().ID) == session
+	}
+	if !live() {
+		return nil, "", false
+	}
+	texts, revision, unknown := c.queueCache.Project(session, ttl, false, func() ([]string, []string, string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), codexqueue.ListTimeout)
+		defer cancel()
+		defer c.queueRecovery.Begin()()
+		if ctx.Err() != nil || !live() {
+			return nil, nil, "", context.Canceled
+		}
+		entries, err := ListCodexQueue(ctx, QueueCall(c.Call), thread)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if ctx.Err() != nil || !live() {
+			return nil, nil, "", context.Canceled
+		}
+		return ListedCodexQueueTexts(entries), nil, CodexQueueRevision(thread, entries), nil
+	}, func([]string, bool) { notify() })
+	return codexqueue.DisplayTexts(texts), revision, unknown
 }
 
 // prepareSend runs under Begin. A pending delete can still land after

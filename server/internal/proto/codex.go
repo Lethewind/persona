@@ -94,8 +94,10 @@ type SessionCapabilities struct {
 	// QueueExpected: session.queue.edit compares expected_queue with the queue under the lock it edits it with, and
 	// refuses with queue_changed. Absent, a message that arrives with the edit can be dropped by its keep list.
 	QueueExpected bool `json:"queue_expected,omitempty"`
-	// QueueRevision binds an edit to the ordered submissions displayed in this row.
+	// QueueRevision binds an edit or Send now to the ordered submissions displayed in this row.
 	QueueRevision string `json:"queue_revision,omitempty"`
+	// QueueUnverified distinguishes a failed read from an authoritative dequeue.
+	QueueUnverified bool `json:"queue_unverified,omitempty"`
 	// Takeover is advertised for eligible local, read-only Codex CLI and idle unowned Codex App threads.
 	Takeover *CodexTakeover `json:"takeover,omitempty"`
 	// ClaudeTakeover is the opt-in for the signed-in device's Claude takeover route. Older peers omit it.

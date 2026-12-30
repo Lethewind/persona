@@ -145,7 +145,7 @@ func TestCodexSendNowScansEveryQueuePageBeforeUnique(t *testing.T) {
 			return map[string]any{"data": []any{queued("first", "same queued text")}, "nextCursor": "page2"}, nil
 		},
 	}}
-	_, err := NewThread(w.call, "thread-1").Steer(t.Context(), "", "review-turn", notTaken(t))
+	_, err := NewThread(w.call, "thread-1").Steer(t.Context(), displayedRevision("first", "duplicate"), "review-turn", notTaken(t))
 	if refusedAs(err) != "send_now_unrecognized" {
 		t.Fatalf("a duplicate on another page must refuse: %v", err)
 	}
@@ -189,8 +189,8 @@ func TestCodexSendNowPaginatesThenSteersAndDeletesUnique(t *testing.T) {
 			return map[string]any{"turnId": "review-turn"}, nil
 		},
 	}
-	left, err := NewThread(w.call, "thread-1").Steer(t.Context(), "", "review-turn", func(id string) { order = append(order, "took "+id) })
-	if err != nil || !slices.Equal(left, []string{"second page unrelated"}) {
+	left, err := NewThread(w.call, "thread-1").Steer(t.Context(), displayedRevision("q1", "q2"), "review-turn", func(id string) { order = append(order, "took "+id) })
+	if err != nil || len(left) != 1 || left[0].Text() != "second page unrelated" {
 		t.Fatalf("left %v: %v", left, err)
 	}
 	if want := []string{"steer", "took client-q1", "delete"}; !slices.Equal(order, want) {
@@ -209,7 +209,7 @@ func TestCodexSendNowInDoubtWhenTheEntryStays(t *testing.T) {
 				"thread/queue/list":   func(map[string]any) (any, error) { return map[string]any{"data": []any{queued("q1", "one")}}, nil },
 				"thread/queue/delete": del,
 			}}
-			_, err := NewThread(w.call, "thread-1").Steer(t.Context(), "one", "review-turn", func(string) {})
+			_, err := NewThread(w.call, "thread-1").Steer(t.Context(), displayedRevision("q1"), "review-turn", func(string) {})
 			var re *rpc.Error
 			if !errors.As(err, &re) || re.Code != "send_now_in_doubt" || string(re.Data) != `{"delivered":"unknown"}` || strings.Contains(re.Message, "-32000") {
 				t.Fatalf("got %v", err)
@@ -227,7 +227,7 @@ func TestCodexSendNowRefusesEntryWithNonTextInput(t *testing.T) {
 			return map[string]any{"data": []any{withPicture("media1", "look at this")}}, nil
 		},
 	}}
-	_, err := NewThread(w.call, "thread-1").Steer(t.Context(), "", "review-turn", notTaken(t))
+	_, err := NewThread(w.call, "thread-1").Steer(t.Context(), displayedRevision("media1"), "review-turn", notTaken(t))
 	if refusedAs(err) != "send_now_unsupported" || w.count("turn/steer") != 0 || w.count("thread/queue/delete") != 0 {
 		t.Fatalf("asked %v: %v", w.asked, err)
 	}
@@ -251,7 +251,7 @@ func TestCodexSendNowStartsPausedQueueAfterInterrupt(t *testing.T) {
 		},
 	}}
 	var turns []string
-	left, err := NewThread(w.call, "thread-1").Start(t.Context(), "", func(_, turn string) { turns = append(turns, turn) })
+	left, err := NewThread(w.call, "thread-1").Start(t.Context(), displayedRevision("q-media"), func(_, turn string) { turns = append(turns, turn) })
 	if err != nil || len(left) != 0 || !slices.Equal(turns, []string{"t-next"}) {
 		t.Fatalf("left %v, started %v: %v", left, turns, err)
 	}
@@ -290,7 +290,7 @@ func TestRapidPlanSteer(t *testing.T) {
 			if err == nil || err.Code != "send_now_unsupported" {
 				rt.Fatalf("want send_now_unsupported, got %v", err)
 			}
-		case matches == 1:
+		case matches == 1 && entries[0].HasID() && entries[0].Text() == want:
 			if err != nil || got.Text() != want || !got.HasID() {
 				rt.Fatalf("got %+v, %v", got, err)
 			}
@@ -336,4 +336,43 @@ func TestRapidEditRemovesTheOneNotKept(t *testing.T) {
 			rt.Fatalf("a picture would be lost: %v", err)
 		}
 	})
+}
+
+func displayedRevision(ids ...string) string {
+	var entries []Entry
+	for _, id := range ids {
+		entries = append(entries, NewTextEntry(id, "visible"))
+	}
+	return Revision("thread-1", entries)
+}
+
+func TestSendNowRequiresDisplayedFirstSubmission(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		for name, data := range map[string][]any{
+			"same text":        {queued("b", "same")},
+			"inserted":         {queued("b", "other"), queued("a", "same")},
+			"missing id":       {queued("", "same")},
+			"missing revision": {queued("a", "same")},
+		} {
+			t.Run(name, func(t *testing.T) {
+				w := &queueWire{answers: map[string]func(map[string]any) (any, error){
+					"thread/queue/list": func(map[string]any) (any, error) { return map[string]any{"data": data}, nil },
+				}}
+				q := NewThread(w.call, "thread-1")
+				rev := displayedRevision("a")
+				if name == "missing revision" {
+					rev = ""
+				}
+				var err error
+				if paused {
+					_, err = q.Start(t.Context(), rev, func(string, string) { t.Fatal("started") })
+				} else {
+					_, err = q.Steer(t.Context(), rev, "turn", notTaken(t))
+				}
+				if refusedAs(err) != "send_now_unrecognized" || w.count("thread/queue/list") != 1 || len(w.asked) != 1 {
+					t.Fatalf("paused=%t calls=%v err=%v", paused, w.asked, err)
+				}
+			})
+		}
+	}
 }

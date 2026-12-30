@@ -72,6 +72,22 @@ describe("Send now behind background work", () => {
     expect(notify.mock.calls.filter(([, tone]) => tone === "error")).toEqual([]);
   });
 
+  it("pins both requests to the displayed revision when the head changes during confirmation", async () => {
+    let confirm!: (ok: boolean) => void;
+    vi.mocked(api).mockRejectedValueOnce(refused()).mockResolvedValue({});
+    mocks.ask.mockImplementationOnce(() => new Promise<boolean>((resolve) => { confirm = resolve; }));
+    const row = (revision: string) => ({ ...agy, agent: "codex", assistant: true, capabilities: { ...agy.capabilities, queue_revision: revision } } as Session);
+    await draw(row("first"));
+    await sendNow();
+    await settle();
+    await draw(row("replacement"));
+    await act(async () => confirm(true));
+    expect(calls()).toEqual([
+      ["/sessions/m/s/queue/send-now", { expected_queue_revision: "first" }],
+      ["/sessions/m/s/queue/send-now", { expected_queue_revision: "first", stop_background: true }],
+    ]);
+  });
+
   it("keeps the message queued when the owner declines", async () => {
     vi.mocked(api).mockRejectedValueOnce(refused());
     mocks.ask.mockResolvedValue(false);

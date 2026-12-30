@@ -725,7 +725,7 @@ func TestCodexStartAndTurns(t *testing.T) {
 	f.results["thread/start"] = map[string]any{"thread": map[string]any{"id": testThread, "path": rollout}}
 	f.results["turn/start"] = map[string]any{"turn": map[string]any{"id": "turn-1", "status": "inProgress"}}
 
-	ctx := context.Background()
+	ctx, queued := withSendQueued(t.Context())
 	if err := n.openAssistantCodex(ctx, c, "", cwd, false); err != nil {
 		t.Fatal(err)
 	}
@@ -754,8 +754,8 @@ func TestCodexStartAndTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	ts := f.sent("turn/start")
-	if len(ts) != 1 {
-		t.Fatalf("turn/start sent %d times", len(ts))
+	if *queued || len(ts) != 1 {
+		t.Fatalf("turn/start sent %d times, queued=%t", len(ts), *queued)
 	}
 	var turn map[string]any
 	_ = json.Unmarshal(ts[0].Params, &turn)
@@ -782,8 +782,8 @@ func TestCodexStartAndTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := f.sent("turn/steer")
-	if len(st) != 1 || !strings.Contains(string(st[0].Params), `"expectedTurnId":"turn-1"`) || len(f.sent("turn/start")) != 1 {
-		t.Fatalf("steer: %v, starts %d", st, len(f.sent("turn/start")))
+	if *queued || len(st) != 1 || !strings.Contains(string(st[0].Params), `"expectedTurnId":"turn-1"`) || len(f.sent("turn/start")) != 1 {
+		t.Fatalf("steer: %v, starts %d, queued=%t", st, len(f.sent("turn/start")), *queued)
 	}
 
 	// Stop interrupts the turn instead of killing the process.

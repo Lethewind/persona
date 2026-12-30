@@ -147,6 +147,7 @@ func (c *CodexConn) ThreadGone(thread string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if thread != "" && thread == c.threadID {
+		c.queueCache.Retire()
 		c.policy = nodekit.CodexPolicy{}
 		c.permissions.Invalidate()
 	}

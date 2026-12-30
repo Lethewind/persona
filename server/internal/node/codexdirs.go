@@ -148,6 +148,7 @@ func (n *Node) removeCodexHomesLocked(shouldRemove func(string) bool) ([]string,
 		}
 		homes = append(homes, c.spec.Home)
 		closed = append(closed, c)
+		c.queues.Retire()
 		delete(r.remotes, id)
 		r.retryBook.Forget(id)
 		delete(r.remoteDiags, c.spec.Endpoint)

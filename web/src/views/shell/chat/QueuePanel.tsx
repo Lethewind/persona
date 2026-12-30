@@ -187,7 +187,7 @@ type QueueEditOutcome =
 function QueuePanelBody({
   session,
   draftKey,
-  canEdit,
+  canEdit: allowEdit,
   persona,
   pending = [],
   optimistic: local = [],
@@ -214,6 +214,7 @@ function QueuePanelBody({
   onCopyCommand,
   sessionGen,
 }: QueuePanelProps & { sessionGen: RefObject<number> }) {
+  const canEdit = allowEdit && !session.capabilities?.queue_unverified;
   const queued = useMemo(() => session.queued ?? [], [session.queued]);
   const { rows: confirmed, accepted, planEdit, preview, staleShape } = useQueueEntries(session, pending, memory, onAccepted);
   const optimistic = local.filter((p) => !accepted.includes(p.id));
@@ -739,13 +740,14 @@ function QueuePanelBody({
     const targetSid = session.session_id;
     const targetManager = session.manager;
     const targetSendNow = onSendNow;
+    const revision = session.capabilities?.queue_revision;
     const targetAgent = agent;
     const affected = (r: Row) => sendsOne ? r === nextInput : canSend(r);
     const mine = { order: identity.filter((i) => !affected(ownRows[i])), queue: queueKey };
     void run(row.id, async (ctx) => {
       try {
         if (targetSendNow) await targetSendNow();
-        else if (!await sendQueuedNow(targetMid, targetSid, targetManager)) return false; // kept queued behind the background work
+        else if (!await sendQueuedNow(targetMid, targetSid, targetManager, revision)) return false; // kept queued behind the background work
       } catch (e) {
         ctx.notifyIfSameSession(t("chat-queuepanel.send_now_failed", { error: errorText(e) }), "error");
         return false;

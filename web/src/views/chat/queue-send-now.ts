@@ -31,7 +31,7 @@ export async function readQueueSession(mid: string, sid: string, manager?: strin
 }
 
 /** Clear phantom rows after nothing_queued without masking the original error (#33727). */
-async function reconcileAfterNothingQueued(mid: string, sid: string, manager?: string): Promise<void> {
+async function reconcileAfterQueueChange(mid: string, sid: string, manager?: string): Promise<void> {
   const row = await readQueueSession(mid, sid, manager);
   if (row) upsertSession(row);
 }
@@ -39,14 +39,16 @@ async function reconcileAfterNothingQueued(mid: string, sid: string, manager?: s
 /** Sends the queue's head now. When background work holds it back, asks whether to stop that work and send; false
  *  when the owner keeps it queued instead. On `nothing_queued`, refreshes the authoritative session row before
  *  rethrowing so stale queued entries clear immediately. Any other failure is thrown. */
-export async function sendQueuedNow(mid: string, sid: string, manager?: string): Promise<boolean> {
+export async function sendQueuedNow(mid: string, sid: string, manager?: string, revision?: string): Promise<boolean> {
+  // Keep the click's identity across the background-confirmation dialog.
+  const expected = revision ? { expected_queue_revision: revision } : {};
   const path = `${sessionPath(mid, sid)}/queue/send-now`;
   try {
-    await api(path, { method: "POST", json: {} });
+    await api(path, { method: "POST", json: expected });
     return true;
   } catch (e) {
-    if (e instanceof ApiError && e.code === "nothing_queued") {
-      await reconcileAfterNothingQueued(mid, sid, manager);
+    if (e instanceof ApiError && (e.code === "nothing_queued" || e.code === "send_now_unrecognized")) {
+      await reconcileAfterQueueChange(mid, sid, manager);
       throw e;
     }
     if (!(e instanceof ApiError) || e.body.reason !== "background_tasks") throw e;
@@ -57,10 +59,10 @@ export async function sendQueuedNow(mid: string, sid: string, manager?: string):
     });
     if (ok) {
       try {
-        await api(path, { method: "POST", json: { stop_background: true } });
+        await api(path, { method: "POST", json: { ...expected, stop_background: true } });
       } catch (stopErr) {
-        if (stopErr instanceof ApiError && stopErr.code === "nothing_queued") {
-          await reconcileAfterNothingQueued(mid, sid, manager);
+        if (stopErr instanceof ApiError && (stopErr.code === "nothing_queued" || stopErr.code === "send_now_unrecognized")) {
+          await reconcileAfterQueueChange(mid, sid, manager);
         }
         throw stopErr;
       }

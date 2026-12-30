@@ -122,6 +122,16 @@ func (l *Deliveries) OnceReplacing(id string, previous *Receipt, send func() err
 	return err
 }
 
+// SendOnce preserves the original session.send receipt for concurrent and
+// later retries, including retries replacing an echo-checked attempt.
+func (l *Deliveries) SendOnce(ctx context.Context, id string, previous *Receipt, send func(context.Context) error) (QueueReceipt, error) {
+	return l.once(id, previous, sentTTL, func() (QueueReceipt, error) {
+		ctx, receipt := WithQueueReceipt(ctx)
+		err := send(ctx)
+		return *receipt, err
+	})
+}
+
 // OnceQueued returns the original receipt even when another caller performed the send, Replayed when this call
 // sent nothing.
 func (l *Deliveries) OnceQueued(id string, send func() (QueueReceipt, error)) (QueueReceipt, error) {

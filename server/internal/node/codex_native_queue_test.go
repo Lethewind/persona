@@ -71,8 +71,8 @@ func TestCodexNativeQueueSurvivesUnavailableHomeAndRefresh(t *testing.T) {
 	home := realPath(t.TempDir())
 	n.configureCodex(proto.CodexConfig{Homes: []string{home}})
 	path := realPath(writeAppRollout(t, home, remoteRaw, t.TempDir(), time.Now()))
-	n.registerCodex(home, remoteRaw, path)
-	connectRemoteFixture(t, n, home, "refresh-owner", remoteRaw)
+	id := n.registerCodex(home, remoteRaw, path)
+	_, owner := connectRemoteFixture(t, n, home, "refresh-owner", remoteRaw)
 	db := filepath.Join(home, "queue_1.sqlite")
 	write := func(query string) {
 		t.Helper()
@@ -137,6 +137,12 @@ func TestCodexNativeQueueSurvivesUnavailableHomeAndRefresh(t *testing.T) {
 	n.codices.index.mu.Unlock()
 	unavailable = false
 	read(nil)
+
+	owner.queues.RememberRevision(id, queued, "r1", time.Now())
+	read(queued)
+	if saved, ok := n.lastCodexRow(id); !ok || len(saved.Queued) != 0 || saved.Capabilities.QueueRevision != "" {
+		t.Fatal("a connection's queue escaped into the native fallback")
+	}
 }
 
 func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
@@ -175,7 +181,7 @@ func TestCodexQueueExternalDeleteMarksWithdrawnAndFreesEcho(t *testing.T) {
 	_ = f.Close()
 	sql("DELETE FROM queued_items")
 	_ = n.codexSessions(map[string]bool{})
-	waitNodeCond(t, "deleted queued ID withdrawn", func() bool {
+	waitFor(t, "deleted queued ID withdrawn", func() bool {
 		return reflect.DeepEqual(n.withdrawnQueuedIDs(sid), []wireids.ClientMsgID{cidDeleted})
 	})
 	// Verify session projection carries withdrawn_queued_ids and skips withdrawn echo on a later same-text send.
@@ -280,7 +286,7 @@ func TestMarkCodexQueuedConsumedClearsDurableEchoWithdrawal(t *testing.T) {
 	if got := n.echoes.withdrawnQueuedMap("s1", time.Now(), 20*time.Minute); len(got) != 0 {
 		t.Fatalf("withdrawnQueuedMap leaked consumed item: %v", got)
 	}
-	waitNodeCond(t, "both echo notifications", func() bool { return len(hub.got()) == 2 })
+	waitFor(t, "both echo notifications", func() bool { return len(hub.got()) == 2 })
 	last := hub.got()[1]
 	if !last.Withdrawn.IsZero() || last.Consumed.IsZero() {
 		t.Fatalf("last echo notification = %+v, want consumed superseding withdrawal", last)
@@ -310,7 +316,7 @@ func TestMarkCodexQueuedWithdrawnFencedByCommitCallback(t *testing.T) {
 		t.Fatalf("rejected commit polluted echo record: %+v", rec)
 	}
 	n.notifyEcho(echoRecord{SessionID: "s1", ClientMsgID: "after"}) // in order: whatever came before it has arrived too
-	waitNodeCond(t, "the later notification", func() bool { return len(hub.got()) > 0 })
+	waitFor(t, "the later notification", func() bool { return len(hub.got()) > 0 })
 	if got := hub.got(); len(got) != 1 || got[0].ClientMsgID != "after" {
 		t.Fatalf("rejected commit emitted echo notifications: %+v", got)
 	}

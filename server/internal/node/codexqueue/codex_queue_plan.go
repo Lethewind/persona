@@ -52,36 +52,28 @@ func planCodexQueuedEntry[T codexSubmission](want string, entries []T, requireTe
 	if len(entries) == 0 {
 		return zero, &rpc.Error{Code: "send_now_unsupported", Message: "This Codex surface keeps its queue in the terminal, so Persona cannot send it now without risking a duplicate."}
 	}
-	var matches []T
-	for _, e := range entries {
-		if !e.HasID() {
-			continue
-		}
-		if codexQueueTextMatches(want, e.Text()) {
-			matches = append(matches, e)
+	if !entries[0].HasID() || !codexQueueTextMatches(want, entries[0].Text()) {
+		return zero, &rpc.Error{Code: "send_now_unrecognized", Message: "The displayed message is no longer first in the Codex queue."}
+	}
+	for _, other := range entries[1:] {
+		if other.HasID() && codexQueueTextMatches(want, other.Text()) {
+			return zero, &rpc.Error{Code: "send_now_unrecognized", Message: "Several identical Codex messages are queued; Persona cannot tell which one to send now."}
 		}
 	}
-	switch len(matches) {
-	case 1:
-		entry := matches[0]
-		if requireTextOnly {
-			// The steer carries the entry's preserved input items when it can
-			// validate them; otherwise fall back to the text-only guard so a
-			// caller that reconstructs just text never silently drops items.
-			if steerable, ok := any(entry).(codexSteerInput); ok {
-				if perr := steerable.SteerInputsValid(); perr != nil {
-					return zero, perr
-				}
-			} else if !entry.TextOnly() {
-				return zero, &rpc.Error{Code: "send_now_unsupported", Message: "The queued Codex entry carries an attachment or non-text input, so Persona cannot safely send only its text and remove it."}
+	entry := entries[0]
+	if requireTextOnly {
+		// The steer carries the entry's preserved input items when it can
+		// validate them; otherwise fall back to the text-only guard so a
+		// caller that reconstructs just text never silently drops items.
+		if steerable, ok := any(entry).(codexSteerInput); ok {
+			if perr := steerable.SteerInputsValid(); perr != nil {
+				return zero, perr
 			}
+		} else if !entry.TextOnly() {
+			return zero, &rpc.Error{Code: "send_now_unsupported", Message: "The queued Codex entry carries an attachment or non-text input, so Persona cannot safely send only its text and remove it."}
 		}
-		return entry, nil
-	case 0:
-		return zero, &rpc.Error{Code: "send_now_unrecognized", Message: "The queued Codex message is not in its app-server queue, so it cannot be sent safely."}
-	default:
-		return zero, &rpc.Error{Code: "send_now_unrecognized", Message: "Several identical Codex messages are queued; Persona cannot tell which one to send now."}
 	}
+	return entry, nil
 }
 
 // codexQueueTextMatches compares the queue text Persona projected (parsed from the screen

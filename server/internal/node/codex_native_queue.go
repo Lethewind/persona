@@ -140,7 +140,7 @@ func (n *Node) codexQueuedInTranscript(sessionID, clientID string) (inTranscript
 func (n *Node) codexStillQueued(gone codexqueue.Candidate) (inQueue, readable bool) {
 	if gone.Source() == codexqueue.SourceWire {
 		if c, t, err := n.codexOwner(gone.SessionID()); err == nil && c.wire != nil && t.id != "" {
-			_, clientIDs, err := listCodexQueueSnapshot(c, t.id)
+			_, clientIDs, _, err := codexqueue.NewThread(c.wire.Call, t.id).Snapshot(c.ctx)
 			return err == nil && codexqueue.ContainsClientID(clientIDs, gone.ClientMsgID()), err == nil
 		}
 	}

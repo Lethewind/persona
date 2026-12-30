@@ -1154,7 +1154,8 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
   const ownQueued = useMemo(() => ownQueuedSlice({ queued, queued_relayed }), [queued, queued_relayed]);
   const withdrawnQueuedIds = session?.withdrawn_queued_ids;
   const hydrating = Boolean(session?.source_kind && session.capabilities?.send === undefined && !detail.ready && !detail.legacy && !detailMissing);
-  const summarySessionRow = Boolean(session && typeof session.waiting === "boolean");
+  const queueUnverified = session?.capabilities?.queue_unverified === true;
+  const incompleteQueue = queueUnverified || typeof session?.waiting === "boolean";
   const queueSnapshotAuthoritative = isAuthoritativeQueueSnapshot(session, {
     online,
     noRow,
@@ -1167,8 +1168,8 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
   });
   const [visitPending, setVisitPending] = useState<Pending[]>([]);
   const { optimisticQueue: sendingQueue, shownPending: normalPending, inQueueIds: inQueue, expiringPending } = useMemo(
-    () => partitionPendingForRender(pending, ownQueued, state, withdrawnQueuedIds, summarySessionRow),
-    [pending, ownQueued, state, withdrawnQueuedIds, summarySessionRow],
+    () => partitionPendingForRender(pending, ownQueued, state, withdrawnQueuedIds, incompleteQueue),
+    [pending, ownQueued, state, withdrawnQueuedIds, incompleteQueue],
   );
   const shownPending = ephemeral ? visitPending : normalPending;
   const draftKey = ephemeral?.draftKey ?? `${mid}/${sid}`;
@@ -2313,9 +2314,9 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
   }, [withdrawnQueuedIds, mid, sid, ownOutbox, recoveryScope]);
   useLayoutEffect(() => {
     const now = Date.now();
-    const { promotedIds } = promoteDequeuedToHandoff(pending, ownQueued, now, withdrawnQueuedIds, summarySessionRow);
+    const { promotedIds } = promoteDequeuedToHandoff(pending, ownQueued, now, withdrawnQueuedIds, incompleteQueue);
     if (!promotedIds.length) return;
-    setPending((ps) => promoteDequeuedToHandoff(ps, ownQueued, now, withdrawnQueuedIds, summarySessionRow).nextPending);
+    setPending((ps) => promoteDequeuedToHandoff(ps, ownQueued, now, withdrawnQueuedIds, incompleteQueue).nextPending);
     const key = outboxKey(mid, sid);
     const echoes: (() => boolean)[] = [];
     for (const id of promotedIds) {
@@ -2326,7 +2327,7 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
     }
     if (echoes.length) live.catchUp?.(() => echoes.every((echoed) => echoed()), { canRead: () => true });
     if (atEnd.current) follow(true);
-  }, [pending, ownQueued, withdrawnQueuedIds, summarySessionRow, mid, sid, follow, live.catchUp]);
+  }, [pending, ownQueued, withdrawnQueuedIds, incompleteQueue, mid, sid, follow, live.catchUp]);
 
   // Authoritative dequeue of restored confirmed-queued outbox entries (#44284): hand off cleanly without waiting on a
   // stale send timestamp when the turn is still running, or trigger immediate receipt/transcript reconciliation when idle.
@@ -2365,7 +2366,7 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
     if (queueReconcileWait.current.key !== draftKey) {
       queueReconcileWait.current = { key: draftKey, wait: resetQueueRestoreWait() };
     }
-    if (!unverifiedRestored.length) {
+    if (!unverifiedRestored.length || (queueUnverified && !terminalDeleted)) {
       queueReconcileWait.current.wait = resetQueueRestoreWait();
       return;
     }
@@ -2405,7 +2406,7 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
     }
     return () => { for (const timer of timers) clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- bounded timers follow the active unverified id set and connectivity
-  }, [draftKey, unverifiedRestoredKey, terminalDeleted, online, queueSnapshotAuthoritative, mid, sid, retryDetail, live.catchUp]);
+  }, [draftKey, unverifiedRestoredKey, terminalDeleted, queueUnverified, online, queueSnapshotAuthoritative, mid, sid, retryDetail, live.catchUp]);
   const dragging = useRef(false);
   const pointerButtons = useRef<number | undefined>(undefined);
   const firstLiveSeq = earlier.liveItems[0]?.seq ?? Infinity;
@@ -3712,11 +3713,11 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
   const sendQueueNow = useCallback(async () => {
     try {
       const { sendQueuedNow } = await import("../../chat/queue-send-now");
-      await sendQueuedNow(mid, sid, session?.manager);
+      await sendQueuedNow(mid, sid, session?.manager, session?.capabilities?.queue_revision);
     } catch (e) {
       toast(t("chat-chatview.send_now_failed", { error: errorText(e) }), "error");
     }
-  }, [mid, sid, session?.manager]);
+  }, [mid, sid, session?.manager, session?.capabilities?.queue_revision]);
   // Once the hub says the turn is over, four kinds of background work draw the last exchange finished (its work folded,
   // any run's card inside it) instead of keeping the turn's "Working…" clock going: first a workflow (#3434), then
   // background subagents (#5030), commands that only wait (#6045), and finally a real background command or Monitor
@@ -7001,7 +7002,7 @@ function ActiveChatView({ mid, sid, ephemeral, assistant, assistantManager, star
               canSteer={canSteer}
               followUpMode={followUpMode}
               onSend={send}
-              onSendNow={!followUpSafetyGuarded && unverifiedRestored.length === 0 && session && (session.capabilities?.queue_send_now ?? (assistant || (((session.agent === "claude" || session.agent === "agy" || session.agent === "codex")) && session.source_kind !== "runtime"))) ? sendQueueNow : undefined}
+              onSendNow={!followUpSafetyGuarded && !queueUnverified && unverifiedRestored.length === 0 && session && (session.capabilities?.queue_send_now ?? (assistant || (((session.agent === "claude" || session.agent === "agy" || session.agent === "codex")) && session.source_kind !== "runtime"))) ? sendQueueNow : undefined}
               disabled={composerDisabled}
               keepDraftFocus={holdDraftFocus && composerDisabled}
               footer={holdReadOnlyReason}

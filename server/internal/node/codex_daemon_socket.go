@@ -64,6 +64,7 @@ func (n *Node) healCodexDaemonSocket(ctx context.Context, home string) error {
 			for id, c := range r.remotes {
 				if canonicalCodexHome(c.spec.Home, n.home) == canon {
 					remotes = append(remotes, c)
+					c.queues.Retire()
 					delete(r.remotes, id)
 					r.retryBook.Forget(id)
 				}

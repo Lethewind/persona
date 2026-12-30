@@ -95,7 +95,7 @@ func TestCodexTerminalQueueHelperAddsPersistentQueueAndProjects(t *testing.T) {
 		t.Fatalf("expected one queue/add with the marker, got %v", adds)
 	}
 	// The immediate append in the queue/add success path projects the row at once.
-	if got := n.codexQueuedTexts(id); len(got) == 0 || got[len(got)-1] != "terminal marker" {
+	if got := c.cachedTexts(id); len(got) == 0 || got[len(got)-1] != "terminal marker" {
 		t.Fatalf("queue/add must warm the projection cache, got %v", got)
 	}
 	if err := n.send(ctx, id, "course correction", nil, sendOpts{Steer: true}); err != nil || f.count("turn/steer") != 1 || f.count("thread/queue/add") != 1 {

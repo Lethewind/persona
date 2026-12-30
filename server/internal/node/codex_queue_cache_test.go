@@ -4,6 +4,7 @@ package node
 
 import (
 	"reflect"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,22 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func activeCodexQueueRefreshDone(n *Node, threadID string) <-chan struct{} {
-	return n.codexQueues.ActiveRefreshDone(threadID)
-}
-
-func waitCodexQueueRefreshDone(t *testing.T, done <-chan struct{}) {
-	t.Helper()
-	if done == nil {
-		return
-	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("timed out waiting for codex queue refresh goroutine to exit")
-	}
-}
 
 func TestCodexQueueRefreshCoalescesBurstAndRepollsOnce(t *testing.T) {
 	n := remoteTestNode(t)
@@ -50,39 +35,39 @@ func TestCodexQueueRefreshCoalescesBurstAndRepollsOnce(t *testing.T) {
 			<-release1
 			return map[string]any{"data": []any{queuedEntryFixture("q1", "stale-v1")}}, true
 		}
-		if nCall == 2 && len(n.codexQueuedTexts(id)) > 0 {
+		if nCall == 2 && len(c.cachedTexts(id)) > 0 {
 			staleVisibleDuringRepoll.Store(true)
 		}
 		return map[string]any{"data": []any{queuedEntryFixture("q2", "fresh-v2")}}, true
 	}
 	f.mu.Unlock()
 
-	n.refreshCodexQueueFromWire(c, remoteRaw)
+	c.refreshTestQueue()
 	<-started1
-	done := activeCodexQueueRefreshDone(n, id)
+	done := c.queues.ActiveRefreshDone(id)
 	if done == nil {
 		t.Fatal("expected active refresh state while list RPC is in flight")
 	}
 
 	// Burst of refresh triggers while call #1 is in flight must coalesce into a single repoll.
-	n.refreshCodexQueueFromWire(c, remoteRaw)
-	n.refreshCodexQueueFromWire(c, remoteRaw)
-	n.refreshCodexQueueFromWire(c, remoteRaw)
+	c.refreshTestQueue()
+	c.refreshTestQueue()
+	c.refreshTestQueue()
 
 	close(release1)
-	waitCodexQueueRefreshDone(t, done)
+	awaitCodexTaskSync(t, done)
 
 	if staleVisibleDuringRepoll.Load() {
 		t.Fatal("invalidated pre-repoll snapshot must not be committed before repoll finishes")
 	}
 	want := []string{"fresh-v2"}
-	if got := n.codexQueuedTexts(id); !reflect.DeepEqual(got, want) {
+	if got := c.cachedTexts(id); !reflect.DeepEqual(got, want) {
 		t.Fatalf("queue projection = %v, want %v", got, want)
 	}
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("expected 1 initial + 1 coalesced repoll list RPC, got %d", got)
 	}
-	if activeCodexQueueRefreshDone(n, id) != nil {
+	if c.queues.ActiveRefreshDone(id) != nil {
 		t.Fatal("refreshing entry must be cleared after completion")
 	}
 }
@@ -108,14 +93,17 @@ func TestCodexQueueRefreshCancelsWhenRemoteCloses(t *testing.T) {
 	}
 	f.mu.Unlock()
 
-	n.refreshCodexQueueFromWire(c, remoteRaw)
+	c.refreshTestQueue()
 	<-started
-	done := activeCodexQueueRefreshDone(n, id)
+	done := c.queues.ActiveRefreshDone(id)
+	if done == nil {
+		t.Fatal("no active refresh")
+	}
 
 	// Closing the remote cancels c.ctx; the refresh must exit immediately rather than waiting 8s.
 	c.close()
-	waitCodexQueueRefreshDone(t, done)
-	if activeCodexQueueRefreshDone(n, id) != nil {
+	awaitCodexTaskSync(t, done)
+	if c.queues.ActiveRefreshDone(id) != nil {
 		t.Fatal("refreshing entry must be cleared after cancellation")
 	}
 }
@@ -142,17 +130,91 @@ func TestCodexQueueTextsStayWithTheirHome(t *testing.T) {
 	second, secondID := serve("two", "waits in the second")
 
 	first.message(agentexec.CodexMessage{Method: "thread/queue/changed", Params: agentexec.CodexPayload(`{"threadId":"` + remoteRaw + `"}`)})
-	waitNodeCond(t, "the first queue", func() bool { return len(row(firstID)) > 0 })
+	waitFor(t, "the first queue", func() bool { return len(row(firstID)) > 0 })
 	if got := row(secondID); len(got) != 0 {
 		t.Fatalf("the second home's session shows %q", got)
 	}
-	n.refreshCodexQueueFromWire(second, remoteRaw)
-	waitNodeCond(t, "the second queue", func() bool { return len(row(secondID)) > 0 })
-	n.appendCodexQueueText(secondID, "sent to the second")
+	second.refreshTestQueue()
+	waitFor(t, "the second queue", func() bool { return len(row(secondID)) > 0 })
+	first.queues.Remember(firstID, row(firstID), time.Now().Add(-codexQueueCacheTTL-time.Second))
+	second.queues.Append(secondID, "sent to the second", time.Now(), codexQueueCacheTTL)
 	if got, want := row(firstID), []string{"waits in the first"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the first home's session shows %q, want %q", got, want)
 	}
 	if got, want := row(secondID), []string{"waits in the second", "sent to the second"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the second home's session shows %q, want %q", got, want)
+	}
+	waitFor(t, "first home renewal", func() bool { return len(first.cachedTexts(firstID)) == 1 })
+	first.close()
+	if got := first.cachedTexts(firstID); len(got) != 0 {
+		t.Fatalf("disconnected queue = %v", got)
+	}
+}
+
+func (c *codexRemote) refreshTestQueue() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.refreshQueueLocked(c.threads[remoteRaw])
+}
+func (c *codexRemote) cachedTexts(id string) []string {
+	got, _ := c.queues.Cached(id, time.Now(), codexQueueCacheTTL)
+	return got
+}
+
+func TestCodexQueueRetiresInventoryAndOldConnection(t *testing.T) {
+	n, home := remoteTestNode(t), t.TempDir()
+	f, old := connectRemoteFixture(t, n, home, "one", remoteRaw)
+	id := n.registerCodex(home, remoteRaw, "")
+	old.queues.Remember(id, []string{"old"}, time.Now())
+	f.mu.Lock()
+	f.threads = nil
+	f.mu.Unlock()
+	if err := old.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	old.message(agentexec.CodexMessage{Method: "thread/queue/changed", Params: agentexec.CodexPayload(`{"threadId":"` + remoteRaw + `"}`)})
+	if len(old.cachedTexts(id)) != 0 || old.queues.ActiveRefreshDone(id) != nil || f.count("thread/queue/list") != 0 {
+		t.Fatal("late notification revived a removed thread")
+	}
+	_, current := connectRemoteFixture(t, n, home, "two", remoteRaw)
+	current.queues.Remember(id, []string{"new"}, time.Now())
+	old.close()
+	if got := current.cachedTexts(id); !reflect.DeepEqual(got, []string{"new"}) {
+		t.Fatal(got)
+	}
+}
+
+func TestCodexQueueFirstActiveProjection(t *testing.T) {
+	n, q := workingCodexQueue(t, queuedEntryFixture("qa", "A"))
+	c := n.codices.remotes["one"]
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	q.BeforeList = func() { <-release }
+	row := func() proto.Session {
+		s := proto.Session{SessionID: q.id, Agent: "codex", Capabilities: &proto.SessionCapabilities{}}
+		n.codexPaneControls(&s, quickMeta{})
+		return s
+	}
+	for range 3 {
+		if s := row(); !s.Capabilities.QueueUnverified || len(s.Queued) != 0 {
+			t.Fatalf("unread active queue: %v %+v", s.Queued, s.Capabilities)
+		}
+	}
+	unblock()
+	waitFor(t, "first queue read", func() bool { return c.queues.ActiveRefreshDone(q.id) == nil })
+	if s := row(); s.Capabilities.QueueUnverified || s.Capabilities.QueueRevision == "" || !reflect.DeepEqual(s.Queued, []string{"A"}) || q.count("thread/queue/list") != 1 {
+		t.Fatalf("active queue after verification: %v %+v", s.Queued, s.Capabilities)
+	}
+}
+
+func TestCodexQueueIdleDiscovery(t *testing.T) {
+	n, home := remoteTestNode(t), t.TempDir()
+	f, c := connectRemoteFixture(t, n, home, "one", remoteRaw)
+	id := n.registerCodex(home, remoteRaw, "")
+	s := proto.Session{SessionID: id, Agent: "codex", Capabilities: &proto.SessionCapabilities{}}
+	n.codexPaneControls(&s, quickMeta{})
+	if s.Capabilities.QueueUnverified || c.queues.ActiveRefreshDone(id) != nil || f.count("thread/queue/list") != 0 {
+		t.Fatal("discovering idle history triggered a queue read")
 	}
 }

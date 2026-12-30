@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
+	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
@@ -29,6 +30,7 @@ type CodexConn struct {
 	nameGates     func(id string)
 	queueRecovery QueueRecovery
 	ledger        codexLedger
+	queueCache    codexqueue.WireCache[*CodexConn]
 
 	mu                  sync.Mutex
 	policy              nodekit.CodexPolicy
@@ -83,6 +85,10 @@ func NewCodexConn(p *Process, l agentexec.CodexLink, nameGates func(id string)) 
 		}
 		c.ledger.Wrote(b)
 		return nil
+	}
+	if l.Thread != "" {
+		// A runner handoff carries the thread, but no queue snapshot.
+		c.queueCache.BeginThread(p.ID(), true)
 	}
 	p.connect(c)
 	return c
@@ -188,6 +194,7 @@ func (c *CodexConn) Lost() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.closed = true
+	c.queueCache.Retire()
 }
 
 // Exited is lost for a process of the node's: nobody waits for an answer of the phone's any more either.

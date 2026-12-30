@@ -1,14 +1,12 @@
 // Wave 12-3b Codex Send-now state machine: deliver the first/unique queued
 // message immediately, steering the running turn or starting the stored
-// submission on a paused/idle thread. The node's queue cache stays in the root,
-// behind CodexSendNowDeps.
+// submission on a paused/idle thread. The displayed revision comes from the click.
 package assistant
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -20,7 +18,7 @@ type CodexSendNowDeps interface {
 	ThreadSnapshot() (thread, turnID, endedTurn string)
 	// TurnStarted records the turn Codex started and marks the conversation busy.
 	TurnStarted(id string)
-	CachedWant(thread string) ([]string, string, bool, *QueueRecovery)
+	DisplayedQueue() (string, *QueueRecovery)
 	RememberTexts(thread string, texts []string, revision string)
 	RememberQueue(ctx context.Context, thread string)
 	// A missing steer receipt never authorizes deleting the queued input.
@@ -39,7 +37,7 @@ func CodexSendNow(ctx context.Context, call CodexQueueCallFunc, d CodexSendNowDe
 	// while removal is unconfirmed must keep delivered="unknown", not report
 	// "none" and invite another steer (#44285).
 	doubtID, doubtCID, steerUnknown := d.SendNowDoubt(thread)
-	cached, revision, fresh, recovery := d.CachedWant(thread)
+	revision, recovery := d.DisplayedQueue()
 	entries, err := ListCodexQueue(ctx, call, thread)
 	if err != nil {
 		if doubtID != "" {
@@ -55,21 +53,25 @@ func CodexSendNow(ctx context.Context, call CodexQueueCallFunc, d CodexSendNowDe
 		}
 		return inDoubtRefusal("Codex did not confirm delivery. Check the conversation before sending again.")
 	}
-	// A previous steer was acknowledged but its removal is unconfirmed. Retry
-	// only verifies or finishes that removal; steering again would insert the
-	// same message twice (#44285).
-	if doubtID != "" {
+	if doubtID != "" && !codexQueueHasID(entries, doubtID) {
 		return reconcileSendNowDoubt(ctx, call, d, thread, doubtID, doubtCID, entries)
 	}
 	if len(entries) == 0 {
+		rememberCodexQueueTexts(d, thread, entries)
 		return queueRefusal("nothing_queued", "nothing is queued for the conversation any more", nil)
 	}
-	// Send now addresses the head only. A label (especially a paperclip)
-	// must never select a later submission with matching text.
+	// Compare the immutable click, never a newer projection. A retry may
+	// finish deleting only its already acknowledged ID, even after a move.
 	entry := entries[0]
-	current := CodexQueueRevision(thread, entries)
-	if current == "" || entry.Text() == "" || (fresh && (revision != "" && revision != current || !slices.Equal(cached, ListedCodexQueueTexts(entries)))) {
+	if revision == "" || revision != CodexQueueRevision(thread, entries) || entry.Text() == "" {
+		rememberCodexQueueTexts(d, thread, entries)
+		if doubtID != "" {
+			return inDoubtRefusal("Check the pending delivery against the current queue.")
+		}
 		return queueRefusal("send_now_unrecognized", "The queued head cannot be identified safely.", map[string]any{"reason": "codex_head_changed"})
+	}
+	if doubtID != "" {
+		return reconcileSendNowDoubt(ctx, call, d, thread, doubtID, doubtCID, entries)
 	}
 	activeTurn := turnID != "" && turnID != endedTurn
 	interrupted := false

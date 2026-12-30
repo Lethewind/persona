@@ -2,8 +2,10 @@ package codexapptest
 
 import (
 	"encoding/json"
+	"slices"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
@@ -70,7 +72,7 @@ func (q *Queue) Handler(thread string) func(string, json.RawMessage) (any, *node
 			if q.ListFail != "" {
 				return nil, &nodekit.CodexError{Code: -32000, Message: q.ListFail}, true
 			}
-			return map[string]any{"data": q.entries}, nil, true
+			return map[string]any{"data": slices.Clone(q.entries)}, nil, true
 		case "thread/queue/delete":
 			var p struct {
 				QueuedSubmissionID string `json:"queuedSubmissionId"`
@@ -124,4 +126,38 @@ func (q *Queue) Snapshot() (entries []map[string]any, deleted []string, added, s
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.entries, q.deleted, q.added, q.Steers, q.starts
+}
+
+// RemoteQueue serves only the queue methods exercised on the remote fixture.
+// All other calls continue through its normal app-server handler.
+type RemoteQueue struct {
+	Queue
+	BeforeList, BeforeSteer func()
+}
+
+func (q *RemoteQueue) Answer(method string, params map[string]any) (any, bool) {
+	switch method {
+	case "thread/queue/list":
+		if q.BeforeList != nil {
+			q.BeforeList()
+		}
+	case "turn/steer":
+		if q.BeforeSteer != nil {
+			q.BeforeSteer()
+		}
+	case "thread/queue/delete":
+	default:
+		return nil, false
+	}
+	raw, _ := json.Marshal(params)
+	out, _, ok := q.Handler("")(method, raw)
+	return out, ok
+}
+
+func Revision(thread string, ids ...string) string {
+	var entries []codexqueue.Entry
+	for _, id := range ids {
+		entries = append(entries, codexqueue.NewTextEntry(id, "visible"))
+	}
+	return codexqueue.Revision(thread, entries)
 }

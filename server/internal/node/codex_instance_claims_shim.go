@@ -260,6 +260,9 @@ func (n *Node) leaveClaimedCodex(s proto.CodexServer, by string) {
 	r := n.codices
 	r.mu.Lock()
 	c := r.remotes[s.ID]
+	if c != nil {
+		c.queues.Retire()
+	}
 	delete(r.remotes, s.ID) // c's run no longer counts its end as a failed attempt (codex_backoff.go)
 	r.retryBook.Forget(s.ID)
 	was := r.claimed[s.ID]

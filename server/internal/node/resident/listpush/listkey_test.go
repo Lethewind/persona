@@ -89,6 +89,24 @@ func TestListKeyQueueDelivery(t *testing.T) {
 	}
 }
 
+func TestListKeyQueueSnapshot(t *testing.T) {
+	row := proto.Session{Capabilities: &proto.SessionCapabilities{}}
+	key := func() string { return listKey([]proto.Session{row}) }
+	empty := key()
+	row.Capabilities.QueueUnverified = true
+	if key() == empty {
+		t.Fatal("unknown queue must publish separately from a verified drain")
+	}
+	row.Capabilities.QueueUnverified = false
+	row.Queued = []string{"same"}
+	row.Capabilities.QueueRevision = "a"
+	first := key()
+	row.Capabilities.QueueRevision = "b"
+	if key() == first {
+		t.Fatal("a same-text replacement must publish its new revision")
+	}
+}
+
 func TestListKeyWithdrawnQueuedIDs(t *testing.T) {
 	row := proto.Session{SessionID: "s1", Status: proto.StatusWorking}
 	before := listKey([]proto.Session{row})

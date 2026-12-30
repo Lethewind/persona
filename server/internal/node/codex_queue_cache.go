@@ -8,26 +8,14 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// codexQueueCacheTTL bounds how long a projected app-server queue is shown without a
-// thread/queue/changed refresh. Session listing reads this cache only (never an RPC on the
-// hot path); a queue/add updates it immediately and queue/changed refreshes it async (#21867).
-var codexQueueCacheTTL = 30 * time.Second
+// Live rows request renewal before this freshness window closes (#21867).
+const codexQueueCacheTTL = 30 * time.Second
 
-func (n *Node) rememberCodexQueueTexts(sessionID string, texts []string) {
-	n.codexQueues.Remember(sessionID, texts, time.Now())
-}
+type queueRevisionKey struct{}
 
-func (n *Node) appendCodexQueueText(sessionID, text string) {
-	n.codexQueues.Append(sessionID, text, time.Now(), codexQueueCacheTTL)
-}
-
-func (n *Node) codexCachedQueue(sessionID string) ([]string, bool) {
-	return n.codexQueues.Cached(sessionID, time.Now(), codexQueueCacheTTL)
-}
-
-func (n *Node) codexQueuedTexts(sessionID string) []string {
-	texts, _ := n.codexCachedQueue(sessionID)
-	return texts
+func displayedRevision(ctx context.Context) string {
+	revision, _ := ctx.Value(queueRevisionKey{}).(string)
+	return revision
 }
 
 // codexTerminalQueueDispatch is whether a message sent to the terminal of a Codex goes to its app-server instead: the
@@ -45,40 +33,50 @@ func (n *Node) codexTerminalQueueDispatch(ctx context.Context, id string) (bool,
 		(t.status == proto.StatusWorking || t.status == proto.StatusBlocked || t.turn != ""), nil
 }
 
-// refreshCodexQueueFromWire lists every queue page for one live remote and replaces the
-// cached projection. Called from the queue/changed notification and after queue mutations; it
-// coalesces per-session refreshes and fences stale responses against newer writes/triggers
-// without blocking session listing.
-func (n *Node) refreshCodexQueueFromWire(c *codexRemote, threadID string) {
-	if c == nil || c.wire == nil || threadID == "" {
+// Registration and inventory removal share c.mu. A late connection can
+// only touch its own cache. Refresh callbacks never take the owner lock.
+func (c *codexRemote) refreshQueueLocked(t remoteThread) {
+	if !c.ready || c.wire == nil || t.id == "" || t.archived || t.queueClosed {
 		return
 	}
-	home := c.spec.Home
-	sessionID := n.codexSessionIDFor(home, threadID)
-	n.codexQueues.Refresh(sessionID, c, func(cur *codexRemote, _ string) ([]string, []string, error) {
-		return listCodexQueueSnapshot(cur, threadID)
-	}, func(_ *codexRemote, clientIDs []string) {
-		n.observeCodexQueueSnapshot(sessionID, home, threadID, clientIDs, codexqueue.SourceWire, true)
-		n.notifySessionsSoon()
-	})
+	c.queues.RefreshRevision(t.publicID, c, func(cur *codexRemote, _ string) ([]string, []string, string, error) {
+		return codexqueue.NewThread(cur.wire.Call, t.id).Snapshot(cur.ctx)
+	}, func(cur *codexRemote, ids []string, ok bool) { cur.queueChanged(t, ids, ok) })
 }
 
-func listCodexQueueSnapshot(c *codexRemote, threadID string) ([]string, []string, error) {
-	if c == nil || c.wire == nil {
-		return nil, nil, context.Canceled
+func (c *codexRemote) queueChanged(t remoteThread, ids []string, ok bool) {
+	if ok {
+		c.n.observeCodexQueueSnapshot(t.publicID, c.spec.Home, t.id, ids, codexqueue.SourceWire, true)
 	}
-	baseCtx := c.ctx
-	if baseCtx == nil {
-		baseCtx = context.Background()
+	c.n.notifySessionsSoon()
+}
+
+func (c *codexRemote) projectQueue(s *proto.Session, source remoteThread) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t, ok := c.threads[source.id]
+	if !ok || t.queueEpoch != source.queueEpoch || s.Capabilities == nil || !c.ready || c.wire == nil || t.archived || t.queueClosed || t.publicID != s.SessionID {
+		return
 	}
-	ctx, cancel := context.WithTimeout(baseCtx, 8*time.Second)
-	defer cancel()
-	entries, err := codexqueue.NewThread(c.wire.Call, threadID).List(ctx)
-	if err != nil {
-		return nil, nil, err
+	// Discovery alone does not make an idle history row an active owner.
+	// A live or resumed top-level thread can inherit a quiet queue.
+	if t.parent == "" && t.created.IsZero() && len(s.Queued) == 0 &&
+		(t.joined || t.interrupted || t.turn != "" || t.status == proto.StatusWorking || t.status == proto.StatusBlocked) {
+		c.queues.BeginThread(t.publicID, true)
 	}
-	texts, clientIDs := codexqueue.ExtractSnapshot(entries)
-	return texts, clientIDs, nil
+	// A native row without Send now needs no wire lookup to be displayed.
+	// A clickable row needs a persistent revision before it can be acted on.
+	sendNow := s.Capabilities.QueueSendNow
+	verify := len(s.Queued) > 0 && sendNow != nil && *sendNow
+	texts, revision, unknown := c.queues.Project(t.publicID, codexQueueCacheTTL, verify, func() ([]string, []string, string, error) {
+		return codexqueue.NewThread(c.wire.Call, t.id).Snapshot(c.ctx)
+	}, func(ids []string, ok bool) { c.queueChanged(t, ids, ok) })
+	if texts != nil || unknown {
+		s.Queued = texts
+		caps := *s.Capabilities
+		caps.QueueRevision, caps.QueueUnverified = revision, unknown
+		s.Capabilities = &caps
+	}
 }
 
 // sendNowTurn is the turn of t a queued message can join now, "" when none runs; interrupted is then whether the thread's
@@ -118,43 +116,39 @@ func (n *Node) sendCodexQueuedNow(ctx context.Context, id string) error {
 	if err != nil || c.wire == nil || t.id == "" {
 		return refusal("send_now_unsupported", "This Codex conversation has no shared app-server route Persona can send through.", nil)
 	}
-	want := ""
-	if cached, fresh := n.codexCachedQueue(id); fresh {
-		if len(cached) > 0 {
-			want = cached[0]
-		}
-	} else if row, ok := n.lastCodexRow(id); ok && len(row.Queued) > 0 {
-		want = row.Queued[0]
-	}
+	want := displayedRevision(ctx)
 	queue := codexqueue.NewThread(c.wire.Call, t.id)
 	consumed := func(clientID string) { n.markCodexQueuedConsumed(id, clientID) }
-	var left []string
+	var left []codexqueue.Entry
 	switch turn, interrupted := c.sendNowTurn(ctx, t); {
 	case turn != "":
 		left, err = queue.Steer(ctx, want, turn, consumed)
 	case interrupted:
 		left, err = queue.Start(ctx, want, func(clientID, turn string) {
 			consumed(clientID)
-			c.queueStarted(t.id, turn)
+			c.queueStarted(t, turn)
 		})
 	default:
 		err = refusal("send_now_unsupported", "The Codex turn just ended, so Send now cannot steer into it without starting a new turn.", nil)
 	}
 	if err != nil {
+		if rpcCode(err) == "send_now_unrecognized" || rpcCode(err) == "nothing_queued" {
+			c.updateQueue(t, nil, true)
+		}
 		return err
 	}
-	n.rememberCodexQueueTexts(id, left)
+	c.updateQueue(t, left, false)
 	n.notifyCodex()
 	n.notifySessionsSoon()
 	return nil
 }
 
 // queueStarted notes the turn a queued message started, before Codex reports it.
-func (c *codexRemote) queueStarted(thread, turn string) {
+func (c *codexRemote) queueStarted(owner remoteThread, turn string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	t, ok := c.threads[thread]
-	if !ok {
+	t, ok := c.threads[owner.id]
+	if !ok || t.queueEpoch != owner.queueEpoch || t.queueClosed || t.archived {
 		return
 	}
 	t.interrupted, t.externalTurn, t.status = false, false, proto.StatusWorking
@@ -162,7 +156,7 @@ func (c *codexRemote) queueStarted(thread, turn string) {
 		t.turn, t.personaTurn = turn, turn
 	}
 	t.revision++
-	c.threads[thread] = t
+	c.threads[t.id] = t
 }
 
 // editCodexQueue takes one entry off the queue: a deletion, or the start of an edit, which puts the entry back in the
@@ -190,14 +184,33 @@ func (n *Node) editCodexQueue(ctx context.Context, id string, keep []int, shown 
 		return nil, err
 	}
 	if err = queue.Delete(ctx, entry); err == nil {
-		n.rememberCodexQueueTexts(id, edit.Left())
+		c.mu.Lock()
+		if cur, ok := c.threads[t.id]; ok && cur.queueEpoch == t.queueEpoch && !cur.queueClosed && !cur.archived {
+			c.queues.Remember(id, edit.Left(), time.Now())
+		}
+		c.mu.Unlock()
 		n.markCodexQueuedWithdrawn(id, entry.ClientMsgID(), nil)
 	}
-	n.refreshCodexQueueFromWire(c, t.id)
+	c.updateQueue(t, nil, true)
 	if err != nil {
 		return nil, err
 	}
 	n.notifyCodex()
 	n.notifySessionsSoon()
 	return shown, nil
+}
+
+func (c *codexRemote) updateQueue(t remoteThread, left []codexqueue.Entry, refresh bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	cur, ok := c.threads[t.id]
+	if !ok || cur.queueEpoch != t.queueEpoch || cur.queueClosed || cur.archived {
+		return
+	}
+	if refresh {
+		c.refreshQueueLocked(cur)
+		return
+	}
+	texts, _ := codexqueue.ExtractSnapshot(left)
+	c.queues.RememberRevision(t.publicID, texts, codexqueue.Revision(t.id, left), time.Now())
 }

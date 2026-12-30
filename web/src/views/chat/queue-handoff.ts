@@ -175,12 +175,12 @@ export interface QueueSnapshotStatus {
  *  Summary rows (`waiting` boolean), incomplete lookups, offline state, and in-flight refreshes never
  *  count as authoritative dequeue evidence. */
 export function isAuthoritativeQueueSnapshot(
-  session: Pick<Session, "waiting" | "unlisted" | "deleted" | "archived"> | undefined,
+  session: Pick<Session, "waiting" | "unlisted" | "deleted" | "archived" | "capabilities"> | undefined,
   status: QueueSnapshotStatus,
 ): boolean {
   if (!status.online || !session || status.noRow || status.hydrating) return false;
   if (session.unlisted || session.deleted || session.archived) return false;
-  if (typeof session.waiting === "boolean") return false;
+  if (session.capabilities?.queue_unverified || typeof session.waiting === "boolean") return false;
   if (!status.detailReady || status.detailLoading || status.detailError) return false;
   return status.detailLegacy || status.completeRow;
 }
