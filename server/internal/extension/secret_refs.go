@@ -165,6 +165,17 @@ func (r *Registry) ReferencesTo(ctx context.Context, schemes []string) []SecretR
 	return out
 }
 
+func (r *Registry) checkSecretReferenceTarget(id, scheme string) error {
+	p := r.Get(id)
+	if p != nil && slices.Contains(p.Full.Schemes(), scheme) {
+		return i18n.Err("extension-status.secret_own_scheme", i18n.Args{"scheme": scheme + "://"})
+	}
+	if _, ok := r.SecretProviderFor(scheme); !ok {
+		return i18n.Err("extension-status.secret_no_provider", i18n.Args{"scheme": scheme + "://"})
+	}
+	return nil
+}
+
 // SetSecretReference keeps a reference as one of a plugin's declared secrets: the owner's standing approval for this
 // extension to be handed that secret's value whenever it starts. Refused for text that is not a reference, a scheme no
 // enabled extension supplies, and the extension's own scheme (it cannot supply its own secrets).
@@ -173,12 +184,10 @@ func (r *Registry) SetSecretReference(ctx context.Context, id, name, ref, actor 
 	if !ok {
 		return i18n.Err("extension-status.secret_not_reference")
 	}
-	p := r.Get(id)
-	if p != nil && slices.Contains(p.Full.Schemes(), scheme) {
-		return i18n.Err("extension-status.secret_own_scheme", i18n.Args{"scheme": scheme + "://"})
+	if err := r.checkSecretReferenceTarget(id, scheme); err != nil {
+		return err
 	}
-	if _, ok := r.SecretProviderFor(scheme); !ok {
-		return i18n.Err("extension-status.secret_no_provider", i18n.Args{"scheme": scheme + "://"})
-	}
-	return r.setSecret(ctx, id, name, SealedReference(ref), actor, map[string]any{"name": name, "reference": ref}, nil)
+	return r.setSecret(ctx, id, name, SealedReference(ref), actor, map[string]any{"name": name, "reference": ref}, nil, func(p *Extension) error {
+		return r.checkSecretReferenceTarget(p.Record.ID, scheme)
+	})
 }

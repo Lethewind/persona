@@ -681,11 +681,11 @@ func (r *Registry) setPlainSecret(ctx context.Context, id, name, value, actor st
 	if strings.HasPrefix(value, refMarker) {
 		return i18n.Err("extension-status.secret_size", i18n.Args{"max": SecretMost >> 10}) // never typed: refused like an empty one
 	}
-	return r.setSecret(ctx, id, name, value, actor, map[string]any{"name": name}, expected)
+	return r.setSecret(ctx, id, name, value, actor, map[string]any{"name": name}, expected, nil)
 }
 
 // setSecret keeps value (or a SealedReference) as secret name, checked first, audited with detail.
-func (r *Registry) setSecret(ctx context.Context, id, name, value, actor string, detail map[string]any, expected *Extension) error {
+func (r *Registry) setSecret(ctx context.Context, id, name, value, actor string, detail map[string]any, expected *Extension, validateLocked func(p *Extension) error) error {
 	checked, err := r.checkSettings(ctx, id, expected, name, value)
 	if err != nil {
 		return err
@@ -712,6 +712,11 @@ func (r *Registry) setSecret(ctx context.Context, id, name, value, actor string,
 	}
 	if err := r.stillChecked(p, checked); err != nil {
 		return err
+	}
+	if validateLocked != nil {
+		if err := validateLocked(p); err != nil {
+			return err
+		}
 	}
 	if r.SecretNeeds != nil {
 		if err := r.SecretNeeds(p, name, r.Config(p)); err != nil {
