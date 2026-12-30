@@ -746,14 +746,43 @@ export function withInteractionLookup(base: SessionLookup, interactions: readonl
   return lookup;
 }
 
+// Session arrays are replaced, never edited in place, so an index is good for as long as its array object lives.
+// The two shapes resolve duplicates differently, so each keeps its own cache.
+const sessionsByKey = new WeakMap<readonly Session[], Map<string, Session>>();
+const machineSessionsById = new WeakMap<readonly Session[], Map<string, Session>>();
+
+/** A flat list, by machine and session: the later row wins. */
+function listIndex(sessions: readonly Session[]): Map<string, Session> {
+  let index = sessionsByKey.get(sessions);
+  if (!index) {
+    index = new Map();
+    for (const s of sessions) index.set(sessionKey(s.machine_id, s.session_id), s);
+    sessionsByKey.set(sessions, index);
+  }
+  return index;
+}
+
+/** One machine's list, by session_id alone: the first row wins. */
+function machineIndex(sessions: readonly Session[]): Map<string, Session> {
+  let index = machineSessionsById.get(sessions);
+  if (!index) {
+    index = new Map();
+    for (const s of sessions) if (!index.has(s.session_id)) index.set(s.session_id, s);
+    machineSessionsById.set(sessions, index);
+  }
+  return index;
+}
+
 export function makeSessionLookup(sessions: Session[] | Record<string, Session[]>, interactions?: readonly Interaction[]): SessionLookup {
   let base: SessionLookup;
   if (Array.isArray(sessions)) {
-    const map = new Map<string, Session>();
-    for (const s of sessions) map.set(sessionKey(s.machine_id, s.session_id), s);
-    base = (mid, sid) => map.get(sessionKey(mid, sid));
+    const index = listIndex(sessions);
+    base = (mid, sid) => index.get(sessionKey(mid, sid));
   } else {
-    base = (mid, sid) => (sessions[mid] ?? []).find((s) => s.session_id === sid);
+    base = (mid, sid) => {
+      const rows = sessions[mid];
+      return rows ? machineIndex(rows).get(sid) : undefined;
+    };
   }
   return interactions ? withInteractionLookup(base, interactions) : base;
 }
