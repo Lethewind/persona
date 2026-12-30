@@ -725,6 +725,11 @@ func (e *Engine) searchTieredOnce(ctx context.Context, epoch uint64, coverage *s
 	plan.scan(req.order, extraDirs)
 	plan.refresh(req.order)
 	result := plan.finish(report, coverage)
+	// The handoff scores overflow only for stage zero. Reusing it would
+	// skip those files when reconstructing a successful fallback.
+	if result.Fallback && req.handoff != nil && req.handoff.disk != nil {
+		return result
+	}
 	andHits := result.Hits
 	stage0Missed := plan.stages[0].matched == 0
 	canPromoteMissing := stage0Missed && (filter == nil || everydayTerms[ws[0]] != "" || !v2IsPureASCIIAlnum(ws[0]) || camel)
@@ -745,18 +750,16 @@ func (e *Engine) searchTieredOnce(ctx context.Context, epoch uint64, coverage *s
 				minHits := decomposedCodeMinHits(query, codeTokens)
 				kept := expanded.Hits[:0]
 				for _, h := range expanded.Hits {
-					if h.WordHits >= minHits {
+					if max(h.WordHits, h.WindowHits) >= minHits {
 						kept = append(kept, h)
 					}
 				}
-				expanded.Hits = kept
-				if len(expanded.Hits) == 0 {
-					expanded.Fallback = false
-					expanded.Hybrid = false
-					expanded.FallbackMode = fallbackNone
-					expanded.Words = ws
-					return expanded
+				// Ranked resident rows lack window counts. Keep the original
+				// page and its coverage if filtering would lose matches.
+				if len(kept) == 0 || len(kept) < len(result.Hits) {
+					return result
 				}
+				expanded.Hits = kept
 			}
 			if hybridCov != coverage && coverage != nil {
 				*coverage = *hybridCov

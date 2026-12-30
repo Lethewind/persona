@@ -328,3 +328,61 @@ func TestSearchTieredParticleSplitLongCJKPhrase(t *testing.T) {
 		}
 	}
 }
+
+func TestCodeIdentifierOverflowFallback(t *testing.T) {
+	e, dir := tierTestEngine(t)
+	const path = "docs/overflow.md"
+	const line = "Search Tiered Text"
+	// Only the overflow file contains the decomposed identifier.
+	tierWrite(t, dir, path, strings.Repeat("x", v2MaxBytes+1)+"\n"+line)
+	tierWrite(t, dir, "docs/other.md", "unrelated notes")
+
+	for _, query := range []string{"SearchTieredText", "SearchTiered-Text"} {
+		got := e.searchTiered(query, true, 10, nil)
+		if !got.Fallback || got.FallbackMode != fallbackProximity || len(got.Hits) != 1 ||
+			got.Hits[0].Path != path || got.Hits[0].Line != line {
+			t.Errorf("%s: want decomposed overflow hit, got %+v", query, got)
+		}
+	}
+}
+
+func TestCodeIdentifierRelaxedWindow(t *testing.T) {
+	// No four-line proximity block covers all terms. Only the middle
+	// line sees both endpoints in its five-line relaxed window.
+	const body = "abc\ngap\ndef\ngap\nghi"
+	const overflow = "docs/overflow.md"
+	for _, tc := range []struct {
+		name  string
+		paths []string
+	}{
+		{"resident", []string{"docs/one.md"}},
+		{"overflow", []string{overflow}},
+		{"resident_and_overflow", []string{"docs/one.md", overflow}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e, dir := tierTestEngine(t)
+			for _, path := range tc.paths {
+				text := body
+				if path == overflow {
+					text += "\n" + strings.Repeat("x", v2MaxBytes+1)
+				}
+				tierWrite(t, dir, path, text)
+			}
+			coverage := &searchCoverage{maxCount: 10}
+			got := e.searchTieredCovered(t.Context(), coverage, "abc-def-ghi", "", true, 10, nil)
+			if !got.Fallback || got.FallbackMode != fallbackRelaxedOR || len(got.Hits) != len(tc.paths) || coverage.total != len(tc.paths) {
+				t.Fatalf("want one relaxed hit per file, got %+v, coverage=%d", got, coverage.total)
+			}
+			if tc.paths[0] == overflow && !got.Hybrid {
+				t.Error("hybrid filtering dropped the scored overflow window")
+			}
+			for _, path := range tc.paths {
+				if !slices.ContainsFunc(got.Hits, func(h tieredHit) bool {
+					return h.Path == path && h.Line == "def" && h.WordHits == 1 && h.WindowHits == 3
+				}) {
+					t.Errorf("missing middle line in %s: %+v", path, got.Hits)
+				}
+			}
+		})
+	}
+}
