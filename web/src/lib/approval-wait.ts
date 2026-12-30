@@ -101,6 +101,17 @@ export interface AwaitingStepCandidate extends CallCandidate {
   key: string;
 }
 
+/** The waiting set when nothing waits: one object, so a context that carries it does not change. */
+export const NO_AWAITING: ReadonlySet<string> = new Set<string>();
+
+/** `previous` when it holds the same keys as `next`, so readers of the set see a change only when there is one. */
+export function reuseAwaiting(previous: ReadonlySet<string>, next: ReadonlySet<string>): ReadonlySet<string> {
+  if (next.size === 0) return NO_AWAITING;
+  if (previous.size !== next.size) return next;
+  for (const key of next) if (!previous.has(key)) return next;
+  return previous;
+}
+
 /** Assign every pending permission card to at most one tool step, one-to-one. ID cards are assigned first (exact and
  *  unique); command-only cards then take their deterministic candidate (timestamp/order policy in
  *  {@link resolveAwaitingCall}), skipping steps another card already claimed. Identity is resolved over finished calls
@@ -110,17 +121,19 @@ export interface AwaitingStepCandidate extends CallCandidate {
  *  waiting. */
 export function assignAwaitingSteps(
   interactions: readonly Interaction[],
-  steps: readonly AwaitingStepCandidate[],
+  candidates: readonly AwaitingStepCandidate[] | (() => readonly AwaitingStepCandidate[]),
   scope?: { mid?: string; sid?: string },
 ): Set<string> {
   const awaiting = new Set<string>();
-  const claimed = new Set<string>();
   const cards = interactions.filter((ix) => {
     if (ix.kind !== "permission") return false;
     if (scope?.sid && ix.session_id !== scope.sid) return false;
     if (scope?.mid && ix.machine_id !== scope.mid) return false;
     return true;
   });
+  if (!cards.length) return awaiting;
+  const steps = typeof candidates === "function" ? candidates() : candidates;
+  const claimed = new Set<string>();
   // ID-bearing cards anchor the exact matches first; command-only cards resolve the remaining candidates.
   const ordered = [...cards].sort((a, b) => Number(Boolean(b.tool_use_id)) - Number(Boolean(a.tool_use_id)));
   for (const ix of ordered) {
