@@ -91,7 +91,7 @@ func (e *listETagState) store(scope, baseKey string, nextBoundary time.Time, tag
 // so day rollovers, timezone switches, and DST transitions all invalidate cached due-group ETags.
 func listDayBucket(now time.Time, loc *time.Location) string {
 	if loc == nil {
-		loc = time.Local
+		loc = time.UTC
 	}
 	localNow := now.In(loc)
 	y, m, d := localNow.Date()

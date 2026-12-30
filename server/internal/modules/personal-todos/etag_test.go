@@ -466,3 +466,22 @@ func TestListETagDoesNotCacheConcurrentRevisionRace(t *testing.T) {
 		t.Fatalf("listCalls=%d, want 2", port.listCalls.Load())
 	}
 }
+
+func TestListDayBucketNilLocationUsesUTC(t *testing.T) {
+	now := time.Date(2026, 12, 31, 23, 30, 0, 0, time.UTC)
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip("no tzdata for America/New_York:", err)
+	}
+
+	const want = "2026-12-31|UTC|0"
+	if got := listDayBucket(now, nil); got != want {
+		t.Fatalf("listDayBucket(now, nil) = %q, want %q", got, want)
+	}
+	if got := listDayBucket(now.In(ny), nil); got != want {
+		t.Fatalf("listDayBucket(now.In(ny), nil) = %q, want %q", got, want)
+	}
+	if got, utcGot := listDayBucket(now.In(ny), nil), listDayBucket(now, time.UTC); got != utcGot {
+		t.Fatalf("listDayBucket(now.In(ny), nil) = %q, want %q", got, utcGot)
+	}
+}
