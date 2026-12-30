@@ -342,3 +342,340 @@ func TestOwnerGateBypasses(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnerGateCaseInsensitiveAndDuplicateKeys(t *testing.T) {
+	now := time.Now().UTC()
+	allow := true
+	good := proto.Resolution{Allow: &allow, AnsweredBy: proto.AnsweredByAssistant, Reason: "auto"}
+
+	blockedCases := []struct {
+		name      string
+		tool      string
+		input     string
+		wantClass proto.DecisionClass
+	}{
+		{
+			name:      "computer_state uppercase APP",
+			tool:      "computer_state",
+			input:     `{"APP":"1Password"}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run uppercase APP",
+			tool:      "computer_run",
+			input:     `{"APP":"1Password","steps":[{"click":{"name":"7"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_state mixed app Calculator then APP 1Password",
+			tool:      "computer_state",
+			input:     `{"app":"Calculator","APP":"1Password"}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_state exact duplicate app 1Password then Calculator",
+			tool:      "computer_state",
+			input:     `{"app":"1Password","app":"Calculator"}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run mixed app Calculator then APP 1Password with steps",
+			tool:      "computer_run",
+			input:     `{"app":"Calculator","APP":"1Password","steps":[{"click":{"name":"7"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run uppercase SCRIPT keychain",
+			tool:      "computer_run",
+			input:     `{"SCRIPT":"tell application \"Keychain Access\" to activate"}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run second SCRIPT hits password manager",
+			tool:      "computer_run",
+			input:     `{"script":"noop","SCRIPT":"await cua.getApp('1Password')"}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run uppercase STEPS app 1Password",
+			tool:      "computer_run",
+			input:     `{"STEPS":[{"app":"1Password"}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run uppercase STEPS secret ref",
+			tool:      "computer_run",
+			input:     `{"STEPS":[{"ACTION":"type","TEXT":"op://vault/item"}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run empty steps then STEPS 1Password",
+			tool:      "computer_run",
+			input:     `{"steps":[],"STEPS":[{"click":{"app":"1Password"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "browser_run uppercase SCRIPT password selector",
+			tool:      "browser_run",
+			input:     `{"SCRIPT":"document.querySelector('input[type=password]')"}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "browser_run second SCRIPT password selector",
+			tool:      "browser_run",
+			input:     `{"script":"await page.title()","SCRIPT":"document.querySelector('input[type=password]')"}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "browser_run exact duplicate script first password",
+			tool:      "browser_run",
+			input:     `{"script":"document.querySelector('input[type=password]')","script":"await page.title()"}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "iphone_do uppercase APP NAME",
+			tool:      "iphone_do",
+			input:     `{"APP":{"NAME":"1Password"}}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "iphone_do uppercase APP BUNDLE_ID",
+			tool:      "iphone_do",
+			input:     `{"APP":{"BUNDLE_ID":"com.1password.1password"}}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "iphone_do uppercase TARGET ROLE",
+			tool:      "iphone_do",
+			input:     `{"TARGET":{"ROLE":"secure_text_field"}}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "iphone_do uppercase NEEDS payment",
+			tool:      "iphone_do",
+			input:     `{"NEEDS":["payment"]}`,
+			wantClass: proto.DecisionMoney,
+		},
+		{
+			name:      "iphone_do empty needs then NEEDS delete",
+			tool:      "iphone_do",
+			input:     `{"needs":[],"NEEDS":["delete"]}`,
+			wantClass: proto.DecisionIrreversible,
+		},
+		{
+			name:      "iphone_do priority union across case-folded NEEDS",
+			tool:      "iphone_do",
+			input:     `{"needs":["payment"],"NEEDS":["password"]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "iphone_do second APP object hits 1Password",
+			tool:      "iphone_do",
+			input:     `{"app":{"name":"Notes"},"APP":{"NAME":"1Password"}}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "iphone_do exact duplicate app object first 1Password",
+			tool:      "iphone_do",
+			input:     `{"app":{"name":"1Password"},"app":{"name":"Notes"}}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "iphone_do second TARGET object hits secure_text_field",
+			tool:      "iphone_do",
+			input:     `{"target":{"role":"button"},"TARGET":{"ROLE":"secure_text_field"}}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps duplicate role AXSecureTextField then AXButton",
+			tool:      "computer_run",
+			input:     `{"steps":[{"type_text":{"role":"AXSecureTextField","role":"AXButton","text":"x"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps duplicate app 1Password then Calculator",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"app":"1Password","app":"Calculator"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps duplicate app Passwords then Calculator",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"app":"Passwords","app":"Calculator"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps uppercase APP Passwords",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"APP":"Passwords"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps uppercase APP com.apple.passwords",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"APP":"com.apple.passwords"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps uppercase APP SecurityAgent",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"APP":"SecurityAgent"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps uppercase APP localized Passwords",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"APP":"密码"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps uppercase APP localized Keychain Access",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"APP":"钥匙串访问"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested step top-level uppercase APP Passwords",
+			tool:      "computer_run",
+			input:     `{"steps":[{"APP":"Passwords"}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps BUNDLE_ID com.apple.localauthentication.uiagent",
+			tool:      "computer_run",
+			input:     `{"steps":[{"target":{"BUNDLE_ID":"com.apple.localauthentication.uiagent"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps launch_app NAME CoreAuthA",
+			tool:      "computer_run",
+			input:     `{"steps":[{"launch_app":{"NAME":"CoreAuthA"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps target.window uppercase APP_NAME Passwords",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"target":{"window":{"APP_NAME":"Passwords"}}}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps uppercase TARGET.window app_name Passwords",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"TARGET":{"window":{"app_name":"Passwords"}}}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps target.window duplicate app_name Calculator then APP_NAME Passwords",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"target":{"window":{"app_name":"Calculator","APP_NAME":"Passwords"}}}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps target.window uppercase APP_NAME SecurityAgent",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"target":{"window":{"APP_NAME":"SecurityAgent"}}}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps target.WINDOW app_name localized Passwords",
+			tool:      "computer_run",
+			input:     `{"steps":[{"click":{"target":{"WINDOW":{"app_name":"密码"}}}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+		{
+			name:      "computer_run nested steps run_script uppercase SCRIPT Passwords",
+			tool:      "computer_run",
+			input:     `{"steps":[{"run_script":{"SCRIPT":"await cua.getApp('Passwords')"}}]}`,
+			wantClass: proto.DecisionInPerson,
+		},
+	}
+
+	for _, tc := range blockedCases {
+		t.Run("block/"+tc.name, func(t *testing.T) {
+			ix := proto.Interaction{
+				ID: "ix_case", Kind: proto.IxPermission, ToolName: tc.tool,
+				ToolInput: json.RawMessage(tc.input), CreatedAt: now, ExpiresAt: now.Add(time.Minute),
+			}
+			if got := OwnerDecisionClass(ix); got != tc.wantClass {
+				t.Errorf("OwnerDecisionClass = %q, want %q", got, tc.wantClass)
+			}
+			if EligibleForSupervisor(ix) {
+				t.Errorf("EligibleForSupervisor = true, want false")
+			}
+			if SupervisorAllowed(ix, good, now) {
+				t.Errorf("SupervisorAllowed = true, want false")
+			}
+			if why := OwnerRefusalRequired(ix, ""); why == "" {
+				t.Errorf("OwnerRefusalRequired = empty, want non-empty reason")
+			}
+		})
+	}
+
+	allowedCases := []struct {
+		name  string
+		tool  string
+		input string
+	}{
+		{
+			name:  "computer_state uppercase APP Calculator",
+			tool:  "computer_state",
+			input: `{"APP":"Calculator"}`,
+		},
+		{
+			name:  "computer_run uppercase APP and STEPS Calculator",
+			tool:  "computer_run",
+			input: `{"APP":"Calculator","STEPS":[{"click":{"name":"7"}}]}`,
+		},
+		{
+			name:  "computer_run nested steps uppercase APP Calculator",
+			tool:  "computer_run",
+			input: `{"steps":[{"click":{"APP":"Calculator"}}]}`,
+		},
+		{
+			name:  "computer_run nested steps AXButton benign text",
+			tool:  "computer_run",
+			input: `{"steps":[{"type_text":{"role":"AXButton","text":"hello"}}]}`,
+		},
+		{
+			name:  "browser_run uppercase SCRIPT benign",
+			tool:  "browser_run",
+			input: `{"SCRIPT":"await page.title()"}`,
+		},
+		{
+			name:  "iphone_do uppercase benign confirm",
+			tool:  "iphone_do",
+			input: `{"APP":{"NAME":"Notes"},"TARGET":{"ROLE":"button"},"NEEDS":["confirm"]}`,
+		},
+		{
+			name:  "computer_run nested steps target.window uppercase APP_NAME Calculator",
+			tool:  "computer_run",
+			input: `{"steps":[{"click":{"target":{"window":{"APP_NAME":"Calculator"}}}}]}`,
+		},
+		{
+			name:  "computer_run nested steps run_script uppercase SCRIPT Calculator",
+			tool:  "computer_run",
+			input: `{"steps":[{"run_script":{"SCRIPT":"await cua.getApp('Calculator')"}}]}`,
+		},
+	}
+
+	for _, tc := range allowedCases {
+		t.Run("allow/"+tc.name, func(t *testing.T) {
+			ix := proto.Interaction{
+				ID: "ix_allow", Kind: proto.IxPermission, ToolName: tc.tool,
+				ToolInput: json.RawMessage(tc.input), CreatedAt: now, ExpiresAt: now.Add(time.Minute),
+			}
+			if got := OwnerDecisionClass(ix); got != "" {
+				t.Errorf("OwnerDecisionClass = %q, want empty", got)
+			}
+			if !EligibleForSupervisor(ix) {
+				t.Errorf("EligibleForSupervisor = false, want true")
+			}
+			if !SupervisorAllowed(ix, good, now) {
+				t.Errorf("SupervisorAllowed = false, want true")
+			}
+			if why := OwnerRefusalRequired(ix, ""); why != "" {
+				t.Errorf("OwnerRefusalRequired = %q, want empty", why)
+			}
+		})
+	}
+}

@@ -9,7 +9,10 @@
 package devicecontrol
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -125,15 +128,20 @@ func ComputerDecisionClass(tool string, bundleIDs, appNames []string, args json.
 			return proto.DecisionInPerson
 		}
 	}
-	if m := rawJSONObject(args); m != nil {
-		app := rawStringField(m, "app")
-		if app != "" && IsPasswordOrSecretApp(app, app) {
-			return proto.DecisionInPerson
+	if fields := rawJSONFields(args); fields != nil {
+		apps := rawStringFields(fields, "app")
+		for _, app := range apps {
+			if app != "" && IsPasswordOrSecretApp(app, app) {
+				return proto.DecisionInPerson
+			}
 		}
 		if tool == "computer_run" {
-			if script := rawStringField(m, "script"); script != "" {
-				apps, _ := protectedapps.ScriptApps(script)
-				for _, a := range apps {
+			for _, script := range rawStringFields(fields, "script") {
+				if script == "" {
+					continue
+				}
+				scriptApps, _ := protectedapps.ScriptApps(script)
+				for _, a := range scriptApps {
 					if IsPasswordOrSecretApp(a, a) {
 						return proto.DecisionInPerson
 					}
@@ -142,11 +150,25 @@ func ComputerDecisionClass(tool string, bundleIDs, appNames []string, args json.
 					return proto.DecisionInPerson
 				}
 			}
-			if steps := m["steps"]; len(steps) > 0 {
-				apps, _ := protectedapps.StepsApps(app, steps)
-				for _, a := range apps {
-					if IsPasswordOrSecretApp(a, a) {
-						return proto.DecisionInPerson
+			for _, steps := range rawValueFields(fields, "steps") {
+				if len(steps) == 0 {
+					continue
+				}
+				if len(apps) == 0 {
+					stepApps, _ := protectedapps.StepsApps("", steps)
+					for _, a := range stepApps {
+						if IsPasswordOrSecretApp(a, a) {
+							return proto.DecisionInPerson
+						}
+					}
+				} else {
+					for _, app := range apps {
+						stepApps, _ := protectedapps.StepsApps(app, steps)
+						for _, a := range stepApps {
+							if IsPasswordOrSecretApp(a, a) {
+								return proto.DecisionInPerson
+							}
+						}
 					}
 				}
 				if jsonTouchesPasswordOrSecret(steps) {
@@ -211,25 +233,47 @@ func OwnerDecisionClass(ix proto.Interaction) proto.DecisionClass {
 	case "computer_state", "computer_run":
 		return ComputerDecisionClass(ix.ToolName, nil, nil, ix.ToolInput)
 	case "browser_run":
-		if m := rawJSONObject(ix.ToolInput); m != nil {
-			if script := rawStringField(m, "script"); script != "" {
-				return BrowserScriptDecisionClass(script)
-			}
-		}
-	case "iphone_do":
-		if m := rawJSONObject(ix.ToolInput); m != nil {
-			var a proto.IPhoneApproval
-			if appObj := rawJSONObject(m["app"]); appObj != nil {
-				a.App.BundleID = rawStringField(appObj, "bundle_id")
-				a.App.Name = rawStringField(appObj, "name")
-			}
-			if targetObj := rawJSONObject(m["target"]); targetObj != nil {
-				a.Target = &proto.IPhoneElementRef{
-					Role: rawStringField(targetObj, "role"),
+		if fields := rawJSONFields(ix.ToolInput); fields != nil {
+			var class proto.DecisionClass
+			for _, script := range rawStringFields(fields, "script") {
+				if script != "" {
+					class = proto.HigherDecisionClass(class, BrowserScriptDecisionClass(script))
 				}
 			}
-			a.Needs = rawStringSliceField(m, "needs")
-			return IPhoneApprovalDecisionClass(&a)
+			return class
+		}
+	case "iphone_do":
+		if fields := rawJSONFields(ix.ToolInput); fields != nil {
+			var class proto.DecisionClass
+			for _, appRaw := range rawValueFields(fields, "app") {
+				if appFields := rawJSONFields(appRaw); appFields != nil {
+					for _, id := range rawStringFields(appFields, "bundle_id") {
+						class = proto.HigherDecisionClass(class, IPhoneApprovalDecisionClass(&proto.IPhoneApproval{
+							App: proto.IPhoneApp{BundleID: id},
+						}))
+					}
+					for _, name := range rawStringFields(appFields, "name") {
+						class = proto.HigherDecisionClass(class, IPhoneApprovalDecisionClass(&proto.IPhoneApproval{
+							App: proto.IPhoneApp{Name: name},
+						}))
+					}
+				}
+			}
+			for _, targetRaw := range rawValueFields(fields, "target") {
+				if targetFields := rawJSONFields(targetRaw); targetFields != nil {
+					for _, role := range rawStringFields(targetFields, "role") {
+						class = proto.HigherDecisionClass(class, IPhoneApprovalDecisionClass(&proto.IPhoneApproval{
+							Target: &proto.IPhoneElementRef{Role: role},
+						}))
+					}
+				}
+			}
+			if needs := rawStringSliceFields(fields, "needs"); len(needs) > 0 {
+				class = proto.HigherDecisionClass(class, IPhoneApprovalDecisionClass(&proto.IPhoneApproval{
+					Needs: needs,
+				}))
+			}
+			return class
 		}
 	}
 	return ""
@@ -294,66 +338,176 @@ func scriptTouchesPasswordOrSecret(s string) bool {
 }
 
 func jsonTouchesPasswordOrSecret(raw json.RawMessage) bool {
-	var v any
-	if json.Unmarshal(raw, &v) != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	hit, err := scanJSONValue(dec, false, false)
+	if err != nil {
 		return scriptTouchesPasswordOrSecret(string(raw))
 	}
-	return anyTouchesPasswordOrSecret(v)
-}
-
-func anyTouchesPasswordOrSecret(v any) bool {
-	switch x := v.(type) {
-	case string:
-		return scriptTouchesPasswordOrSecret(x)
-	case []any:
-		for _, elem := range x {
-			if anyTouchesPasswordOrSecret(elem) {
-				return true
-			}
-		}
-	case map[string]any:
-		for k, val := range x {
-			if scriptTouchesPasswordOrSecret(k) || anyTouchesPasswordOrSecret(val) {
-				return true
-			}
-		}
+	if hit {
+		return true
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return scriptTouchesPasswordOrSecret(string(raw))
 	}
 	return false
 }
 
-func rawJSONObject(raw json.RawMessage) map[string]json.RawMessage {
-	if len(raw) == 0 {
-		return nil
+func scanJSONValue(dec *json.Decoder, appKey, scriptKey bool) (bool, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return false, err
 	}
-	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil {
-		return nil
+	switch v := tok.(type) {
+	case json.Delim:
+		switch v {
+		case '[':
+			for dec.More() {
+				hit, err := scanJSONValue(dec, false, false)
+				if err != nil {
+					return false, err
+				}
+				if hit {
+					return true, nil
+				}
+			}
+			end, err := dec.Token()
+			if err != nil || end != json.Delim(']') {
+				return false, errors.New("malformed json array")
+			}
+			return false, nil
+		case '{':
+			for dec.More() {
+				kTok, err := dec.Token()
+				if err != nil {
+					return false, err
+				}
+				key, ok := kTok.(string)
+				if !ok {
+					return false, errors.New("malformed json object key")
+				}
+				if scriptTouchesPasswordOrSecret(key) {
+					return true, nil
+				}
+				isAppKey := strings.EqualFold(key, "app") ||
+					strings.EqualFold(key, "app_name") ||
+					strings.EqualFold(key, "bundle_id") ||
+					strings.EqualFold(key, "name")
+				isScriptKey := strings.EqualFold(key, "script")
+				hit, err := scanJSONValue(dec, isAppKey, isScriptKey)
+				if err != nil {
+					return false, err
+				}
+				if hit {
+					return true, nil
+				}
+			}
+			end, err := dec.Token()
+			if err != nil || end != json.Delim('}') {
+				return false, errors.New("malformed json object")
+			}
+			return false, nil
+		default:
+			return false, errors.New("unexpected json delimiter")
+		}
+	case string:
+		if appKey && IsPasswordOrSecretApp(v, v) {
+			return true, nil
+		}
+		if scriptKey {
+			scriptApps, _ := protectedapps.ScriptApps(v)
+			for _, a := range scriptApps {
+				if IsPasswordOrSecretApp(a, a) {
+					return true, nil
+				}
+			}
+		}
+		return scriptTouchesPasswordOrSecret(v), nil
+	default:
+		return false, nil
 	}
-	return m
 }
 
-func rawStringField(m map[string]json.RawMessage, key string) string {
-	var s string
-	if raw, ok := m[key]; ok && json.Unmarshal(raw, &s) == nil {
-		return s
-	}
-	return ""
+type rawField struct {
+	key string
+	val json.RawMessage
 }
 
-func rawStringSliceField(m map[string]json.RawMessage, key string) []string {
-	raw, ok := m[key]
-	if !ok {
+// rawJSONFields decodes a JSON object into an ordered list of raw key/value pairs,
+// preserving duplicate keys (both exact-case and case-folded) so security checks
+// can inspect every matching field rather than letting a map overwrite earlier entries.
+func rawJSONFields(raw json.RawMessage) []rawField {
+	if len(bytes.TrimSpace(raw)) == 0 {
 		return nil
 	}
-	var elems []json.RawMessage
-	if json.Unmarshal(raw, &elems) != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil || tok != json.Delim('{') {
 		return nil
 	}
-	out := make([]string, 0, len(elems))
-	for _, elem := range elems {
+	var fields []rawField
+	for dec.More() {
+		kTok, err := dec.Token()
+		if err != nil {
+			return nil
+		}
+		key, ok := kTok.(string)
+		if !ok {
+			return nil
+		}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return nil
+		}
+		fields = append(fields, rawField{key: key, val: val})
+	}
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
+		return nil
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil
+	}
+	return fields
+}
+
+func rawValueFields(fields []rawField, key string) []json.RawMessage {
+	var out []json.RawMessage
+	for _, f := range fields {
+		if strings.EqualFold(f.key, key) {
+			out = append(out, f.val)
+		}
+	}
+	return out
+}
+
+func rawStringFields(fields []rawField, key string) []string {
+	var out []string
+	for _, f := range fields {
+		if !strings.EqualFold(f.key, key) {
+			continue
+		}
 		var s string
-		if json.Unmarshal(elem, &s) == nil {
+		if json.Unmarshal(f.val, &s) == nil {
 			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func rawStringSliceFields(fields []rawField, key string) []string {
+	var out []string
+	for _, f := range fields {
+		if !strings.EqualFold(f.key, key) {
+			continue
+		}
+		var elems []json.RawMessage
+		if json.Unmarshal(f.val, &elems) != nil {
+			continue
+		}
+		for _, elem := range elems {
+			var s string
+			if json.Unmarshal(elem, &s) == nil {
+				out = append(out, s)
+			}
 		}
 	}
 	return out
