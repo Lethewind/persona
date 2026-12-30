@@ -488,6 +488,7 @@
     },
     "AssistantEntryNullableTime": {
       "x-untagged": true,
+      "x-json-value": true,
       "description": "An RFC 3339 expiry timestamp, or null when absent.",
       "oneOf": [
         {
@@ -501,6 +502,7 @@
     },
     "AssistantEntryNullableBool": {
       "x-untagged": true,
+      "x-json-value": true,
       "description": "Whether the choice is reversible; null means unknown.",
       "oneOf": [
         {

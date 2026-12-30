@@ -11908,12 +11908,12 @@ export interface AssistantMessagesResult {
 /**
  * An RFC 3339 expiry timestamp, or null when absent.
  */
-export type AssistantEntryNullableTime = unknown;
+export type AssistantEntryNullableTime = string | null;
 
 /**
  * Whether the choice is reversible; null means unknown.
  */
-export type AssistantEntryNullableBool = unknown;
+export type AssistantEntryNullableBool = boolean | null;
 
 export interface AssistantEntrySource {
   machine: string;
@@ -11945,7 +11945,7 @@ export interface AssistantEntryDecision {
   selected: string[];
   rejected: string[];
   reason: string;
-  reversible: unknown;
+  reversible: AssistantEntryNullableBool;
 }
 
 /**
@@ -12014,7 +12014,7 @@ export interface AssistantLedgerEntry {
   relayed_via: string[];
   scope: AssistantEntryScope;
   at: string;
-  expires_at: unknown;
+  expires_at: AssistantEntryNullableTime;
   supersedes: string;
   trust: string;
   status: string;

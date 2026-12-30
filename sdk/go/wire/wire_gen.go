@@ -11473,11 +11473,11 @@ type AssistantEntryScopeFilter struct {
 }
 
 type AssistantEntryDecision struct {
-	Options    []string        `json:"options"`
-	Selected   []string        `json:"selected"`
-	Rejected   []string        `json:"rejected"`
-	Reason     string          `json:"reason"`
-	Reversible json.RawMessage `json:"reversible"`
+	Options    []string                   `json:"options"`
+	Selected   []string                   `json:"selected"`
+	Rejected   []string                   `json:"rejected"`
+	Reason     string                     `json:"reason"`
+	Reversible AssistantEntryNullableBool `json:"reversible"`
 }
 
 // AssistantMemoryEntryID: an extension-local memory.entries id, without the hub's memory-extension: prefix.
@@ -11536,18 +11536,18 @@ type AssistantMemoryDeliveriesResult struct {
 }
 
 type AssistantLedgerEntry struct {
-	ID         string               `json:"id"`
-	Type       string               `json:"type"`
-	Text       string               `json:"text"`
-	Quote      string               `json:"quote"`
-	Source     AssistantEntrySource `json:"source"`
-	RelayedVia []string             `json:"relayed_via"`
-	Scope      AssistantEntryScope  `json:"scope"`
-	At         time.Time            `json:"at"`
-	ExpiresAt  json.RawMessage      `json:"expires_at"`
-	Supersedes string               `json:"supersedes"`
-	Trust      string               `json:"trust"`
-	Status     string               `json:"status"`
+	ID         string                     `json:"id"`
+	Type       string                     `json:"type"`
+	Text       string                     `json:"text"`
+	Quote      string                     `json:"quote"`
+	Source     AssistantEntrySource       `json:"source"`
+	RelayedVia []string                   `json:"relayed_via"`
+	Scope      AssistantEntryScope        `json:"scope"`
+	At         time.Time                  `json:"at"`
+	ExpiresAt  AssistantEntryNullableTime `json:"expires_at"`
+	Supersedes string                     `json:"supersedes"`
+	Trust      string                     `json:"trust"`
+	Status     string                     `json:"status"`
 	// The publisher. Reserved values are "user" (the owner, including an owner write on the extension's app screen),
 	// "agent", "import" and the legacy managed-rulebook curator id. A managed factbook self-write is stamped by the hub
 	// with the calling extension's authenticated id (the manifest id, a lowercase slug of at most 32 characters); the

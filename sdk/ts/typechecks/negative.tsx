@@ -1,6 +1,8 @@
 import { Button, Progress, Text, View, Html, callback, mount, useLoadEffect, useFetch } from "@persona/extension/ui";
 
 // Deliberately invalid fixtures. The separate compiler runner requires every line to fail.
+const invalidNullableTime: import("@persona/extension/wire").AssistantEntryNullableTime = 123;
+const invalidNullableBool: import("@persona/extension/wire").AssistantEntryNullableBool = "yes";
 const dom = <div />;
 const unknown = <UnknownNative key="unknown" />;
 const wrongText = <Text key="text" text={42} />;
