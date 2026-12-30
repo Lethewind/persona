@@ -75,7 +75,7 @@ func sameWindowStore(a, b WindowStore) bool {
 func (w windowState) hasUsage() bool {
 	return w.calls > 0 || w.modelCalls > 0 || w.agentRuns > 0 ||
 		w.inputTokens > 0 || w.outputTokens > 0 || w.cacheReadTokens > 0 || w.cacheWriteTokens > 0 ||
-		w.totalTokens > 0 || w.estimatedCostUSD > 0 || w.breached || w.ownerNotified
+		w.totalTokens > 0 || w.costUSD() > 0 || w.breached || w.ownerNotified
 }
 
 func (w windowState) isHydratedFor(storeGen uint64) bool {
@@ -161,7 +161,7 @@ func (l *Limiter) clearSafetyStateLocked() {
 }
 
 func (l *Limiter) evalSafetyDailyLocked(now time.Time) bool {
-	if l.policy.Enabled || l.safetyMode == assistantwire.BudgetModeOff || l.safetyDailyUSD <= 0 || l.daily.estimatedCostUSD < l.safetyDailyUSD {
+	if l.policy.Enabled || l.safetyMode == assistantwire.BudgetModeOff || l.safetyDailyUSD <= 0 || !costLimitReached(l.daily.costUSD(), l.safetyDailyUSD) {
 		l.clearSafetyStateLocked()
 		return false
 	}
@@ -256,7 +256,7 @@ func (l *Limiter) hydrateLocked(ctx context.Context) error {
 		w.cacheReadTokens += r.CacheReadTokens
 		w.cacheWriteTokens += r.CacheWriteTokens
 		w.totalTokens += r.TotalTokens
-		w.estimatedCostUSD += r.EstimatedCostUSD
+		w.addCost(r.EstimatedCostUSD)
 		if r.Breached {
 			w.breached, w.breachMetric = true, cmp.Or(w.breachMetric, r.BreachMetric)
 			if w.breachedAt.IsZero() {
@@ -501,7 +501,7 @@ func (l *Limiter) persistIntervalLocked() time.Duration {
 		if nearLimit(l.daily, l.policy.Daily) || nearLimit(l.monthly, l.policy.Monthly) {
 			return time.Second
 		}
-	} else if l.safetyMode != assistantwire.BudgetModeOff && l.safetyDailyUSD > 0 && l.daily.estimatedCostUSD >= 0.9*l.safetyDailyUSD {
+	} else if l.safetyMode != assistantwire.BudgetModeOff && l.safetyDailyUSD > 0 && costLimitReached(l.daily.costUSD(), 0.9*l.safetyDailyUSD) {
 		return time.Second
 	}
 	return defaultPersistInterval
@@ -513,7 +513,7 @@ func nearLimit(w windowState, cfg assistantwire.SpendingCapWindowConfig) bool {
 		return limit != nil && *limit > 0 && n >= *limit-*limit/10
 	}
 	return near(w.calls, cfg.MaxCalls) || near(w.totalTokens, cfg.MaxTokens) ||
-		cfg.MaxCostUSD != nil && *cfg.MaxCostUSD > 0 && w.estimatedCostUSD >= *cfg.MaxCostUSD*0.9
+		cfg.MaxCostUSD != nil && *cfg.MaxCostUSD > 0 && costLimitReached(w.costUSD(), *cfg.MaxCostUSD*0.9)
 }
 
 func (l *Limiter) stopPersistTimerLocked() {

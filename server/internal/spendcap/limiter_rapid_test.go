@@ -238,12 +238,34 @@ type rapidModelWindow struct {
 	cacheWriteTokens int64
 	totalTokens      int64
 	estimatedCostUSD float64
+	costComp         float64
 	breached         bool
 	breachMetric     string
 	ownerNotified    bool
 	ownerNotifiedAt  *time.Time
 	inflightCalls    int64
 	inflightGen      uint64
+}
+
+func (w *rapidModelWindow) addCost(delta float64) {
+	if delta <= 0 || math.IsNaN(delta) || math.IsInf(delta, 0) {
+		return
+	}
+	t := w.estimatedCostUSD + delta
+	if math.Abs(w.estimatedCostUSD) >= math.Abs(delta) {
+		w.costComp += (w.estimatedCostUSD - t) + delta
+	} else {
+		w.costComp += (delta - t) + w.estimatedCostUSD
+	}
+	w.estimatedCostUSD = t
+}
+
+func (w rapidModelWindow) costUSD() float64 {
+	return w.estimatedCostUSD + w.costComp
+}
+
+func rapidCostLimitReached(used, limit float64) bool {
+	return used > 0 && limit > 0 && used >= limit*(1-1e-15)
 }
 
 func (w rapidModelWindow) snapshot() assistantwire.SpendingCapWindowUsage {
@@ -259,7 +281,7 @@ func (w rapidModelWindow) snapshot() assistantwire.SpendingCapWindowUsage {
 		CacheReadTokens:  w.cacheReadTokens,
 		CacheWriteTokens: w.cacheWriteTokens,
 		TotalTokens:      w.totalTokens,
-		EstimatedCostUSD: w.estimatedCostUSD,
+		EstimatedCostUSD: w.costUSD(),
 		Breached:         w.breached,
 		BreachMetric:     w.breachMetric,
 		OwnerNotified:    w.ownerNotified,
@@ -337,7 +359,7 @@ func (m *rapidModel) clearSafety() {
 
 func (m *rapidModel) evalSafety(now time.Time) bool {
 	if m.policy.Enabled || m.safetyMode == assistantwire.BudgetModeOff || m.safetyDailyUSD <= 0 ||
-		m.daily.estimatedCostUSD < m.safetyDailyUSD {
+		!rapidCostLimitReached(m.daily.costUSD(), m.safetyDailyUSD) {
 		m.clearSafety()
 		return false
 	}
@@ -366,7 +388,7 @@ func (m *rapidModel) rollover(now time.Time) {
 }
 
 func (m *rapidModel) checkExceeded(w *rapidModelWindow, cfg assistantwire.SpendingCapWindowConfig, includeInflight bool) (string, bool) {
-	if cfg.MaxCostUSD != nil && *cfg.MaxCostUSD > 0 && w.estimatedCostUSD >= *cfg.MaxCostUSD {
+	if cfg.MaxCostUSD != nil && *cfg.MaxCostUSD > 0 && rapidCostLimitReached(w.costUSD(), *cfg.MaxCostUSD) {
 		return assistantwire.SpendingCapMetricCostUSD, true
 	}
 	if cfg.MaxTokens != nil && *cfg.MaxTokens > 0 && w.totalTokens >= *cfg.MaxTokens {
@@ -402,7 +424,7 @@ func (m *rapidModel) buildExceeded(w *rapidModelWindow, cfg assistantwire.Spendi
 		action:    rapidFirstNonEmpty(action, assistantwire.SpendingCapActionStop),
 		resetsAt:  w.resetsAt,
 		source:    source,
-		usedCost:  w.estimatedCostUSD,
+		usedCost:  w.costUSD(),
 		usedTok:   w.totalTokens,
 		usedCalls: w.calls,
 	}
@@ -425,7 +447,7 @@ func (m *rapidModel) buildNotice(w *rapidModelWindow, cfg assistantwire.Spending
 		ResetsAt:    w.resetsAt,
 		Metric:      metric,
 		Action:      rapidFirstNonEmpty(m.policy.Action, assistantwire.SpendingCapActionStop),
-		UsedCostUSD: w.estimatedCostUSD,
+		UsedCostUSD: w.costUSD(),
 		UsedTokens:  w.totalTokens,
 		UsedCalls:   w.calls,
 		Source:      source,
@@ -534,7 +556,7 @@ func (m *rapidModel) recordModel(now time.Time, modelName, source string, usage 
 		w.cacheReadTokens += crTok
 		w.cacheWriteTokens += cwTok
 		w.totalTokens += total
-		w.estimatedCostUSD += cost
+		w.addCost(cost)
 	}
 	add(&m.daily)
 	add(&m.monthly)
@@ -573,7 +595,7 @@ func (m *rapidModel) recordAgentUsage(now time.Time, modelName, agent string, in
 		w.cacheReadTokens += crTok
 		w.cacheWriteTokens += cwTok
 		w.totalTokens += total
-		w.estimatedCostUSD += cost
+		w.addCost(cost)
 	}
 	add(&m.daily)
 	add(&m.monthly)
@@ -1079,7 +1101,7 @@ func (h *rapidLimiterHarness) predictedAdmissionBlocked(priority string) bool {
 	snap := h.lastSnap
 	if !p.Enabled {
 		if h.safetyMode == assistantwire.BudgetModeEnforce && h.safetyUSD > 0 &&
-			snap.Daily.EstimatedCostUSD >= h.safetyUSD && priority != assistantwire.SpendingCapPriorityP0 {
+			rapidCostLimitReached(snap.Daily.EstimatedCostUSD, h.safetyUSD) && priority != assistantwire.SpendingCapPriorityP0 {
 			return true
 		}
 		return false
@@ -1099,7 +1121,7 @@ func (h *rapidLimiterHarness) predictedAdmissionBlocked(priority string) bool {
 		return n
 	}
 	exceeded := func(w assistantwire.SpendingCapWindowUsage, cfg assistantwire.SpendingCapWindowConfig, window string) bool {
-		if cfg.MaxCostUSD != nil && *cfg.MaxCostUSD > 0 && w.EstimatedCostUSD >= *cfg.MaxCostUSD {
+		if cfg.MaxCostUSD != nil && *cfg.MaxCostUSD > 0 && rapidCostLimitReached(w.EstimatedCostUSD, *cfg.MaxCostUSD) {
 			return true
 		}
 		if cfg.MaxTokens != nil && *cfg.MaxTokens > 0 && w.TotalTokens >= *cfg.MaxTokens {
@@ -1173,7 +1195,7 @@ func (h *rapidLimiterHarness) begin(tb rapid.TB, priority, callerSource, route, 
 	}
 	predicted := h.predictedAdmissionBlocked(priority)
 	preSafetyTripping := !h.model.policy.Enabled && h.safetyUSD > 0 &&
-		h.lastSnap.Daily.EstimatedCostUSD >= h.safetyUSD
+		rapidCostLimitReached(h.lastSnap.Daily.EstimatedCostUSD, h.safetyUSD)
 	mark := h.noticeMark()
 	finish, err := h.lim.BeginModelCall(ctx, modelName, route)
 	now := h.clk.Now()

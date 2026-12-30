@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -80,6 +81,7 @@ type windowState struct {
 	cacheWriteTokens int64
 	totalTokens      int64
 	estimatedCostUSD float64
+	costComp         float64
 	breached         bool
 	breachMetric     string
 	breachedAt       time.Time
@@ -467,7 +469,7 @@ func (l *Limiter) RecordAgentUsage(ctx context.Context, machine, model, agent st
 		w.cacheReadTokens += crTok
 		w.cacheWriteTokens += cwTok
 		w.totalTokens += total
-		w.estimatedCostUSD += cost
+		w.addCost(cost)
 		w.dirtyGen++
 	}
 	addTokens(&l.daily)
@@ -507,7 +509,7 @@ func (l *Limiter) recordModelLocked(now time.Time, model, source string, usage a
 		w.cacheReadTokens += crTok
 		w.cacheWriteTokens += cwTok
 		w.totalTokens += total
-		w.estimatedCostUSD += cost
+		w.addCost(cost)
 		w.dirtyGen++
 	}
 	add(&l.daily)
@@ -611,8 +613,29 @@ func (l *Limiter) refreshBreachStateLocked() {
 	refresh(&l.monthly, l.policy.Monthly)
 }
 
+func (w *windowState) addCost(delta float64) {
+	if delta <= 0 || math.IsNaN(delta) || math.IsInf(delta, 0) {
+		return
+	}
+	t := w.estimatedCostUSD + delta
+	if math.Abs(w.estimatedCostUSD) >= math.Abs(delta) {
+		w.costComp += (w.estimatedCostUSD - t) + delta
+	} else {
+		w.costComp += (delta - t) + w.estimatedCostUSD
+	}
+	w.estimatedCostUSD = t
+}
+
+func (w windowState) costUSD() float64 {
+	return w.estimatedCostUSD + w.costComp
+}
+
+func costLimitReached(used, limit float64) bool {
+	return used > 0 && limit > 0 && used >= limit*(1-1e-15)
+}
+
 func checkWindowExceeded(w *windowState, cfg assistantwire.SpendingCapWindowConfig, includeInflight bool) (string, bool) {
-	if cfg.MaxCostUSD != nil && *cfg.MaxCostUSD > 0 && w.estimatedCostUSD >= *cfg.MaxCostUSD {
+	if cfg.MaxCostUSD != nil && *cfg.MaxCostUSD > 0 && costLimitReached(w.costUSD(), *cfg.MaxCostUSD) {
 		return assistantwire.SpendingCapMetricCostUSD, true
 	}
 	if cfg.MaxTokens != nil && *cfg.MaxTokens > 0 && w.totalTokens >= *cfg.MaxTokens {
@@ -645,7 +668,7 @@ func buildExceededError(w *windowState, cfg assistantwire.SpendingCapWindowConfi
 		metric:      metric,
 		action:      cmp.Or(action, assistantwire.SpendingCapActionStop),
 		resetsAt:    w.resetsAt,
-		usedCostUSD: w.estimatedCostUSD,
+		usedCostUSD: w.costUSD(),
 		usedTokens:  w.totalTokens,
 		usedCalls:   w.calls,
 		source:      source,
@@ -669,7 +692,7 @@ func buildNotice(w *windowState, cfg assistantwire.SpendingCapWindowConfig, metr
 		ResetsAt:    w.resetsAt,
 		Metric:      metric,
 		Action:      cmp.Or(action, assistantwire.SpendingCapActionStop),
-		UsedCostUSD: w.estimatedCostUSD,
+		UsedCostUSD: w.costUSD(),
 		UsedTokens:  w.totalTokens,
 		UsedCalls:   w.calls,
 		Source:      source,
@@ -809,7 +832,7 @@ func (w windowState) snapshot() assistantwire.SpendingCapWindowUsage {
 		CacheReadTokens:  w.cacheReadTokens,
 		CacheWriteTokens: w.cacheWriteTokens,
 		TotalTokens:      w.totalTokens,
-		EstimatedCostUSD: w.estimatedCostUSD,
+		EstimatedCostUSD: w.costUSD(),
 		Breached:         w.breached,
 		BreachMetric:     w.breachMetric,
 		OwnerNotified:    w.ownerNotified,
