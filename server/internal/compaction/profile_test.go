@@ -107,9 +107,37 @@ func TestAssistantCodexCapacity(t *testing.T) {
 		{[]string{"--config=model_context_window=200_000"}, 200000},
 		{[]string{"model_context_window=1000000\n[profiles.small]\nmodel_context_window=128000 # cap\n"}, 128000},
 		{[]string{"-c", "model_auto_compact_token_limit=200000"}, 0},
+		{[]string{"-c", "model_context_window=99999999999999999999"}, 0},
+		{[]string{"-c", "model_context_window=99999999999999999999", "-c", "model_context_window=128000"}, 128000},
 	} {
 		if got := CodexCapacity(tt.args); got != tt.want {
 			t.Fatalf("%q: %d, want %d", tt.args, got, tt.want)
 		}
+	}
+}
+
+func TestContextLimitOverflow(t *testing.T) {
+	for _, tt := range []struct {
+		in   string
+		want int
+	}{
+		{"99999999999999999999", 0},
+		{"9223372036854775808", 0},
+		{"-1", 0},
+		{"", 0},
+		{"abc", 0},
+		{"128000", 128000},
+		{" 128000 ", 128000},
+	} {
+		if got := ContextLimit(tt.in); got != tt.want {
+			t.Fatalf("ContextLimit(%q) = %d, want %d", tt.in, got, tt.want)
+		}
+	}
+
+	if got := CodexCapacity([]string{"-c", "model_context_window=99999999999999999999"}); got != 0 {
+		t.Fatalf("CodexCapacity(overflow only) = %d, want 0", got)
+	}
+	if got := CodexCapacity([]string{"model_context_window=9223372036854775808\n[profiles.small]\nmodel_context_window=128000\n"}); got != 128000 {
+		t.Fatalf("CodexCapacity(overflow + 128000) = %d, want 128000", got)
 	}
 }

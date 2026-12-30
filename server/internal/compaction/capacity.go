@@ -15,8 +15,8 @@ func SmallerCapacity(a, b int) int {
 }
 
 func ContextLimit(s string) int {
-	n, _ := strconv.Atoi(strings.TrimSpace(s))
-	if n < 0 {
+	n, err := strconv.Atoi(strings.TrimSpace(s))
+	if err != nil || n < 0 {
 		return 0
 	}
 	return n
