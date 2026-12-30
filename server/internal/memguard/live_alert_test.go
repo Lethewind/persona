@@ -549,3 +549,150 @@ func TestLiveHeapMonitorNilReceiverAndBackwardClock(t *testing.T) {
 		t.Fatalf("expected alert at cooldown boundary after reset, got %d", len(l))
 	}
 }
+
+func TestLiveHeapMonitorBackwardClockResumesRates(t *testing.T) {
+	const limit = int64(1000 * mib)
+
+	t.Run("one minute cooldown resumes exact rates on next tick", func(t *testing.T) {
+		var l logs
+		policy := liveHeapPolicy{
+			alertPercent:   80,
+			recoverPercent: 70,
+			alertSamples:   1,
+			recoverSamples: 2,
+			cooldown:       time.Minute,
+		}
+		m := newLiveHeapMonitor("assistant", policy, l.logf)
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+
+		baseUsage := usage{
+			inUse:           900 * mib,
+			live:            860 * mib,
+			heapAlloc:       870 * mib,
+			nextGC:          940 * mib,
+			totalAlloc:      1000 * mib,
+			numGC:           100,
+			gcCPUSeconds:    10,
+			totalCPUSeconds: 100,
+			goroutines:      50,
+		}
+		m.observe(now, limit, baseUsage, "")
+		if len(l) != 1 || !m.isAlerting() {
+			t.Fatalf("expected initial alert, got logs=%q alerting=%v", l, m.isAlerting())
+		}
+
+		// Jump wall-clock backward by 2h: alert fires safely with non-negative zero rates and resets baseline.
+		now = now.Add(-2 * time.Hour)
+		backUsage := baseUsage
+		backUsage.totalAlloc += 60 * mib
+		backUsage.numGC += 6
+		m.observe(now, limit, backUsage, "")
+		if len(l) != 2 {
+			t.Fatalf("expected alert on backward clock jump, got %d: %q", len(l), l)
+		}
+		for _, want := range []string{"alloc_rate_mib_s=0.00", "gc_cycles_per_min=0.00"} {
+			if !strings.Contains(l[1], want) {
+				t.Errorf("backward-jump alert missing %q in %q", want, l[1])
+			}
+		}
+
+		// Advance +1m after backward jump with +120 MiB allocated and +12 GC cycles -> 2.00 MiB/s and 12.00/min.
+		now = now.Add(time.Minute)
+		nextUsage := backUsage
+		nextUsage.totalAlloc += 120 * mib
+		nextUsage.numGC += 12
+		nextUsage.gcCPUSeconds += 15
+		nextUsage.totalCPUSeconds += 60
+		m.observe(now, limit, nextUsage, "")
+		if len(l) != 3 {
+			t.Fatalf("expected resumed alert after +1m, got %d: %q", len(l), l)
+		}
+		for _, want := range []string{"alloc_rate_mib_s=2.00", "gc_cycles_per_min=12.00", "gc_cpu_pct=25.00"} {
+			if !strings.Contains(l[2], want) {
+				t.Errorf("resumed alert missing %q in %q", want, l[2])
+			}
+		}
+	})
+
+	t.Run("default policy resumes non-zero rates once cooldown elapses", func(t *testing.T) {
+		var l logs
+		policy := defaultLiveHeapPolicy()
+		m := newLiveHeapMonitor("assistant", policy, l.logf)
+		now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+
+		cur := usage{
+			inUse:           900 * mib,
+			live:            860 * mib,
+			heapAlloc:       870 * mib,
+			nextGC:          940 * mib,
+			totalAlloc:      1000 * mib,
+			numGC:           100,
+			gcCPUSeconds:    10,
+			totalCPUSeconds: 100,
+			goroutines:      50,
+		}
+		for range policy.alertSamples {
+			m.observe(now, limit, cur, "")
+			now = now.Add(time.Minute)
+			cur.totalAlloc += 60 * mib
+			cur.numGC += 6
+		}
+		if len(l) != 1 || !m.isAlerting() {
+			t.Fatalf("expected 1 alert after initial sustained breach, got %d", len(l))
+		}
+
+		// Jump wall-clock backward by 2h: alert fires safely and resets baseline to the jumped timestamp.
+		now = now.Add(-2 * time.Hour)
+		m.observe(now, limit, cur, "")
+		if len(l) != 2 {
+			t.Fatalf("expected alert on backward clock jump, got %d: %q", len(l), l)
+		}
+		for _, want := range []string{"alloc_rate_mib_s=0.00", "gc_cycles_per_min=0.00"} {
+			if !strings.Contains(l[1], want) {
+				t.Errorf("backward-jump alert missing %q in %q", want, l[1])
+			}
+		}
+
+		// Advance by default cooldown (15m) with +1800 MiB (2.00 MiB/s) and +180 GC cycles (12.00/min).
+		now = now.Add(policy.cooldown)
+		cur.totalAlloc += 1800 * mib
+		cur.numGC += 180
+		cur.gcCPUSeconds += 90
+		cur.totalCPUSeconds += 900
+		m.observe(now, limit, cur, "")
+		if len(l) != 3 {
+			t.Fatalf("expected alert after default 15m cooldown, got %d: %q", len(l), l)
+		}
+		for _, want := range []string{"alloc_rate_mib_s=2.00", "gc_cycles_per_min=12.00", "gc_cpu_pct=10.00"} {
+			if !strings.Contains(l[2], want) {
+				t.Errorf("post-cooldown alert missing %q in %q", want, l[2])
+			}
+		}
+	})
+}
+
+func BenchmarkLiveHeapMonitorObserve(b *testing.B) {
+	const limit = int64(1000 * mib)
+	m := newLiveHeapMonitor("assistant", defaultLiveHeapPolicy(), func(string, ...any) {})
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	u := usage{
+		inUse:           900 * mib,
+		live:            860 * mib,
+		heapAlloc:       870 * mib,
+		nextGC:          940 * mib,
+		totalAlloc:      1000 * mib,
+		numGC:           100,
+		gcCPUSeconds:    10,
+		totalCPUSeconds: 100,
+		goroutines:      50,
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		now = now.Add(time.Minute)
+		u.totalAlloc += 60 * mib
+		u.numGC += 6
+		u.gcCPUSeconds += 2
+		u.totalCPUSeconds += 60
+		m.observe(now, limit, u, "20261227T120000Z-assistant-1")
+	}
+}

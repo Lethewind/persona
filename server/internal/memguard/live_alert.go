@@ -185,11 +185,9 @@ func (m *liveHeapMonitor) observe(now time.Time, softLimit int64, u usage, snaps
 
 	m.mu.Lock()
 	allocRateMiBS, gcCyclesPerMin, gcCPUPct := m.ratesLocked(now, u)
-	if !m.hasPrev || !now.Before(m.prevTime) {
-		m.prevTime = now
-		m.prevUsage = u
-		m.hasPrev = true
-	}
+	m.prevTime = now
+	m.prevUsage = u
+	m.hasPrev = true
 
 	if !m.policy.enabled() || softLimit <= 0 || softLimit == math.MaxInt64 {
 		m.resetLocked()
