@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -53,11 +52,18 @@ func runScheduledScript(ctx context.Context, machine string, s proto.ScheduledSc
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(s.TimeoutSeconds)*time.Second)
 	defer cancel()
-	args := append([]string{"-s", "--"}, s.Args...)
+	// The shell reads the source from a descriptor of its own. On stdin, a command that reads its input would take the
+	// lines after it, and the steps lost that way would still end in exit code 0.
+	source, feed, err := os.Pipe()
+	if err != nil {
+		return result, &rpc.Error{Code: "exec_failed", Message: "scheduled script could not start"}
+	}
+	defer feed.Close() // also ends the write below when the shell exits before the end of the source
+	args := append([]string{"/dev/fd/3"}, s.Args...)
 	cmd := exec.CommandContext(ctx, s.Interpreter, args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(s.Source)
+	cmd.ExtraFiles = []*os.File{source} // descriptor 3; stdin is the null device
 	setProcGroup(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process != nil {
@@ -73,9 +79,15 @@ func runScheduledScript(ctx context.Context, machine string, s proto.ScheduledSc
 		cmd.Stdout = output
 	}
 	cmd.Stderr = diagnostic
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	source.Close()
+	if err != nil {
 		return result, &rpc.Error{Code: "exec_failed", Message: "scheduled script could not start"}
 	}
+	go func() {
+		_, _ = io.WriteString(feed, s.Source)
+		feed.Close()
+	}()
 	err = cmd.Wait()
 	if cmd.Process != nil {
 		killProcGroup(cmd.Process.Pid)
