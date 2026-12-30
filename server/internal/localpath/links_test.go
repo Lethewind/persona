@@ -1,6 +1,11 @@
 package localpath
 
-import "testing"
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestNormalizeWinLinkTarget(t *testing.T) {
 	for _, tc := range []struct {
@@ -92,5 +97,58 @@ func TestIsInsideOrEqualAndWithin(t *testing.T) {
 				t.Fatalf("Within(%q, %q) = %v, want %v", tc.dir, tc.root, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestResolveExistingPreservesSymlinkBeforeDotDot(t *testing.T) {
+	root := t.TempDir()
+	ws := filepath.Join(root, "ws")
+	outside := filepath.Join(root, "outside")
+	outsideSub := filepath.Join(outside, "sub")
+	for _, dir := range []string{ws, outsideSub} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outsideSub, filepath.Join(ws, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	realOutside, err := filepath.EvalSymlinks(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := ResolveExisting(ws+"/escape/../newsecret.txt", filepath.EvalSymlinks)
+	want := filepath.Join(realOutside, "newsecret.txt")
+	if got != want {
+		t.Fatalf("ResolveExisting(%q) = %q, want %q", ws+"/escape/../newsecret.txt", got, want)
+	}
+
+	// Trailing slash on missing path after symlink/.. must still resolve through the symlink.
+	gotTrailing := ResolveExisting(ws+"/escape/../missingdir/", filepath.EvalSymlinks)
+	wantTrailing := filepath.Join(realOutside, "missingdir")
+	if gotTrailing != wantTrailing {
+		t.Fatalf("ResolveExisting(%q) = %q, want %q", ws+"/escape/../missingdir/", gotTrailing, wantTrailing)
+	}
+
+	// Single-segment relative missing path stops at "." and preserves the missing segment.
+	if gotRel := ResolveExisting("rel_missing", filepath.EvalSymlinks); gotRel != "rel_missing" {
+		t.Fatalf("ResolveExisting(%q) = %q, want %q", "rel_missing", gotRel, "rel_missing")
+	}
+	// When eval resolves "." to an absolute cwd, single-segment relative missing path joins onto cwd.
+	if gotRelAbs := ResolveExisting("rel_missing", func(p string) (string, error) {
+		if p == "." {
+			return realOutside, nil
+		}
+		return "", errors.New("not found")
+	}); gotRelAbs != filepath.Join(realOutside, "rel_missing") {
+		t.Fatalf("ResolveExisting(%q, cwd-eval) = %q, want %q", "rel_missing", gotRelAbs, filepath.Join(realOutside, "rel_missing"))
+	}
+
+	// Root fallback when eval fails on "/".
+	if gotRoot := ResolveExisting("/", func(string) (string, error) {
+		return "", errors.New("eval failed")
+	}); gotRoot != "/" {
+		t.Fatalf("ResolveExisting(\"/\", fail) = %q, want %q", gotRoot, "/")
 	}
 }

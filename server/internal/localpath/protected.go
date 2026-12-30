@@ -88,21 +88,45 @@ func NamedAnywhere(p string, rels []string) bool {
 	return false
 }
 
-// ProtectedOnTheWay reports whether path (links followed) or a folder it lies in is one of rels by file identity.
-func ProtectedOnTheWay(path, home string, rels []string) bool {
-	if home == "" {
-		return false
-	}
-	for p := filepath.Clean(path); ; p = filepath.Dir(p) {
-		if st, err := os.Lstat(p); err == nil {
-			if IsProtected(st, home, rels) {
+func isProtectedStep(p, home string, rels []string) bool {
+	if st, err := os.Lstat(p); err == nil {
+		if IsProtected(st, home, rels) {
+			return true
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			if target, err := os.Stat(p); err == nil && IsProtected(target, home, rels) {
 				return true
 			}
-			if st.Mode()&os.ModeSymlink != 0 {
-				if target, err := os.Stat(p); err == nil && IsProtected(target, home, rels) {
-					return true
-				}
-			}
+		}
+	}
+	return false
+}
+
+// ProtectedOnTheWay reports whether path (links followed) or a folder it lies in is one of rels by file identity.
+func ProtectedOnTheWay(path, home string, rels []string) bool {
+	if home == "" || path == "" {
+		return false
+	}
+	// Walk uncollapsed raw prefixes first so dangling symlinks followed by ".." cannot be folded away by filepath.Clean.
+	raw := StripWinExtendedPath(path)
+	if vol := filepath.VolumeName(raw); len(raw) > len(vol)+1 {
+		raw = trimTrailingSeps(raw, len(vol)+1)
+	}
+	for q := raw; ; {
+		if isProtectedStep(q, home, rels) {
+			return true
+		}
+		parent, _, ok := splitRawPathTail(q)
+		if !ok {
+			break
+		}
+		q = parent
+	}
+	// Resolve symlinks (preserving symlinks before "..") and walk the physical path upward.
+	resolved := ResolveExisting(path, EvalPathLinks)
+	for p := filepath.Clean(resolved); ; p = filepath.Dir(p) {
+		if isProtectedStep(p, home, rels) {
+			return true
 		}
 		if filepath.Dir(p) == p {
 			return false

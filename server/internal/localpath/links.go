@@ -273,19 +273,60 @@ func IsInsideOrEqual(sub, base string) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
+func isPathSep(b byte) bool {
+	return b == '/' || b == filepath.Separator
+}
+
+func trimTrailingSeps(q string, minLen int) string {
+	for len(q) > minLen && isPathSep(q[len(q)-1]) {
+		q = q[:len(q)-1]
+	}
+	return q
+}
+
+// splitRawPathTail peels the final raw component from q without calling filepath.Clean,
+// preserving symlinks before ".." until evaluated.
+func splitRawPathTail(q string) (parent, leaf string, ok bool) {
+	vol := filepath.VolumeName(q)
+	q = trimTrailingSeps(q, len(vol)+1)
+	if len(q) <= len(vol) || (len(q) == len(vol)+1 && isPathSep(q[len(vol)])) || q[len(vol):] == "." {
+		return "", "", false
+	}
+	idx := -1
+	for i := len(q) - 1; i >= len(vol); i-- {
+		if isPathSep(q[i]) {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return vol + ".", q[len(vol):], true
+	}
+	if idx == len(vol) {
+		return q[:idx+1], q[idx+1:], true
+	}
+	parent = trimTrailingSeps(q[:idx], len(vol)+1)
+	return parent, q[idx+1:], true
+}
+
 // ResolveExisting resolves the longest existing ancestor and preserves its missing suffix.
 func ResolveExisting(p string, eval func(string) (string, error)) string {
 	p = StripWinExtendedPath(p)
-	rest := ""
+	var leaves []string
 	for q := p; ; {
 		if real, err := eval(q); err == nil {
-			return StripWinExtendedPath(filepath.Join(real, rest))
+			parts := make([]string, 0, 1+len(leaves))
+			parts = append(parts, real)
+			for i := len(leaves) - 1; i >= 0; i-- {
+				parts = append(parts, leaves[i])
+			}
+			return StripWinExtendedPath(filepath.Join(parts...))
 		}
-		parent := filepath.Dir(q)
-		if parent == q {
+		parent, leaf, ok := splitRawPathTail(q)
+		if !ok {
 			return p
 		}
-		rest = filepath.Join(filepath.Base(q), rest)
+		leaves = append(leaves, leaf)
 		q = parent
 	}
 }

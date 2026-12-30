@@ -194,3 +194,60 @@ func TestProtectedSymlinkContainmentRapid(t *testing.T) {
 		}
 	})
 }
+
+func TestProtectedOnTheWaySymlinkSubdirAndDotDot(t *testing.T) {
+	root := t.TempDir()
+	home := filepath.Join(root, "home")
+	ws := filepath.Join(root, "ws")
+	sshKeys := filepath.Join(home, ".ssh", "keys")
+	notesDir := filepath.Join(home, "notes")
+	for _, dir := range []string{sshKeys, notesDir, ws} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(notesDir, "readme.txt"), []byte("ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	alias := filepath.Join(ws, "alias")
+	if err := os.Symlink(sshKeys, alias); err != nil {
+		t.Fatal(err)
+	}
+	sym := filepath.Join(ws, "sym")
+	if err := os.Symlink(notesDir, sym); err != nil {
+		t.Fatal(err)
+	}
+
+	rels := []string{".ssh"}
+
+	if !ProtectedOnTheWay(alias+"/id_rsa", home, rels) {
+		t.Fatalf("ProtectedOnTheWay(%q) = false, want true (symlink to protected subdir)", alias+"/id_rsa")
+	}
+	if !ProtectedOnTheWay(ws+"/sym/../.ssh/id_rsa", home, rels) {
+		t.Fatalf("ProtectedOnTheWay(%q) = false, want true (symlink followed by .. into protected dir)", ws+"/sym/../.ssh/id_rsa")
+	}
+	if ProtectedOnTheWay(ws+"/sym/../notes/readme.txt", home, rels) {
+		t.Fatalf("ProtectedOnTheWay(%q) = true, want false (safe non-protected path)", ws+"/sym/../notes/readme.txt")
+	}
+
+	// Dangling .ssh symlink followed by sub/.. or .. must still be caught before filepath.Clean collapses "..".
+	danglingHome := filepath.Join(root, "dangling-home")
+	if err := os.MkdirAll(danglingHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/nonexistent/target", filepath.Join(danglingHome, ".ssh")); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{
+		danglingHome + "/.ssh/sub/../hosts.yml",
+		danglingHome + "/.ssh/../hosts.yml",
+	} {
+		if !ProtectedOnTheWay(p, danglingHome, rels) {
+			t.Fatalf("ProtectedOnTheWay(%q) = false, want true (dangling symlink with ..)", p)
+		}
+	}
+	if ProtectedOnTheWay(danglingHome+"/safe/hosts.yml", danglingHome, rels) {
+		t.Fatalf("ProtectedOnTheWay(%q) = true, want false", danglingHome+"/safe/hosts.yml")
+	}
+}
