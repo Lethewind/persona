@@ -1,9 +1,48 @@
 package db
 
 import (
+	"slices"
 	"testing"
 	"time"
 )
+
+func TestTodoDispatchBlockersLockSet(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	if _, err := d.pool.Exec(ctx, `
+		INSERT INTO todos (id, title) SELECT id, id FROM unnest(ARRAY['owner','root','target','legacy','retired']) AS id;
+		INSERT INTO todo_blockers (id, todo_id, kind, target_ref, state, legacy_after) VALUES
+			('a', 'owner', 'todo_done', 'target', 'active', false),
+			('b', 'owner', 'todo_done', 'legacy', 'active', true),
+			('c', 'owner', 'todo_done', 'retired', 'cancelled', false)`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		gate TodoDispatchGate
+		free []string
+	}{
+		{TodoDispatchGate{}, []string{"legacy", "retired", "root"}},
+		{TodoDispatchGate{EnforceAfter: true, RequestRoot: "root"}, []string{"retired"}},
+		{TodoDispatchGate{RequestRoot: "target"}, []string{"legacy", "retired", "root"}},
+	} {
+		tx, err := d.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lockTodoDispatch(ctx, tx, "owner", tc.gate); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatal(err)
+		}
+		// A second connection sees precisely the rows outside the lock set.
+		var free []string
+		err = d.pool.QueryRow(ctx, `SELECT ARRAY(SELECT id FROM todos ORDER BY id FOR UPDATE SKIP LOCKED)`).Scan(&free)
+		if rollbackErr := tx.Rollback(ctx); rollbackErr != nil {
+			t.Fatal(rollbackErr)
+		}
+		if err != nil || !slices.Equal(free, tc.free) {
+			t.Fatalf("gate %+v: unlocked %v, want %v, err %v", tc.gate, free, tc.free, err)
+		}
+	}
+}
 
 func TestTodoTopologyMigrationImportsLegacyWaits(t *testing.T) {
 	ctx := t.Context()

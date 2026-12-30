@@ -86,11 +86,13 @@ func (d *DB) TodoDispatchBlockers(ctx context.Context, todoID string, gate TodoD
 func lockTodoDispatch(ctx context.Context, tx pgx.Tx, todoID string, gate TodoDispatchGate) ([]TodoBlockerRow, error) {
 	// Use the same ID order as topology writes. Check the graph in a fresh statement
 	// after locking so a reopen that committed while waiting is visible.
+	// A single array lets PostgreSQL probe the primary key. With OR and an IN
+	// subquery it scanned every to-do to filter for just these rows.
 	rows, err := tx.Query(ctx, `SELECT id FROM `+todosTable+`
-		WHERE id = $1 OR id = NULLIF($3, '') OR id IN (
+		WHERE id = ANY(ARRAY[$1::text, NULLIF($3::text, '')] || ARRAY(
 			SELECT target_ref FROM todo_blockers WHERE todo_id = $1 AND kind = 'todo_done'
 			  AND state <> 'cancelled' AND (NOT legacy_after OR $2)
-		) ORDER BY id COLLATE "C" FOR UPDATE`, todoID, gate.EnforceAfter, gate.RequestRoot)
+		)) ORDER BY id COLLATE "C" FOR UPDATE`, todoID, gate.EnforceAfter, gate.RequestRoot)
 	if err != nil {
 		return nil, err
 	}
