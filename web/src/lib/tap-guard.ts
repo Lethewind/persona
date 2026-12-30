@@ -46,8 +46,9 @@ export class TapGuardSurface {
   private openedAt = 0;
   private readonly keys = new Map<string, Entry>();
   private readonly held = new Map<HTMLElement, Entry>();
+  private readonly timers = new Map<HTMLElement, ReturnType<typeof setTimeout>>();
   private observer: IntersectionObserver | null = null;
-  private readonly observed = new WeakMap<Element, Entry>();
+  private observed = new WeakMap<Element, Entry>();
 
   constructor(private readonly openGraceMs = 0) {}
 
@@ -61,6 +62,11 @@ export class TapGuardSurface {
 
   /** Forget every answer this surface held: tests start with a clean, just-opened view. */
   reset(): void {
+    for (const timer of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+    this.observer?.disconnect();
+    this.observer = null;
+    this.observed = new WeakMap();
     for (const el of this.held.keys()) el.removeAttribute(TAP_GUARD_ATTR);
     this.held.clear();
     this.keys.clear();
@@ -92,12 +98,32 @@ export class TapGuardSurface {
     return false;
   }
 
+  /** Release a card's buttons without resetting the other cards on this surface. */
+  detach(key: string, elements: Iterable<HTMLElement>): void {
+    const entry = this.keys.get(key);
+    for (const el of elements) {
+      entry?.els.delete(el);
+      this.release(el);
+      if (this.observed.delete(el)) this.observer?.unobserve(el);
+    }
+  }
+
+  private clearTimer(el: HTMLElement): void {
+    const timer = this.timers.get(el);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      this.timers.delete(el);
+    }
+  }
+
   private release(el: HTMLElement): void {
+    this.clearTimer(el);
     this.held.delete(el);
     el.removeAttribute(TAP_GUARD_ATTR);
   }
 
   private hold(el: HTMLElement, entry: Entry): void {
+    this.clearTimer(el);
     const left = entry.until - clock();
     if (left <= 0) {
       this.release(el);
@@ -105,9 +131,12 @@ export class TapGuardSurface {
     }
     this.held.set(el, entry);
     el.setAttribute(TAP_GUARD_ATTR, "");
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      if (this.timers.get(el) !== timer) return;
+      this.timers.delete(el);
       if (this.held.get(el) === entry) this.hold(el, entry);
     }, Math.ceil(left));
+    this.timers.set(el, timer);
   }
 
   private onViewport(records: IntersectionObserverEntry[]): void {
@@ -130,13 +159,26 @@ export class TapGuardSurface {
 
   private watch(el: HTMLElement, entry: Entry): void {
     if (entry.viewport === "seen" || typeof IntersectionObserver === "undefined") return;
-    this.observer ??= new IntersectionObserver((records) => this.onViewport(records));
+    if (this.observed.get(el) === entry) return;
+    if (!this.observer) {
+      const observer = new IntersectionObserver((records) => {
+        // A queued callback may target an element the next view already reused.
+        if (this.observer === observer) this.onViewport(records);
+      });
+      this.observer = observer;
+    }
     this.observed.set(el, entry);
     this.observer.observe(el);
   }
 
   private apply(el: HTMLElement, entry: Entry): void {
-    for (const old of entry.els) if (!old.isConnected) entry.els.delete(old);
+    for (const old of entry.els) {
+      if (!old.isConnected) {
+        entry.els.delete(old);
+        this.release(old);
+        if (this.observed.delete(old)) this.observer?.unobserve(old);
+      }
+    }
     entry.els.add(el);
     // an element rebuilt while its entry waits off screen keeps that entry's verdict
     if (entry.viewport === "unknown" || entry.viewport === "outside") this.watch(el, entry);
@@ -170,6 +212,10 @@ export function useTapGuardView(surface: TapGuardSurface, viewId: string): void 
  */
 export function useTapGuard(surface: TapGuardSurface, key: string, viewId: string, selector: string): TapGuardHandle {
   const ref = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const root = ref.current;
+    if (root) return () => surface.detach(key, root.querySelectorAll<HTMLElement>(selector));
+  }, [surface, key, selector, viewId]);
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root) return;
