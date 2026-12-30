@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 // A composer's files (#8361): uploaded three at a time, ready ones go with the message as tags after the words, a
 // failed one stays to retry, an older hub's refusal of dest=attachment falls back to the temp directory.
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
 import { clearConversationDeletions, rememberConversationDeleted } from "./conversation-deleted";
@@ -42,7 +44,7 @@ vi.mock("../ui/atoms", () => ({ toast: vi.fn() }));
 
 const {
   addFiles, fileDestination, fileXML, filesBusy, getComposerFiles, MAX_FILES, readyFiles, removeFile, restoreFiles, retryFile,
-  splitFileTags, takeReadyFiles, TOGETHER, trimFailedFileJobs, withFiles,
+  splitFileTags, takeReadyFiles, TOGETHER, trimFailedFileJobs, useComposerFiles, withFiles,
 } = await import("./composer-files");
 
 const file = (name: string, size = 7, type = "") => new File([new Uint8Array(size)], name, type ? { type } : undefined);
@@ -333,5 +335,251 @@ describe("deleted conversation files", () => {
     await settle();
     expect(getComposerFiles(key)).toEqual([]);
     expect(uploads).toEqual([]);
+  });
+});
+
+describe("cross-tab storage sync", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  let host: HTMLDivElement | null = null;
+  let root: Root | null = null;
+
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  afterEach(() => {
+    if (root) act(() => root!.unmount());
+    root = null;
+    host?.remove();
+    host = null;
+    vi.restoreAllMocks();
+    localStorage.clear();
+  });
+
+  function mountFiles(draftKey: string): () => string[] {
+    let names: string[] = [];
+    function Probe() {
+      const files = useComposerFiles(draftKey);
+      names = files.map((f) => `${f.id}:${f.name}:${f.state}`);
+      return null;
+    }
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root!.render(createElement(Probe)));
+    return () => names;
+  }
+
+  it("syncs ready files written, updated, or removed in another tab without overwriting localStorage", () => {
+    const readMounted = mountFiles(key);
+    expect(getComposerFiles(key)).toEqual([]);
+    expect(readMounted()).toEqual([]);
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const removeItemSpy = vi.spyOn(Storage.prototype, "removeItem");
+
+    const storageKey = `composer-files:${key}`;
+    const siblingFiles = [
+      {
+        id: "f10",
+        name: "from-tab-b.pdf",
+        size: 42,
+        sent: 42,
+        state: "ready",
+        file: { kind: "file", path: "/u/from-tab-b.pdf", name: "from-tab-b.pdf", size: 42 },
+      },
+    ];
+    localStorage.setItem(storageKey, JSON.stringify(siblingFiles));
+    setItemSpy.mockClear();
+
+    // Non-localStorage (sessionStorage) events must be ignored.
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: storageKey,
+        newValue: JSON.stringify(siblingFiles),
+        storageArea: sessionStorage,
+      }));
+    });
+    expect(getComposerFiles(key)).toEqual([]);
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: storageKey,
+        newValue: JSON.stringify(siblingFiles),
+        storageArea: localStorage,
+      }));
+    });
+
+    expect(getComposerFiles(key)).toMatchObject([{ id: "f10", name: "from-tab-b.pdf", state: "ready" }]);
+    expect(readMounted()).toEqual(["f10:from-tab-b.pdf:ready"]);
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(removeItemSpy).not.toHaveBeenCalled();
+
+    // Sibling tab consumes ready files (removes key from localStorage)
+    localStorage.removeItem(storageKey);
+    removeItemSpy.mockClear();
+
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: storageKey,
+        newValue: null,
+        storageArea: localStorage,
+      }));
+    });
+
+    expect(getComposerFiles(key)).toEqual([]);
+    expect(readMounted()).toEqual([]);
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(removeItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("handles localStorage.clear() while preserving active local non-ready tiles and keeping key loaded", async () => {
+    addFiles(key, "m", [file("pending.pdf"), file("done.pdf")]);
+    await settle();
+    uploads[1].resolve({ path: "/u/done.pdf", name: "done.pdf", size: 7 });
+    await settle();
+    expect(getComposerFiles(key).map((f) => `${f.name}:${f.state}`)).toEqual(["pending.pdf:uploading", "done.pdf:ready"]);
+
+    const setItemSpy = vi.spyOn(Storage.prototype, "setItem");
+    const getItemSpy = vi.spyOn(Storage.prototype, "getItem");
+    const removeItemSpy = vi.spyOn(Storage.prototype, "removeItem");
+
+    // Non-localStorage (sessionStorage) clear must be ignored.
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: sessionStorage }));
+    });
+    expect(getComposerFiles(key).map((f) => `${f.name}:${f.state}`)).toEqual(["pending.pdf:uploading", "done.pdf:ready"]);
+
+    // Real localStorage.clear() drops ready tiles, preserves uploading tile, keeps key in `loaded`, and does not persist.
+    localStorage.clear();
+    getItemSpy.mockClear();
+    setItemSpy.mockClear();
+    removeItemSpy.mockClear();
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: localStorage }));
+    });
+
+    // Even if localStorage still held a stale entry, `key` stayed in `loaded` so `getComposerFiles(key)` does not re-read or clobber it.
+    localStorage.setItem(`composer-files:${key}`, JSON.stringify([
+      { id: "f99", name: "stale.pdf", size: 5, sent: 5, state: "ready", file: { kind: "file", path: "/u/stale.pdf", name: "stale.pdf", size: 5 } },
+    ]));
+    setItemSpy.mockClear();
+
+    expect(getComposerFiles(key)).toMatchObject([{ name: "pending.pdf", state: "uploading" }]);
+    expect(getItemSpy).not.toHaveBeenCalledWith(`composer-files:${key}`);
+    expect(setItemSpy).not.toHaveBeenCalled();
+    expect(removeItemSpy).not.toHaveBeenCalled();
+  });
+
+  it("resolves ID collisions between local non-ready tiles and external ready tiles without mutating job IDs", async () => {
+    addFiles(key, "m", [file("local-uploading.pdf")]);
+    await settle();
+    const localId = getComposerFiles(key)[0].id;
+
+    // Sibling tab independently generated the same `f<N>` id for a ready file.
+    const externalReady = [
+      {
+        id: localId,
+        name: "sibling-ready.pdf",
+        size: 19,
+        sent: 19,
+        state: "ready",
+        file: { kind: "file", path: "/u/sibling-ready.pdf", name: "sibling-ready.pdf", size: 19 },
+      },
+    ];
+    const storageKey = `composer-files:${key}`;
+    act(() => {
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: storageKey,
+        newValue: JSON.stringify(externalReady),
+      }));
+    });
+
+    const merged = getComposerFiles(key);
+    expect(merged).toHaveLength(2);
+    expect(merged[0]).toMatchObject({ id: localId, name: "local-uploading.pdf", state: "uploading" });
+    expect(merged[1].id).not.toBe(localId);
+    expect(merged[1]).toMatchObject({ name: "sibling-ready.pdf", state: "ready" });
+
+    // Local upload job still resolves cleanly under its original `localId`.
+    uploads[0].resolve({ path: "/u/local-uploading.pdf", name: "local-uploading.pdf", size: 7 });
+    await settle();
+    expect(getComposerFiles(key).map((f) => `${f.name}:${f.state}`)).toEqual([
+      "local-uploading.pdf:ready",
+      "sibling-ready.pdf:ready",
+    ]);
+    expect(takeReadyFiles(key).map((f) => f.path)).toEqual(["/u/local-uploading.pdf", "/u/sibling-ready.pdf"]);
+  });
+
+  it("ignores persistent file events and clear for a temporary chat", async () => {
+    const { beginEphemeralChat } = await import("./ephemeral-chat");
+    const controller = new AbortController();
+    const temporary = beginEphemeralChat(controller.signal);
+    try {
+      restoreFiles(temporary, [{ kind: "file", path: "/u/local.pdf", name: "local.pdf" }]);
+      window.dispatchEvent(new StorageEvent("storage", { key: "composer-files:" + temporary, storageArea: localStorage }));
+      expect(readyFiles(temporary).map((f) => f.name)).toEqual(["local.pdf"]);
+      window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: localStorage }));
+      expect(readyFiles(temporary).map((f) => f.name)).toEqual(["local.pdf"]);
+    } finally {
+      controller.abort();
+    }
+  });
+
+  it("does not resurrect an attachment from a delayed event after the file was sent", () => {
+    restoreFiles(key, [{ kind: "file", path: "/u/sent.pdf", name: "sent.pdf" }]);
+    const storageKey = "composer-files:" + key;
+    const newValue = localStorage.getItem(storageKey);
+    expect(newValue).toBeTruthy();
+    takeReadyFiles(key);
+    window.dispatchEvent(new StorageEvent("storage", { key: storageKey, newValue, storageArea: localStorage }));
+    expect(readyFiles(key)).toEqual([]);
+  });
+
+  it("leaves uploads in other conversations running when removing a restored tile with the same ID", async () => {
+    addFiles(key, "m", [file("upload.pdf")]);
+    await settle();
+    const id = getComposerFiles(key)[0].id;
+    const other = key + "-other";
+    const saved = { kind: "file", path: "/u/saved.pdf", name: "saved.pdf" };
+    localStorage.setItem("composer-files:" + other, JSON.stringify([{ id, name: saved.name, file: saved }]));
+    const tile = getComposerFiles(other)[0];
+    expect(tile.id).not.toBe(id);
+    removeFile(other, tile.id);
+    uploads[0].resolve({ path: "/u/upload.pdf", name: "upload.pdf", size: 7 });
+    await settle();
+    expect(readyFiles(key).map((f) => f.name)).toEqual(["upload.pdf"]);
+  });
+
+  it("does not throw SecurityError on StorageEvent when window.localStorage getter is blocked", async () => {
+    addFiles(key, "m", [file("local-kept.pdf")]);
+    await settle();
+    expect(getComposerFiles(key)).toMatchObject([{ name: "local-kept.pdf", state: "uploading" }]);
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(window, "localStorage");
+    Object.defineProperty(window, "localStorage", {
+      configurable: true,
+      get() {
+        throw new DOMException("Blocked", "SecurityError");
+      },
+    });
+    try {
+      expect(() => {
+        window.dispatchEvent(new StorageEvent("storage", {
+          key: `composer-files:${key}`,
+          newValue: "[]",
+          storageArea: sessionStorage,
+        }));
+        window.dispatchEvent(new StorageEvent("storage", {
+          key: null,
+          storageArea: sessionStorage,
+        }));
+      }).not.toThrow();
+    } finally {
+      if (originalDescriptor) Object.defineProperty(window, "localStorage", originalDescriptor);
+      else Reflect.deleteProperty(window, "localStorage");
+    }
+
+    expect(getComposerFiles(key)).toMatchObject([{ name: "local-kept.pdf", state: "uploading" }]);
   });
 });

@@ -87,20 +87,85 @@ function set(key: string, list: ComposerFile[]) {
   emit();
 }
 
+function parseStoredReadyFiles(raw: string | null): ComposerFile[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((file): file is ComposerFile => Boolean(file && typeof file === "object" && file.file && typeof file.id === "string"))
+      .map((file) => ({ ...file, state: "ready" as const }));
+  } catch {
+    // Ignore an unreadable draft index; file sending continues to work with the live store.
+    return [];
+  }
+}
+
+// Jobs are indexed by ID across all conversations. Keep their IDs stable and remap only incoming tiles.
+function mergeReady(local: ComposerFile[], raw: string | null): ComposerFile[] {
+  const ready = parseStoredReadyFiles(raw);
+  for (const { id } of ready) {
+    const match = /^f(\d{1,15})$/.exec(id);
+    if (match) seq = Math.max(seq, Number(match[1]));
+  }
+  const used = new Set(local.map((file) => file.id));
+  for (const file of ready) {
+    if (jobs.has(file.id) || used.has(file.id)) file.id = nextId();
+    used.add(file.id);
+  }
+  return [...local, ...ready];
+}
+
 function load(key: string) {
   if (ephemeralChat(key) || loaded.has(key)) return;
   loaded.add(key);
   try {
-    const raw = localStorage.getItem(STORAGE_PREFIX + key);
-    if (!raw) return;
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return;
-    const ready = parsed.filter((file): file is ComposerFile => Boolean(file && typeof file === "object" && file.file && typeof file.id === "string"))
-      .map((file) => ({ ...file, state: "ready" as const }));
+    const ready = mergeReady([], localStorage.getItem(STORAGE_PREFIX + key));
     if (ready.length) { lists.set(key, ready); owners.set(key, currentOwner()); }
   } catch {
     // Ignore an unreadable draft index; file sending continues to work with the live store.
   }
+}
+
+function syncStoredDraft(key: string, raw: string | null) {
+  const owner = currentOwner();
+  const local = owners.get(key) === owner ? lists.get(key)?.filter((f) => !f.file) ?? [] : [];
+  const combined = conversationKeyDeleted(key) ? [] : mergeReady(local, raw);
+  if (combined.length) {
+    lists.set(key, combined);
+    owners.set(key, owner);
+  } else {
+    lists.delete(key);
+    owners.delete(key);
+    loaded.delete(key);
+  }
+}
+
+function handleStorage(event: StorageEvent) {
+  if (event.key !== null && !event.key.startsWith(STORAGE_PREFIX)) return;
+  try {
+    if (event.storageArea && event.storageArea !== localStorage) return;
+    if (event.key === null) {
+      // clear() only affects persisted tiles. A live upload still owns its slot.
+      for (const key of loaded) {
+        if (!ephemeralChat(key)) syncStoredDraft(key, null);
+      }
+    } else {
+      const key = event.key.slice(STORAGE_PREFIX.length);
+      if (ephemeralChat(key) || !loaded.has(key)) return;
+      // A later edit may already have superseded this queued event.
+      const raw = event.storageArea ? event.storageArea.getItem(event.key) : event.newValue;
+      syncStoredDraft(key, raw);
+    }
+  } catch {
+    // Browser policy can block the localStorage getter or a read.
+    return;
+  }
+  emit();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", handleStorage);
 }
 
 function update(key: string, id: string, change: Partial<ComposerFile>) {
