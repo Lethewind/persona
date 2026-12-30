@@ -211,6 +211,93 @@ class FeedHelpersTest(unittest.TestCase):
         self.assertEqual({m["id"] for m in ts["raw_messages"]}, {"m1", "m5"})
 
 
+class LocalSearchTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.store = Store(os.path.join(tmp.name, "larkx.db"))
+        self.addCleanup(self.store.close)
+        self.backend = FixtureBackend()
+        self.c = Connector(self.backend, self.store, _FakeHub())
+        self.addCleanup(self.c.close)
+        self.c._signed_in = True
+        self.c._account_id = ME
+
+    def test_literal_substrings_in_chat_names_and_message_text(self):
+        samples = [
+            ("percent", "进度 50%"),
+            ("underscore", "项目_A"),
+            ("combo", r"路径\!%_完成"),
+            ("plain", "项目xA Notes!xy完成"),
+        ]
+        for pos, (key, text) in enumerate(samples, 1):
+            self.store.upsert_feed_chat({"id": key, "name": text, "last_at": pos}, checked_at=0)
+            message = _message(key, key, "group", pos, "sender", text)
+            message["at"] = pos
+            self.store.add_message(message, "User", False)
+
+        for query, expected in [
+            ("%", ["combo", "percent"]),
+            ("_", ["combo", "underscore"]),
+            ("!", ["plain", "combo"]),
+            ("\\", ["combo"]),
+            ("!%_完成", ["combo"]),
+            ("项目", ["plain", "underscore"]),
+            ("notes", ["plain"]),
+            ("", ["plain", "combo", "underscore", "percent"]),
+        ]:
+            with self.subTest(query=query, field="name"):
+                self.assertEqual([r["id"] for r in self.store.chats(10, query)], expected)
+            with self.subTest(query=query, field="text"):
+                self.assertEqual([r["id"] for r in self.store.search_messages(query)], expected)
+
+    def test_chat_tool_filters_unread_literal_matches_before_limit(self):
+        self.store.upsert_feed_chats([
+            {"id": "old", "name": "A_1", "last_at": 1, "unread": 1},
+            {"id": "new", "name": "A_3", "last_at": 3, "unread": 1},
+            {"id": "middle", "name": "A_2", "last_at": 2, "unread": 2},
+            {"id": "read", "name": "A_4", "last_at": 4, "unread": 0},
+            {"id": "other", "name": "Ax5", "last_at": 5, "unread": 1},
+        ], checked_at=0)
+        result = self.c.tools_call({"name": "larkx_chats", "args": {"query": "_", "unread_only": True, "limit": 2}})
+        self.assertEqual([line.split()[0] for line in result["text"].splitlines()], ["new", "middle"])
+
+    def test_message_tool_pages_filtered_literal_matches_on_local_fallback(self):
+        def add(key, at, position=1, **overrides):
+            message = _message(key, "chat", "group", position, "sender", "进度 50%", at_me=True)
+            message.update(at=at, **overrides)
+            self.store.add_message(message, "User", False)
+
+        add("old", 1, position=10)
+        add("low", 2)
+        add("high", 2, position=2)
+        add("latest", 2, position=2)
+        add("wildcard", 3, text="进度 50")
+        add("other_chat", 4, chat="other")
+        add("other_sender", 5, sender="other")
+        add("no_mention", 6, at_me=False)
+        add("recalled", 7, recalled=True)
+        add("deleted", 8, deleted=True)
+        add("system", 9, type="SYSTEM")
+
+        self.backend.search_messages = mock.Mock(side_effect=RuntimeError("offline"))
+        args = {"query": "%", "chat": "chat", "sender": "sender", "at_me": True, "limit": 2}
+        first = json.loads(self.c.tools_call({"name": "larkx_search_messages", "args": args})["text"])
+        self.assertEqual(first["source"], "local")
+        self.assertEqual([hit["id"] for hit in first["hits"]], ["latest", "high"])
+        self.assertTrue(first["more"])
+        self.assertEqual(first["next"], "local:2")
+
+        args["cursor"] = first["next"]
+        second = json.loads(self.c.tools_call({"name": "larkx_search_messages", "args": args})["text"])
+        self.assertEqual(second["source"], "local")
+        self.assertEqual([hit["id"] for hit in second["hits"]], ["low", "old"])
+        self.assertFalse(second["more"])
+        self.assertNotIn("next", second)
+        self.backend.search_messages.assert_called_once()
+        self.assertEqual(self.backend.search_messages.call_args.args[0], "%")
+
+
 class ConnectorHistorySettleSnapshotRecallTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

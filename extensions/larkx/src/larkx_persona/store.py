@@ -91,6 +91,11 @@ LIMIT ?
 """
 
 
+def _literal_like_pattern(query):
+    escaped = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    return "%" + escaped + "%"
+
+
 def _feed_chat_params(item, checked_at):
     if not isinstance(item, dict):
         return None
@@ -382,11 +387,11 @@ class Store:
         return self._one("SELECT * FROM chats WHERE id = ?", chat)
 
     def chats(self, limit, query="", *, unread_only=False):
-        like = "%" + query + "%"
+        where = "name LIKE ? ESCAPE '!'"
         if unread_only:
-            return self._all("SELECT * FROM chats WHERE name LIKE ? AND unread > 0 ORDER BY last_at DESC LIMIT ?",
-                             like, limit)
-        return self._all("SELECT * FROM chats WHERE name LIKE ? ORDER BY last_at DESC LIMIT ?", like, limit)
+            where += " AND unread > 0"
+        return self._all("SELECT * FROM chats WHERE %s ORDER BY last_at DESC LIMIT ?" % where,
+                         _literal_like_pattern(query), limit)
 
     def all_chats(self, limit=2000):
         return self._all("SELECT * FROM chats ORDER BY last_at DESC, id LIMIT ?", limit)
@@ -416,8 +421,8 @@ class Store:
         """Local SQLite fallback message search, newest first."""
         clauses, args = ["type != 'SYSTEM'", "recalled = 0", "deleted = 0"], []
         if query:
-            clauses.append("text LIKE ?")
-            args.append("%" + query + "%")
+            clauses.append("text LIKE ? ESCAPE '!'")
+            args.append(_literal_like_pattern(query))
         if chat:
             clauses.append("chat = ?")
             args.append(str(chat))
