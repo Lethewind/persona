@@ -21,58 +21,67 @@ func (d *DB) AppendKBDurableEvents(ctx context.Context, stream kbwire.EventStrea
 	if len(events) == 0 {
 		return nil
 	}
-	return d.fencedWriteTx(ctx, "kb_source_events", func(ctx context.Context, tx pgx.Tx) error {
-		for _, event := range events {
-			if event.StreamID != stream || event.Position <= 0 || event.EventID == "" || len(event.SourceRefs) == 0 || event.ObservedAt.IsZero() {
-				return errors.New("invalid source event")
+	// Validate and encode the bounded page before acquiring the writer fence.
+	// Queue a read after every insert so a replay needs no extra round trip.
+	batch := &pgx.Batch{}
+	for _, event := range events {
+		if event.StreamID != stream || event.Position <= 0 || event.EventID == "" || len(event.SourceRefs) == 0 || event.ObservedAt.IsZero() {
+			return errors.New("invalid source event")
+		}
+		ref := event.SourceRefs[0]
+		if ref.SourceID == "" || ref.SourceRevision == "" || ref.SourceEpoch == "" {
+			return errors.New("invalid source event revision")
+		}
+		for _, r := range event.SourceRefs {
+			if r.SourceID != ref.SourceID || r.SourceRevision != ref.SourceRevision || r.SourceEpoch != ref.SourceEpoch || r.Digest == "" {
+				return errors.New("inconsistent source event references")
 			}
-			ref := event.SourceRefs[0]
-			if ref.SourceID == "" || ref.SourceRevision == "" || ref.SourceEpoch == "" {
-				return errors.New("invalid source event revision")
-			}
-			for _, r := range event.SourceRefs {
-				if r.SourceID != ref.SourceID || r.SourceRevision != ref.SourceRevision || r.SourceEpoch != ref.SourceEpoch || r.Digest == "" {
-					return errors.New("inconsistent source event references")
+			switch r.Kind {
+			case kbwire.SourceRemember:
+				if r.DocID == "" || r.Revision <= 0 {
+					return errors.New("invalid remember source reference")
 				}
-				switch r.Kind {
-				case kbwire.SourceRemember:
-					if r.DocID == "" || r.Revision <= 0 {
-						return errors.New("invalid remember source reference")
-					}
-				default:
-					if r.ChatID == "" {
-						return errors.New("invalid chat source reference")
-					}
+			default:
+				if r.ChatID == "" {
+					return errors.New("invalid chat source reference")
 				}
 			}
-			refs, err := json.Marshal(event.SourceRefs)
-			if err != nil {
-				return err
-			}
-			tag, err := tx.Exec(ctx, `INSERT INTO kb_source_events
+		}
+		refs, err := json.Marshal(event.SourceRefs)
+		if err != nil {
+			return err
+		}
+		args := []any{stream, event.Position, event.EventID, event.Kind,
+			ref.SourceID, ref.SourceRevision, ref.SourceEpoch, refs, event.ObservedAt}
+		batch.Queue(`INSERT INTO kb_source_events
 				(stream_id, position, event_id, kind, source_id, source_revision, source_epoch, source_refs, observed_at)
 				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-				ON CONFLICT (stream_id, position) DO NOTHING`,
-				stream, event.Position, event.EventID, event.Kind, ref.SourceID, ref.SourceRevision, ref.SourceEpoch, refs, event.ObservedAt)
+				ON CONFLICT (stream_id, position) DO NOTHING`, args...)
+		batch.Queue(`SELECT event_id=$3 AND kind=$4 AND source_id=$5
+				AND source_revision=$6 AND source_epoch=$7 AND source_refs=$8::jsonb AND observed_at=$9
+				FROM kb_source_events WHERE stream_id=$1 AND position=$2`, args...)
+	}
+	return d.fencedWriteTx(ctx, "kb_source_events", func(ctx context.Context, tx pgx.Tx) error {
+		// Consume pairs in input order. On failure, drain the batch before
+		// rollback but preserve the first error, including its position.
+		br := tx.SendBatch(ctx, batch)
+		for _, event := range events {
+			tag, err := br.Exec()
 			if err != nil {
+				_ = br.Close()
 				return err
-			}
-			if tag.RowsAffected() != 0 {
-				continue
 			}
 			var same bool
-			err = tx.QueryRow(ctx, `SELECT event_id=$3 AND kind=$4 AND source_id=$5
-				AND source_revision=$6 AND source_epoch=$7 AND source_refs=$8::jsonb AND observed_at=$9
-				FROM kb_source_events WHERE stream_id=$1 AND position=$2`,
-				stream, event.Position, event.EventID, event.Kind, ref.SourceID, ref.SourceRevision, ref.SourceEpoch, refs, event.ObservedAt).Scan(&same)
-			if err != nil {
+			if err := br.QueryRow().Scan(&same); err != nil {
+				_ = br.Close()
 				return err
 			}
-			if !same {
+			if tag.RowsAffected() == 0 && !same {
+				_ = br.Close()
 				return fmt.Errorf("conflicting source event at position %d", event.Position)
 			}
 		}
-		return nil
+		return br.Close()
 	})
 }
 
