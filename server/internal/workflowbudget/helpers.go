@@ -193,13 +193,13 @@ func SumTranscriptUsage(items []proto.Item, pricer func(string) *proto.ModelPric
 				seen[k] = struct{}{}
 			}
 			in, out, cr, cw := max(u.Input, 0), max(u.Output, 0), max(u.CacheRead, 0), max(u.CacheWrite, 0)
-			if in+out+cr+cw == 0 {
+			if in == 0 && out == 0 && cr == 0 && cw == 0 {
 				continue
 			}
-			inT += in
-			outT += out
-			crT += cr
-			cwT += cw
+			inT = satAddInt64(inT, in)
+			outT = satAddInt64(outT, out)
+			crT = satAddInt64(crT, cr)
+			cwT = satAddInt64(cwT, cw)
 			if pricer != nil && u.Model != "" {
 				costUSD += spendcap.EstimateCostUSD(pricer(u.Model), in, out, cr, cw, max(u.CacheWrite1h, 0))
 			}
@@ -378,13 +378,13 @@ func SessionUsageDeltaByModel(byModel map[string]proto.UsageCounts, pricer func(
 	var cost float64
 	for model, c := range byModel {
 		in, out, cr, cw := max(c.Input, 0), max(c.Output, 0), max(c.CacheRead, 0), max(c.CacheWrite, 0)
-		if in+out+cr+cw == 0 {
+		if in == 0 && out == 0 && cr == 0 && cw == 0 {
 			continue
 		}
-		inT += in
-		outT += out
-		crT += cr
-		cwT += cw
+		inT = satAddInt64(inT, in)
+		outT = satAddInt64(outT, out)
+		crT = satAddInt64(crT, cr)
+		cwT = satAddInt64(cwT, cw)
 		if pricer != nil && model != "" {
 			cost += spendcap.EstimateCostUSD(pricer(model), in, out, cr, cw, 0)
 		}

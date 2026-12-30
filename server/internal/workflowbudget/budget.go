@@ -232,7 +232,19 @@ func NewUsageDelta(in, out, cr, cw int64, costUSD float64, releaseReserved int64
 	}
 	return UsageDelta{inTok: max(in, 0), outTok: max(out, 0), crTok: max(cr, 0), cwTok: max(cw, 0), costMicro: micro, relRes: max(releaseReserved, 0)}
 }
-func (u UsageDelta) TotalTokens() int64 { return u.inTok + u.outTok + u.crTok + u.cwTok }
+func satAddInt64(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
+
+func (u UsageDelta) TotalTokens() int64 {
+	return satAddInt64(satAddInt64(u.inTok, u.outTok), satAddInt64(u.crTok, u.cwTok))
+}
 
 type Snapshot struct {
 	dto assistantwire.WorkflowBudgetSnapshot

@@ -137,11 +137,35 @@ func ensureBudgetForUpdateTx(ctx context.Context, tx pgx.Tx, sc WorkflowBudgetSc
 	return scanBudget(tx.QueryRow(ctx, `SELECT `+budgetCols+` FROM workflow_budgets WHERE workflow_id=$1 FOR UPDATE`, clampLen(string(sc.WorkflowID), 128)))
 }
 
+func satAddInt64(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
+
+func satAddInt(a, b int) int {
+	if b > 0 && a > math.MaxInt-b {
+		return math.MaxInt
+	}
+	if b < 0 && a < math.MinInt-b {
+		return math.MinInt
+	}
+	return a + b
+}
+
+func exceedsIntLimit(cur, add, limit int) bool {
+	return cur > limit || (add > 0 && (cur >= limit || (cur >= 0 && add > limit-cur) || (cur < 0 && satAddInt(cur, add) > limit)))
+}
+
 func checkCeiling(dbNow, dead time.Time, maxTok, maxCost, usedTok, addTok, costMicro int64) (assistantwire.BudgetDimension, string) {
 	switch {
 	case !dead.IsZero() && !dbNow.Before(dead):
 		return assistantwire.BudgetDimDeadline, fmt.Sprintf("deadline exceeded (%s)", dead.Format(time.RFC3339))
-	case maxTok > 0 && ((addTok > 0 && usedTok+addTok > maxTok) || (addTok == 0 && usedTok >= maxTok)):
+	case maxTok > 0 && ((addTok > 0 && (usedTok >= maxTok || (usedTok >= 0 && addTok > maxTok-usedTok) || (usedTok < 0 && satAddInt64(usedTok, addTok) > maxTok))) || (addTok == 0 && usedTok >= maxTok)):
 		return assistantwire.BudgetDimTokens, fmt.Sprintf("tokens %d+%d exceeds max %d", usedTok, addTok, maxTok)
 	case maxCost > 0 && costMicro >= maxCost:
 		return assistantwire.BudgetDimCostUSD, fmt.Sprintf("cost $%.4f exceeds max $%.2f", float64(costMicro)/1e6, float64(maxCost)/1e6)
@@ -159,12 +183,12 @@ func checkReserveLimits(b scannedBudget, dead time.Time, ov assistantwire.Workfl
 		return checkCeiling(b.dbNow, dead, 0, 0, 0, 0, 0)
 	case maxDepth > 0 && depth > maxDepth:
 		return assistantwire.BudgetDimDepth, fmt.Sprintf("depth %d exceeds max %d", depth, maxDepth)
-	case maxChild > 0 && ((addChild > 0 && s.ChildrenSpawned+addChild > maxChild) || s.ChildrenSpawned > maxChild):
+	case maxChild > 0 && exceedsIntLimit(s.ChildrenSpawned, addChild, maxChild):
 		return assistantwire.BudgetDimChildren, fmt.Sprintf("children %d+%d exceeds max %d", s.ChildrenSpawned, addChild, maxChild)
-	case maxAtt > 0 && ((addAtt > 0 && s.AttemptsUsed+addAtt > maxAtt) || s.AttemptsUsed > maxAtt):
+	case maxAtt > 0 && exceedsIntLimit(s.AttemptsUsed, addAtt, maxAtt):
 		return assistantwire.BudgetDimAttempts, fmt.Sprintf("attempts %d+%d exceeds max %d", s.AttemptsUsed, addAtt, maxAtt)
 	default:
-		return checkCeiling(b.dbNow, time.Time{}, narrowPos(s.MaxTokens, ov.MaxTokens), narrowPos(b.maxMicro, usdMicro(ov.MaxCostUSD)), s.TotalTokens+s.ReservedTokens, resTok, b.costMicro)
+		return checkCeiling(b.dbNow, time.Time{}, narrowPos(s.MaxTokens, ov.MaxTokens), narrowPos(b.maxMicro, usdMicro(ov.MaxCostUSD)), satAddInt64(s.TotalTokens, s.ReservedTokens), resTok, b.costMicro)
 	}
 }
 
@@ -220,6 +244,17 @@ func (d *DB) ReserveWorkflowBudget(ctx context.Context, p WorkflowBudgetReserveP
 	return out, err
 }
 
+func postUsageDecision(b scannedBudget, mode assistantwire.BudgetMode, dTot, dCost int64) (assistantwire.BudgetDimension, string, bool, bool) {
+	var dim assistantwire.BudgetDimension
+	var reason string
+	if mode != assistantwire.BudgetModeOff {
+		dim, reason = checkCeiling(b.dbNow, b.snap.DeadlineAt, b.snap.MaxTokens, b.maxMicro, satAddInt64(b.snap.TotalTokens, dTot), 0, satAddInt64(b.costMicro, dCost))
+	}
+	pauseNow := dim != "" && mode == assistantwire.BudgetModeEnforce && b.snap.State == assistantwire.BudgetStateActive
+	shadowNow := dim != "" && mode == assistantwire.BudgetModeShadow
+	return dim, reason, pauseNow, shadowNow
+}
+
 func applyPostUsageTx(ctx context.Context, tx pgx.Tx, b scannedBudget, mode assistantwire.BudgetMode, dIn, dOut, dCR, dCW, dTot, dCost, rel int64) (WorkflowBudgetResult, error) {
 	// Pure reservation release: decrement reserved_tokens without evaluating ceilings or bumping shadow breaches.
 	if dTot == 0 && dCost == 0 && rel > 0 {
@@ -232,13 +267,7 @@ func applyPostUsageTx(ctx context.Context, tx pgx.Tx, b scannedBudget, mode assi
 	if rel <= 0 {
 		rel = dTot
 	}
-	var dim assistantwire.BudgetDimension
-	var reason string
-	if mode != assistantwire.BudgetModeOff {
-		dim, reason = checkCeiling(b.dbNow, b.snap.DeadlineAt, b.snap.MaxTokens, b.maxMicro, b.snap.TotalTokens+dTot, 0, b.costMicro+dCost)
-	}
-	pauseNow := dim != "" && mode == assistantwire.BudgetModeEnforce && b.snap.State == assistantwire.BudgetStateActive
-	shadowNow := dim != "" && mode == assistantwire.BudgetModeShadow
+	dim, reason, pauseNow, shadowNow := postUsageDecision(b, mode, dTot, dCost)
 	u, err := scanBudget(tx.QueryRow(ctx, `UPDATE workflow_budgets SET input_tokens=input_tokens+$2,output_tokens=output_tokens+$3,cache_read_tokens=cache_read_tokens+$4,cache_write_tokens=cache_write_tokens+$5,total_tokens=total_tokens+$6,reserved_tokens=GREATEST(0,reserved_tokens-$7),cost_microusd=cost_microusd+$8,state=CASE WHEN $9 THEN 'paused' ELSE state END,paused_dimension=CASE WHEN $9 THEN $10 ELSE paused_dimension END,paused_reason=CASE WHEN $9 THEN $11 ELSE paused_reason END,paused_at=CASE WHEN $9 THEN COALESCE(paused_at,clock_timestamp()) ELSE paused_at END,shadow_breach_count=shadow_breach_count+CASE WHEN $12 THEN 1 ELSE 0 END,shadow_last_dimension=CASE WHEN $12 THEN $10 ELSE shadow_last_dimension END,shadow_last_at=CASE WHEN $12 THEN clock_timestamp() ELSE shadow_last_at END,revision=revision+1,updated_at=clock_timestamp() WHERE workflow_id=$1 RETURNING `+budgetCols,
 		string(b.snap.WorkflowID), dIn, dOut, dCR, dCW, dTot, rel, dCost, pauseNow, string(dim), reason, shadowNow))
 	if err != nil {
@@ -258,9 +287,30 @@ func (d *DB) ReconcileWorkflowSessionUsage(ctx context.Context, p WorkflowUsageP
 	return d.recordOrReconcileUsage(ctx, p, true)
 }
 
+func normalizeWorkflowUsage(p WorkflowUsageParams) (inT, outT, crT, cwT, tot, cost, rel int64) {
+	inT, outT, crT, cwT = max(p.InputTokens, 0), max(p.OutputTokens, 0), max(p.CacheReadTokens, 0), max(p.CacheWriteTokens, 0)
+	tot = satAddInt64(satAddInt64(inT, outT), satAddInt64(crT, cwT))
+	cost, rel = max(p.CostMicroUSD, 0), max(p.ReleaseTokens, 0)
+	return inT, outT, crT, cwT, tot, cost, rel
+}
+
+func computeWatermarkDeltas(inT, outT, crT, cwT, cost int64, incremental bool, mIn, mOut, mCR, mCW, mCost, sIn, sOut, sCR, sCW, sCost int64) (nIn, nOut, nCR, nCW, nTot, nCost, dIn, dOut, dCR, dCW, dTot, dCost int64) {
+	nIn, nOut, nCR, nCW, nCost = max(sIn, inT), max(sOut, outT), max(sCR, crT), max(sCW, cwT), max(sCost, cost)
+	if incremental {
+		nIn = satAddInt64(sIn, inT)
+		nOut = satAddInt64(sOut, outT)
+		nCR = satAddInt64(sCR, crT)
+		nCW = satAddInt64(sCW, cwT)
+		nCost = satAddInt64(sCost, cost)
+	}
+	nTot = satAddInt64(satAddInt64(nIn, nOut), satAddInt64(nCR, nCW))
+	dIn, dOut, dCR, dCW, dCost = max(nIn-mIn, 0), max(nOut-mOut, 0), max(nCR-mCR, 0), max(nCW-mCW, 0), max(nCost-mCost, 0)
+	dTot = satAddInt64(satAddInt64(dIn, dOut), satAddInt64(dCR, dCW))
+	return nIn, nOut, nCR, nCW, nTot, nCost, dIn, dOut, dCR, dCW, dTot, dCost
+}
+
 func (d *DB) recordOrReconcileUsage(ctx context.Context, p WorkflowUsageParams, watermarked bool) (WorkflowBudgetResult, error) {
-	inT, outT, crT, cwT := max(p.InputTokens, 0), max(p.OutputTokens, 0), max(p.CacheReadTokens, 0), max(p.CacheWriteTokens, 0)
-	tot, cost, rel := inT+outT+crT+cwT, max(p.CostMicroUSD, 0), max(p.ReleaseTokens, 0)
+	inT, outT, crT, cwT, tot, cost, rel := normalizeWorkflowUsage(p)
 	if !watermarked && tot == 0 && cost == 0 && rel == 0 {
 		return WorkflowBudgetResult{Allowed: true}, nil
 	}
@@ -277,17 +327,12 @@ func (d *DB) recordOrReconcileUsage(ctx context.Context, p WorkflowUsageParams, 
 				string(b.snap.WorkflowID), string(p.MachineID), string(p.SessionID), p.Source).Scan(&mIn, &mOut, &mCR, &mCW, &mCost, &sIn, &sOut, &sCR, &sCW, &sCost); err != nil {
 				return err
 			}
-			nIn, nOut, nCR, nCW, nCost := max(sIn, inT), max(sOut, outT), max(sCR, crT), max(sCW, cwT), max(sCost, cost)
-			if p.Incremental {
-				nIn, nOut, nCR, nCW, nCost = sIn+inT, sOut+outT, sCR+crT, sCW+cwT, sCost+cost
-			}
-			nTot := nIn + nOut + nCR + nCW
+			var nIn, nOut, nCR, nCW, nTot, nCost int64
+			nIn, nOut, nCR, nCW, nTot, nCost, dIn, dOut, dCR, dCW, dTot, dCost = computeWatermarkDeltas(inT, outT, crT, cwT, cost, p.Incremental, mIn, mOut, mCR, mCW, mCost, sIn, sOut, sCR, sCW, sCost)
 			if _, err := tx.Exec(ctx, `INSERT INTO workflow_budget_watermarks (workflow_id,source_kind,machine_id,session_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,total_tokens,cost_microusd,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,clock_timestamp()) ON CONFLICT (workflow_id,machine_id,session_id,source_kind) DO UPDATE SET input_tokens=EXCLUDED.input_tokens,output_tokens=EXCLUDED.output_tokens,cache_read_tokens=EXCLUDED.cache_read_tokens,cache_write_tokens=EXCLUDED.cache_write_tokens,total_tokens=EXCLUDED.total_tokens,cost_microusd=EXCLUDED.cost_microusd,updated_at=clock_timestamp()`,
 				string(b.snap.WorkflowID), p.Source, string(p.MachineID), string(p.SessionID), nIn, nOut, nCR, nCW, nTot, nCost); err != nil {
 				return err
 			}
-			dIn, dOut, dCR, dCW, dCost = max(nIn-mIn, 0), max(nOut-mOut, 0), max(nCR-mCR, 0), max(nCW-mCW, 0), max(nCost-mCost, 0)
-			dTot = dIn + dOut + dCR + dCW
 			if dTot == 0 && dCost == 0 && rel == 0 {
 				out = WorkflowBudgetResult{Allowed: true, Snapshot: b.snap}
 				return nil
