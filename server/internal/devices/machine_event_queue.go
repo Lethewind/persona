@@ -652,7 +652,7 @@ func (q *machineEventQueue) run() {
 }
 
 func (q *machineEventQueue) dispatch(ev queuedMachineEvent) {
-	if ev.listGap && q.onListGap != nil {
+	if ev.listGap && q.onListGap != nil && !ev.fromClosedPeer() {
 		q.onListGap()
 	}
 	if ev.resync {
@@ -787,6 +787,8 @@ func (m *Machine) handleQueuedPeerEvent(peer *rpc.Peer, event string, params jso
 }
 
 func (m *Machine) handleQueuedPeerEventWithEpoch(peer *rpc.Peer, mgrEpoch uint64, event string, params json.RawMessage) {
+	m.eventRetire.Lock()
+	defer m.eventRetire.Unlock()
 	if peer != nil && event != "state.put" {
 		select {
 		case <-peer.Done():
