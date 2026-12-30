@@ -121,19 +121,9 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.Recla
 			return e.reclaimProblem("identity_mismatch", r.RepoID, r.Path)
 		}
 	}
-	if j.Cleanup == nil {
-		j.Cleanup = &taskworkspace.CleanupResult{RetainedPaths: []string{}, ReleasedBytes: new(int64)}
-	}
-	for _, r := range missing {
-		j.Cleanup.ReleasedBytes = nil
-		r.Removed = true
-	}
 	for i := range j.Repositories {
 		r := &j.Repositories[i]
-		if !slices.Contains(j.Cleanup.RetainedPaths, r.CommonDir) {
-			j.Cleanup.RetainedPaths = append(j.Cleanup.RetainedPaths, r.CommonDir)
-		}
-		if r.Removed {
+		if r.Removed || slices.Contains(missing, r) {
 			continue
 		}
 		// A network check or removal of a sibling may have taken time. Git's
@@ -155,6 +145,18 @@ func (e *Executor) reclaimCheckouts(ctx context.Context, req taskworkspace.Recla
 		}
 		if err := e.save(); err != nil {
 			return e.reclaimProblem("persistence_failed", r.RepoID, r.Path)
+		}
+	}
+	if j.Cleanup == nil {
+		j.Cleanup = &taskworkspace.CleanupResult{RetainedPaths: []string{}, ReleasedBytes: new(int64)}
+	}
+	for _, r := range missing {
+		j.Cleanup.ReleasedBytes = nil
+		r.Removed = true
+	}
+	for _, r := range j.Repositories {
+		if !slices.Contains(j.Cleanup.RetainedPaths, r.CommonDir) {
+			j.Cleanup.RetainedPaths = append(j.Cleanup.RetainedPaths, r.CommonDir)
 		}
 	}
 	e.settleReclaimLeases(req) // Also settle an already missing checkout.
@@ -226,12 +228,6 @@ func (e *Executor) reclaimOccupant(ctx context.Context, root string) string {
 
 func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.Instance, req taskworkspace.ReclaimRequest) (*int64, string) {
 	j := &e.journal
-	if j.Cleanup == nil {
-		j.Cleanup = &taskworkspace.CleanupResult{RetainedPaths: []string{}, ReleasedBytes: new(int64)}
-	}
-	if !slices.Contains(j.Cleanup.RetainedPaths, r.CommonDir) {
-		j.Cleanup.RetainedPaths = append(j.Cleanup.RetainedPaths, r.CommonDir)
-	}
 	if e.n != nil {
 		e.n.HarvestWorktreeTargetCache(ctx, r.Path)
 	}
@@ -239,6 +235,14 @@ func (e *Executor) removeReclaimCheckout(ctx context.Context, r *taskworkspace.I
 	// before retiring any launch and handing the checkout to Git.
 	if code := e.checkReclaimLeases(ctx, req); code != "" {
 		return nil, code
+	}
+	// Nothing else can refuse before Git takes the checkout. A cleanup record on an intact
+	// workspace would refuse every later acquire, launch and resume.
+	if j.Cleanup == nil {
+		j.Cleanup = &taskworkspace.CleanupResult{RetainedPaths: []string{}, ReleasedBytes: new(int64)}
+	}
+	if !slices.Contains(j.Cleanup.RetainedPaths, r.CommonDir) {
+		j.Cleanup.RetainedPaths = append(j.Cleanup.RetainedPaths, r.CommonDir)
 	}
 	e.settleReclaimLeases(req)
 	PrepareSeededWorktreeRemoval(r.Path)
