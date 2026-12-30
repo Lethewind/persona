@@ -40,6 +40,7 @@ func hasControl(s string) bool {
 }
 
 func oneLine(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "")
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return -1
@@ -54,12 +55,15 @@ func clipBytes(s string, maxBytes int) string {
 	if maxBytes <= 0 {
 		return ""
 	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
-	s = s[:maxBytes]
-	for len(s) > 0 && !utf8.ValidString(s) {
-		s = s[:len(s)-1]
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
 	}
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(s[:end])
 }

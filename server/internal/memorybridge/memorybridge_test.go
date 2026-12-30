@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/extmgr"
@@ -791,4 +792,176 @@ func TestBriefOriginDomainAndSpaceBoundaryRapid(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestOneLineAndClipBytesInvalidUTF8PreservesCJK(t *testing.T) {
+	grant := readGrant(t, "work", "conv-utf8")
+
+	t.Run("long invalid UTF-8 CJK preserves text in helpers, NewDecision, and Brief", func(t *testing.T) {
+		longInput := "\xff" + strings.Repeat("决定保留方案A ", 30)
+		if len(longInput) <= 240 {
+			t.Fatalf("test input too short: %d", len(longInput))
+		}
+
+		for _, tc := range []struct {
+			name string
+			got  string
+		}{
+			{name: "oneLine", got: oneLine(longInput, 240)},
+			{name: "clipBytes", got: clipBytes(longInput, 240)},
+		} {
+			if !utf8.ValidString(tc.got) {
+				t.Fatalf("%s returned invalid UTF-8: %x", tc.name, tc.got)
+			}
+			if len(tc.got) == 0 || len(tc.got) > 240 {
+				t.Fatalf("%s length=%d, want (0, 240]", tc.name, len(tc.got))
+			}
+			if !strings.HasPrefix(tc.got, "决定保留方案A") {
+				t.Fatalf("%s=%q, want prefix %q", tc.name, tc.got, "决定保留方案A")
+			}
+		}
+
+		dec, err := NewDecision(grant, "topic-utf8", "保留方案A标题", longInput, longInput, true, testNow)
+		if err != nil {
+			t.Fatalf("NewDecision failed on CJK with isolated invalid byte: %v", err)
+		}
+		prop := dec.proposition()
+		if !utf8.ValidString(prop) || len(prop) == 0 || len(prop) > 240 || !strings.HasPrefix(prop, "决定保留方案A") {
+			t.Fatalf("unexpected proposition=%q (valid=%v, len=%d)", prop, utf8.ValidString(prop), len(prop))
+		}
+
+		mem := &fakeMemory{briefResult: wire.MemoryTensionBriefResult{
+			Mode:   "on",
+			Status: wire.MemoryTensionBriefStatusNoAnalogy,
+		}}
+		svc := newTestService(mem, newFakeReceipts())
+		if _, status, err := svc.Brief(context.Background(), grant, longInput); err != nil || status != BriefOK {
+			t.Fatalf("Brief status=%q err=%v", status, err)
+		}
+		if len(mem.briefParams) != 1 {
+			t.Fatalf("brief calls=%d, want 1", len(mem.briefParams))
+		}
+		fork := mem.briefParams[0].CurrentFork
+		if !utf8.ValidString(fork) || len(fork) == 0 || len(fork) > briefMaxForkBytes || !strings.HasPrefix(fork, "决定保留方案A") {
+			t.Fatalf("unexpected CurrentFork=%q (valid=%v, len=%d)", fork, utf8.ValidString(fork), len(fork))
+		}
+	})
+
+	t.Run("short invalid UTF-8 strips invalid bytes without replacement", func(t *testing.T) {
+		shortInput := "\xff决定方案\xfe"
+		if len(shortInput) > 240 {
+			t.Fatalf("test input unexpectedly > 240: %d", len(shortInput))
+		}
+		for _, tc := range []struct {
+			name string
+			got  string
+		}{
+			{name: "oneLine", got: oneLine(shortInput, 240)},
+			{name: "clipBytes", got: clipBytes(shortInput, 240)},
+		} {
+			if !utf8.ValidString(tc.got) {
+				t.Fatalf("%s returned invalid UTF-8: %x", tc.name, tc.got)
+			}
+			if tc.got != "决定方案" {
+				t.Fatalf("%s=%q (%x), want %q", tc.name, tc.got, tc.got, "决定方案")
+			}
+		}
+	})
+
+	t.Run("pure invalid UTF-8 collapses to empty and fails validation", func(t *testing.T) {
+		pureInvalid := "\xff\xfe"
+		if got := oneLine(pureInvalid, 240); got != "" {
+			t.Fatalf("oneLine(%x)=%q, want empty", pureInvalid, got)
+		}
+		if got := clipBytes(pureInvalid, 240); got != "" {
+			t.Fatalf("clipBytes(%x)=%q, want empty", pureInvalid, got)
+		}
+		if _, err := NewDecision(grant, "topic-invalid", "有效标题", pureInvalid, "", false, testNow); !errors.Is(err, ErrInvalidDecision) {
+			t.Fatalf("NewDecision(resolution=%x) err=%v, want ErrInvalidDecision", pureInvalid, err)
+		}
+		if _, err := NewDecision(grant, "topic-invalid", pureInvalid, "有效结论", "", false, testNow); !errors.Is(err, ErrInvalidDecision) {
+			t.Fatalf("NewDecision(title=%x) err=%v, want ErrInvalidDecision", pureInvalid, err)
+		}
+
+		mem := &fakeMemory{}
+		svc := newTestService(mem, newFakeReceipts())
+		if _, _, err := svc.Brief(context.Background(), grant, pureInvalid); !errors.Is(err, ErrInvalidFork) {
+			t.Fatalf("Brief(fork=%x) err=%v, want ErrInvalidFork", pureInvalid, err)
+		}
+		if mem.briefCalls != 0 {
+			t.Fatalf("provider called %d times for pure invalid fork", mem.briefCalls)
+		}
+	})
+
+	t.Run("3-byte CJK and 4-byte emoji boundary cuts never produce partial runes", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			input    string
+			maxBytes int
+			want     string
+		}{
+			{name: "zero maxBytes", input: "决定", maxBytes: 0, want: ""},
+			{name: "negative maxBytes", input: "决定", maxBytes: -1, want: ""},
+			{name: "3-byte CJK cut inside first rune", input: "决定方案", maxBytes: 2, want: ""},
+			{name: "3-byte CJK exact first rune", input: "决定方案", maxBytes: 3, want: "决"},
+			{name: "3-byte CJK cut inside second rune", input: "决定方案", maxBytes: 5, want: "决"},
+			{name: "3-byte CJK exact two runes", input: "决定方案", maxBytes: 6, want: "决定"},
+			{name: "3-byte CJK trims trailing space after cut", input: "决定 方案", maxBytes: 8, want: "决定"},
+			{name: "4-byte emoji cut inside first rune", input: "🚀🔥🎯决定", maxBytes: 3, want: ""},
+			{name: "4-byte emoji exact first rune", input: "🚀🔥🎯决定", maxBytes: 4, want: "🚀"},
+			{name: "4-byte emoji cut inside second rune", input: "🚀🔥🎯决定", maxBytes: 7, want: "🚀"},
+			{name: "4-byte emoji exact two runes", input: "🚀🔥🎯决定", maxBytes: 8, want: "🚀🔥"},
+			{name: "4-byte emoji plus CJK cut inside CJK", input: "🚀🔥🎯决定", maxBytes: 14, want: "🚀🔥🎯"},
+			{name: "4-byte emoji plus CJK exact rune", input: "🚀🔥🎯决定", maxBytes: 15, want: "🚀🔥🎯决"},
+			{name: "mixed invalid byte and 4-byte emoji boundary", input: "\xff🚀\xfe🔥决定方案", maxBytes: 10, want: "🚀🔥"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, fn := range []struct {
+					name string
+					call func(string, int) string
+				}{
+					{name: "clipBytes", call: clipBytes},
+					{name: "oneLine", call: oneLine},
+				} {
+					got := fn.call(tc.input, tc.maxBytes)
+					if !utf8.ValidString(got) {
+						t.Fatalf("%s(%q, %d) returned invalid UTF-8: %x", fn.name, tc.input, tc.maxBytes, got)
+					}
+					if tc.maxBytes >= 0 && len(got) > tc.maxBytes {
+						t.Fatalf("%s(%q, %d) len=%d > maxBytes", fn.name, tc.input, tc.maxBytes, len(got))
+					}
+					if strings.ContainsRune(got, utf8.RuneError) {
+						t.Fatalf("%s(%q, %d) contains replacement char: %q", fn.name, tc.input, tc.maxBytes, got)
+					}
+					if got != tc.want {
+						t.Fatalf("%s(%q, %d)=%q, want %q", fn.name, tc.input, tc.maxBytes, got, tc.want)
+					}
+				}
+			})
+		}
+	})
+}
+
+var benchmarkClipBytesSink string
+
+func BenchmarkClipBytes(b *testing.B) {
+	cases := []struct {
+		name     string
+		input    string
+		maxBytes int
+	}{
+		{name: "valid_short_cjk", input: "决定保留方案A并继续观察", maxBytes: 240},
+		{name: "valid_long_cjk", input: strings.Repeat("决定保留方案A ", 30), maxBytes: 240},
+		{name: "invalid_prefix_long_cjk", input: "\xff" + strings.Repeat("决定保留方案A ", 30), maxBytes: 240},
+		{name: "invalid_mixed_cjk_emoji", input: "\xff决定方案\xfe🚀🔥🎯" + strings.Repeat("保留方案A ", 25), maxBytes: 240},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for range b.N {
+				benchmarkClipBytesSink = clipBytes(tc.input, tc.maxBytes)
+			}
+		})
+	}
 }
