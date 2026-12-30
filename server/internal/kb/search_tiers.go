@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/purge"
 	"github.com/nwverse/persona/server/internal/kb/kblexicon"
 	"github.com/nwverse/persona/server/internal/kbwire"
+	"golang.org/x/text/unicode/norm"
 )
 
 // Tier-quota interleaved search for the kb_search tool.
@@ -232,6 +233,7 @@ type tieredScan struct {
 	gen              uint64
 	limit, entityCap int
 	mode, reportMode int
+	minRelaxedHits   int
 	matched          int
 	spill            map[string]*findText
 	buckets          map[bucketKey]*searchBucket
@@ -258,6 +260,13 @@ type searchPlan struct {
 	stages  []*tieredScan
 	terms   []string
 	relaxed []string
+}
+
+func decomposedCodeMinHits(query string, codeTokens []string) int {
+	if strings.Contains(norm.NFKC.String(query), "/") {
+		return max(2, len(codeTokens)-1)
+	}
+	return len(codeTokens)
 }
 
 func (s *tieredScan) plan(report searchReport, alias *aliasQuery) *searchPlan {
@@ -289,12 +298,30 @@ func (s *tieredScan) plan(report searchReport, alias *aliasQuery) *searchPlan {
 		prox = anchors
 		add(anchors, fallbackNone, fallbackProximity, nil)
 	}
+	codeTokens := codeIdentifierTokens(report.Query)
+	hasCodeTokens := len(codeTokens) > 1 && !slices.Equal(codeTokens, report.Words) && !slices.Equal(codeTokens, tokens)
+	if hasCodeTokens {
+		add(codeTokens, fallbackNone, fallbackProximity, nil)
+	}
 	if len(prox) > 1 {
 		add(prox, fallbackProximity, fallbackProximity, nil)
 	}
+	if hasCodeTokens {
+		add(codeTokens, fallbackProximity, fallbackProximity, nil)
+	}
 	p.relaxed = expandCJKTerms(tokens)
+	if hasCodeTokens {
+		for _, tok := range codeTokens {
+			if !slices.Contains(p.relaxed, tok) {
+				p.relaxed = append(p.relaxed, tok)
+			}
+		}
+	}
 	if len(p.relaxed) > 1 {
 		add(p.relaxed, fallbackRelaxedOR, fallbackRelaxedOR, nil)
+		if len(report.Words) == 1 && hasCodeTokens {
+			p.stages[len(p.stages)-1].minRelaxedHits = decomposedCodeMinHits(report.Query, codeTokens)
+		}
 	}
 	return p
 }
@@ -447,11 +474,16 @@ func (s *tieredScan) evaluate(d *scanDocument, rank bool) {
 			if !hasAny(ln.folded, s.ws) {
 				continue
 			}
+			wordHits := countWordHits(ln.folded, s.ws)
+			winHits := windowWordHits(lines, i, s.ws)
+			if s.minRelaxedHits > 1 && wordHits < s.minRelaxedHits && winHits < s.minRelaxedHits {
+				continue
+			}
 			s.coverage.matchDecoded(rel, metadata, metaDecoded)
 			s.matched++
 			h.Line, h.startLine, h.endLine = ln.trimmed, ln.number, ln.number
-			h.WordHits = countWordHits(ln.folded, s.ws)
-			h.WindowHits = windowWordHits(lines, i, s.ws)
+			h.WordHits = wordHits
+			h.WindowHits = winHits
 			b.offer(h, s.limit, s.entityCap)
 		}
 		return
@@ -681,7 +713,12 @@ func (e *Engine) searchTieredOnce(ctx context.Context, epoch uint64, coverage *s
 	if req.didWalk {
 		e.logSearchPhase("directory walk", req.walkDuration)
 	}
-	promote := hybrid && plain && !strings.ContainsAny(ws[0], "_/@:-")
+	nfkcQuery := norm.NFKC.String(query)
+	camel := hasCamelCase(nfkcQuery)
+	hasCodeSep := strings.ContainsAny(fold(nfkcQuery), "_/@:-")
+	codeTokens := codeIdentifierTokens(nfkcQuery)
+	decomposedID := len(codeTokens) >= 2 && !slices.Equal(codeTokens, ws)
+	promote := hybrid && plain && (!hasCodeSep || camel)
 	if promote {
 		req.handoff = newSearchHandoff(req.recording)
 	}
@@ -689,13 +726,41 @@ func (e *Engine) searchTieredOnce(ctx context.Context, epoch uint64, coverage *s
 	plan.refresh(req.order)
 	result := plan.finish(report, coverage)
 	andHits := result.Hits
-	if req.handoff != nil && ctx.Err() == nil && !result.Fallback &&
-		((len(andHits) == 0 && (filter == nil || everydayTerms[ws[0]] != "" || !v2IsPureASCIIAlnum(ws[0]))) ||
-			(len(andHits) > 0 && len(andHits) < limit && slices.ContainsFunc(andHits, func(h tieredHit) bool {
-				return strings.Contains(h.Path, "/meta.json") && strings.HasPrefix(h.Path, KindProject+"/") || strings.ContainsAny(h.Line, "(（=") || strings.Contains(fold(h.Line), "aka ") || strings.Contains(h.Line, "别名")
-			}))) {
-		ctx = context.WithValue(ctx, searchHandoffKey{}, req.handoff)
-		if expanded, ok := e.searchHybrid(ctx, epoch, report, coverage, kindFilter, messages, limit, skipPath, skip); ok {
+	stage0Missed := plan.stages[0].matched == 0
+	canPromoteMissing := stage0Missed && (filter == nil || everydayTerms[ws[0]] != "" || !v2IsPureASCIIAlnum(ws[0]) || camel)
+	canPromoteAlias := req.handoff != nil && !result.Fallback && len(andHits) > 0 && len(andHits) < limit && slices.ContainsFunc(andHits, func(h tieredHit) bool {
+		return strings.Contains(h.Path, "/meta.json") && strings.HasPrefix(h.Path, KindProject+"/") || strings.ContainsAny(h.Line, "(（=") || strings.Contains(fold(h.Line), "aka ") || strings.Contains(h.Line, "别名")
+	})
+	allowMissingSep := hybrid && plain && hasCodeSep && decomposedID && stage0Missed
+	if ctx.Err() == nil && ((req.handoff != nil && (canPromoteMissing || canPromoteAlias)) || allowMissingSep) {
+		if req.handoff != nil {
+			ctx = context.WithValue(ctx, searchHandoffKey{}, req.handoff)
+		}
+		hybridCov := coverage
+		if stage0Missed && decomposedID && coverage != nil {
+			hybridCov = &searchCoverage{maxCount: coverage.maxCount, ids: []string{}, outward: coverage.outward}
+		}
+		if expanded, ok := e.searchHybrid(ctx, epoch, report, hybridCov, kindFilter, messages, limit, skipPath, skip); ok {
+			if stage0Missed && decomposedID && expanded.Fallback && expanded.FallbackMode == fallbackRelaxedOR {
+				minHits := decomposedCodeMinHits(query, codeTokens)
+				kept := expanded.Hits[:0]
+				for _, h := range expanded.Hits {
+					if h.WordHits >= minHits {
+						kept = append(kept, h)
+					}
+				}
+				expanded.Hits = kept
+				if len(expanded.Hits) == 0 {
+					expanded.Fallback = false
+					expanded.Hybrid = false
+					expanded.FallbackMode = fallbackNone
+					expanded.Words = ws
+					return expanded
+				}
+			}
+			if hybridCov != coverage && coverage != nil {
+				*coverage = *hybridCov
+			}
 			return expanded
 		}
 	}

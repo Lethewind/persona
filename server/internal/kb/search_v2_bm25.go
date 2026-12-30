@@ -70,9 +70,9 @@ func v2IsASCIISpace(b byte) bool {
 }
 
 // v2ParseFastLine performs normalization check, token counting, and private/alias
-// pre-filtering in a single linear byte pass for lines composed of ASCII and
-// CJK Unified Ideographs (U+4E00..U+9FFF). Any other non-ASCII rune falls back
-// to the exact Unicode NFC/NFKC/ToLower path.
+// pre-filtering in a single linear byte pass for lines composed of ASCII,
+// CJK Unified Ideographs (U+4E00..U+9FFF), and NFKC-invariant CJK punctuation.
+// Any other non-ASCII rune falls back to the exact Unicode NFC/NFKC/ToLower path.
 func v2ParseFastLine(text string, needTokenCount bool) (lower, normal string, lowerDiff, normDiff bool, tokenCount int, mayPrivate, mayDecl bool) {
 	hasUpperASCII := false
 	hasComplex := false
@@ -86,30 +86,30 @@ func v2ParseFastLine(text string, needTokenCount bool) (lower, normal string, lo
 				tokenCount += 2*cjkRunes - 1
 				cjkRunes = 0
 			}
-			if b >= 'A' && b <= 'Z' {
-				hasUpperASCII = true
-				if !inASCII {
-					tokenCount++
-					inASCII = true
+			if v2ASCIIAlnum[b] {
+				if b >= 'A' && b <= 'Z' {
+					hasUpperASCII = true
 				}
-			} else if v2ASCIIAlnum[b] {
 				if !inASCII {
 					tokenCount++
 					inASCII = true
 				}
 				if !mayDecl {
-					switch b {
+					switch b | 0x20 {
 					case 'a':
-						if (i+2 < n && text[i+1] == 'k' && text[i+2] == 'a') ||
-							(i+4 < n && (text[i+1:i+5] == "lias" || text[i+1:i+5] == ".k.a")) {
+						if (i+2 < n && (text[i+1]|0x20) == 'k' && (text[i+2]|0x20) == 'a') ||
+							(i+4 < n && (((text[i+1]|0x20) == 'l' && (text[i+2]|0x20) == 'i' && (text[i+3]|0x20) == 'a' && (text[i+4]|0x20) == 's') ||
+								(text[i+1] == '.' && (text[i+2]|0x20) == 'k' && text[i+3] == '.' && (text[i+4]|0x20) == 'a'))) {
 							mayDecl = true
 						}
 					case 'k':
-						if i+7 < n && text[i+1:i+8] == "nown as" {
+						if i+7 < n && (text[i+1]|0x20) == 'n' && (text[i+2]|0x20) == 'o' && (text[i+3]|0x20) == 'w' && (text[i+4]|0x20) == 'n' &&
+							text[i+5] == ' ' && (text[i+6]|0x20) == 'a' && (text[i+7]|0x20) == 's' {
 							mayDecl = true
 						}
 					case 'c':
-						if i+7 < n && text[i+1:i+8] == "odename" {
+						if i+7 < n && (text[i+1]|0x20) == 'o' && (text[i+2]|0x20) == 'd' && (text[i+3]|0x20) == 'e' && (text[i+4]|0x20) == 'n' &&
+							(text[i+5]|0x20) == 'a' && (text[i+6]|0x20) == 'm' && (text[i+7]|0x20) == 'e' {
 							mayDecl = true
 						}
 					}
@@ -122,6 +122,42 @@ func v2ParseFastLine(text string, needTokenCount bool) (lower, normal string, lo
 			}
 			i++
 			continue
+		}
+		// Fast-path NFKC-invariant punctuation: '·' (C2 B7), '—' (E2 80 94),
+		// ‘/’/‚/‛/“/” (E2 80 98..9D, excluding '…' E2 80 A6), '、'/'。' (E3 80 81..82),
+		// and 《/》/「/」/『/』/【/】 (E3 80 8A..91).
+		if b == 0xC2 && i+1 < n && text[i+1] == 0xB7 {
+			if cjkRunes > 0 {
+				tokenCount += 2*cjkRunes - 1
+				cjkRunes = 0
+			}
+			inASCII = false
+			i += 2
+			continue
+		}
+		if b == 0xE2 && i+2 < n && text[i+1] == 0x80 {
+			b2 := text[i+2]
+			if b2 == 0x94 || (b2 >= 0x98 && b2 <= 0x9D) {
+				if cjkRunes > 0 {
+					tokenCount += 2*cjkRunes - 1
+					cjkRunes = 0
+				}
+				inASCII = false
+				i += 3
+				continue
+			}
+		}
+		if b == 0xE3 && i+2 < n && text[i+1] == 0x80 {
+			b2 := text[i+2]
+			if b2 == 0x81 || b2 == 0x82 || (b2 >= 0x8A && b2 <= 0x91) {
+				if cjkRunes > 0 {
+					tokenCount += 2*cjkRunes - 1
+					cjkRunes = 0
+				}
+				inASCII = false
+				i += 3
+				continue
+			}
 		}
 		// Fast check for UTF-8 encoding of U+4E00..U+9FFF (E4 B8 80 .. E9 BF BF).
 		if b >= 0xE4 && b <= 0xE9 && i+2 < n {
@@ -170,7 +206,7 @@ func v2ParseFastLine(text string, needTokenCount bool) (lower, normal string, lo
 			buf[i] = b
 		}
 		s := string(buf)
-		return s, s, true, false, tokenCount, mayPrivate, true
+		return s, s, true, false, tokenCount, mayPrivate, mayDecl
 	}
 	lower = fold(text)
 	normal = norm.NFKC.String(lower)

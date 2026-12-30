@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // CJK-aware query tokenization and paragraph/nearby-line proximity matching for kb_search (#26414).
@@ -71,6 +73,118 @@ func scriptTokens(query string) []string {
 		}
 		cur.WriteRune(r)
 		curKind = kind
+	}
+	flush()
+	return out
+}
+
+func isCodeIdentifierSep(r rune) bool {
+	if isCJKQuerySeparator(r) {
+		return true
+	}
+	switch r {
+	case '_', '/', '.', '-', ':', '@':
+		return true
+	}
+	return !unicode.IsLetter(r) && !unicode.IsNumber(r)
+}
+
+func isCamelSplit(run []rune, i, curRunStart int) bool {
+	prev, curr := run[i-1], run[i]
+	var next rune
+	if i+1 < len(run) {
+		next = run[i+1]
+	}
+	if unicode.IsUpper(curr) {
+		if unicode.IsDigit(prev) {
+			return true
+		}
+		if unicode.IsLower(prev) && (i-curRunStart >= 2 || (next != 0 && unicode.IsLower(next))) {
+			return true
+		}
+		if unicode.IsUpper(prev) && next != 0 && unicode.IsLower(next) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasCamelCase(raw string) bool {
+	nfkc := norm.NFKC.String(raw)
+	var run []rune
+	check := func() bool {
+		if len(run) < 2 {
+			run = run[:0]
+			return false
+		}
+		for i := 1; i < len(run); i++ {
+			if isCamelSplit(run, i, 0) {
+				return true
+			}
+		}
+		run = run[:0]
+		return false
+	}
+	for _, r := range nfkc {
+		if isCodeIdentifierSep(r) || isCJKRune(r) {
+			if check() {
+				return true
+			}
+			continue
+		}
+		run = append(run, r)
+	}
+	return check()
+}
+
+// codeIdentifierTokens decomposes CamelCase symbols and separator-joined identifiers/paths
+// (_, /, ., -, :) into deduplicated lowercase tokens, filtering out 1-char tokens (len(tok) < 2)
+// so .search/ wordClause range pruning is never defeated.
+func codeIdentifierTokens(raw string) []string {
+	nfkc := norm.NFKC.String(raw)
+	var out []string
+	add := func(tok string) {
+		tok = fold(tok)
+		if len(tok) < 2 || slices.Contains(out, tok) {
+			return
+		}
+		out = append(out, tok)
+	}
+
+	var run []rune
+	cjk := false
+	flush := func() {
+		if len(run) == 0 {
+			return
+		}
+		if cjk {
+			add(string(run))
+			run = run[:0]
+			cjk = false
+			return
+		}
+		start := 0
+		for i := 1; i < len(run); i++ {
+			if isCamelSplit(run, i, start) {
+				add(string(run[start:i]))
+				start = i
+			}
+		}
+		add(string(run[start:]))
+		run = run[:0]
+	}
+
+	for _, r := range nfkc {
+		if isCodeIdentifierSep(r) {
+			flush()
+			continue
+		}
+		rCJK := isCJKRune(r)
+		if len(run) > 0 && rCJK != cjk {
+			flush()
+		}
+		cjk = rCJK
+		run = append(run, r)
 	}
 	flush()
 	return out
