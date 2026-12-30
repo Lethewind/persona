@@ -50,3 +50,46 @@ func TestRapidTopicHelpSelectors(t *testing.T) {
 		}
 	})
 }
+
+func TestMetadataQueryRejectsDeniedInterpretersWithPlainArgs(t *testing.T) {
+	rejected := []string{
+		"python3 script --help",
+		"python3.12 script --help",
+		"node script --help",
+		"perl script --help",
+		"ruby script --help",
+		"rbash script --help",
+		"tar cf out.tar --help",
+		"tar cf archive --help",
+	}
+	for _, line := range rejected {
+		w := strings.Fields(line)
+		if MetadataQuery(w) {
+			t.Errorf("MetadataQuery(%q) = true, want false", line)
+		}
+		if TopicHelp(w) {
+			t.Errorf("TopicHelp(%q) = true, want false", line)
+		}
+		if Command(line) {
+			t.Errorf("Command(%q) = true, want false", line)
+		}
+	}
+
+	allowed := []string{
+		"python3 --help",
+		"python3 --version",
+		"mycorp-cli --site staging db --help",
+		"mycorp-cli db --help",
+		"gh pr list --help",
+		"kubectl --context=dev get pods -h",
+	}
+	for _, line := range allowed {
+		w := strings.Fields(line)
+		if !MetadataQuery(w) {
+			t.Errorf("MetadataQuery(%q) = false, want true", line)
+		}
+		if listed(topicCommands, w[0]) && !TopicHelp(w) {
+			t.Errorf("TopicHelp(%q) = false, want true", line)
+		}
+	}
+}

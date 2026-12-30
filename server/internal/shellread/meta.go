@@ -142,10 +142,13 @@ func helpTopics(w []string) bool {
 			return false
 		}
 	}
+	if !listed(topicCommands, w[0]) && proto.ReadOnlyCLICommandDenied(w[0]) {
+		return false
+	}
 	if plain {
 		return len(w) <= 5
 	}
-	return listed(topicCommands, w[0]) || !proto.ReadOnlyCLICommandDenied(w[0])
+	return true
 }
 
 // GitMetadata avoids topic help, which can start an external viewer.
