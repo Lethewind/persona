@@ -705,6 +705,7 @@ class Connector:
         self.retention_days = normalize_retention_days(retention_days)
         self.inbox_triage_chats = frozenset()
         self.inbox_exclude_chats = frozenset()
+        self.inbox_chat_hints = []
         self.inbox_exclude_direct_chats = False
         self.auto_react_enabled = False
         self.auto_react_emoji = "OK"
@@ -3410,6 +3411,12 @@ class Connector:
     # status
 
     def status(self, _):
+        out = self._connection_status()
+        if self.inbox_chat_hints:
+            out["guide"] = out.get("guide", []) + self.inbox_chat_hints
+        return out
+
+    def _connection_status(self):
         with self._lock:
             if self._boot_error:
                 return {"state": "error", "error": "运行环境没装好：" + self._boot_error[:200],
@@ -6151,6 +6158,31 @@ def normalize_exclude_chats(value):
             if len(out) >= 100:
                 break
     return frozenset(out)
+
+
+_INBOX_CHAT_ISSUES = (
+    ("疑似会话名称", re.compile(r"[\u3400-\u9fff]|[A-Za-z] +[A-Za-z]|^[@#]")),
+    ("空白项或空白字符", re.compile(r"^$|\s")),
+    ("通配符", re.compile(r"[*?＊？]")),
+    ("分隔符", re.compile(r"[,;|，；、｜\t\r\n]")),
+)
+
+
+def inbox_chat_hints(config, triage_chats, exclude_chats):
+    """Check raw entries for common mistakes, but only report overlap between effective IDs."""
+    hints = []
+    for field in ("inbox_triage_chats", "inbox_exclude_chats"):
+        entries = config.get(field)
+        if not isinstance(entries, (list, tuple)):
+            continue
+        issues = [label for label, pattern in _INBOX_CHAT_ISSUES
+                  if any(isinstance(entry, str) and pattern.search(entry) for entry in entries)]
+        if issues:
+            hints.append("%s 里有%s。请用 larkx_chats 查询精确的会话 ID，每项只填一个。" % (field, "、".join(issues)))
+    if not triage_chats.isdisjoint(exclude_chats):
+        hints.append("inbox_triage_chats 和 inbox_exclude_chats 里有相同的会话 ID，排除优先。"
+                     "请用 larkx_chats 核对精确的会话 ID，只在一处保留。")
+    return hints
 
 
 def normalize_auto_react_emoji(value):
