@@ -161,7 +161,7 @@ func isSafeAwkProgram(prog string) bool {
 			}
 			if i+1 < len(prog) && prog[i+1] == '=' {
 				i += 2
-				lastContinuesPrint = false
+				lastContinuesPrint = true
 				regexAllowed = true
 				continue
 			}
@@ -245,6 +245,7 @@ func isSafeAwkProgram(prog string) bool {
 				printStackDepth = len(stack)
 				regexAllowed = true
 			case "in":
+				lastContinuesPrint = true
 				regexAllowed = true
 			case "if", "while", "for":
 				if inPrint && len(stack) == printStackDepth {
@@ -270,17 +271,18 @@ func isSafeAwkProgram(prog string) bool {
 		case b == '$':
 			expectControlParen = false
 			i++
-			lastContinuesPrint = false
+			lastContinuesPrint = true
 			regexAllowed = true
 		default:
 			expectControlParen = false
-			lastContinuesPrint = false
 			if (b == '+' && i+1 < len(prog) && prog[i+1] == '+') || (b == '-' && i+1 < len(prog) && prog[i+1] == '-') {
 				i += 2
+				lastContinuesPrint = false
 				regexAllowed = false
 				continue
 			}
 			i++
+			lastContinuesPrint = true
 			regexAllowed = true
 		}
 	}

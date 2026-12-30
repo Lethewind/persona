@@ -49,6 +49,58 @@ func TestAwkSedStreamFilter(t *testing.T) {
 	}
 }
 
+func TestAwkNewlineContinuationOutputRedirectionRejected(t *testing.T) {
+	rejected := []string{
+		"BEGIN { print 1 +\n 2 > \"/tmp/pwn\" }",
+		"BEGIN { print x =\n 1 > \"/tmp/pwn\" }",
+		"BEGIN { print 1 ==\n 2 > \"/tmp/pwn\" }",
+		"BEGIN { print 1 *\n 2 > \"/tmp/pwn\" }",
+		"BEGIN { print 1 >=\n 0 > \"/tmp/pwn\" }",
+		"BEGIN { a[1]=1; print 1 in\n a > \"/dev/null\" }",
+	}
+	for _, prog := range rejected {
+		if isSafeAwkProgram(prog) {
+			t.Errorf("isSafeAwkProgram(%q) = true, want false", prog)
+		}
+		if AwkReads([]string{prog}) {
+			t.Errorf("AwkReads(%q) = true, want false", prog)
+		}
+		if StreamFilter([]string{"awk", prog}) {
+			t.Errorf("StreamFilter(%q) = true, want false", prog)
+		}
+	}
+
+	if Command("echo hi | awk 'BEGIN { print 1 +\n 2 > \"/tmp/pwn\" }'") {
+		t.Errorf("Command accepted awk newline continuation output redirection")
+	}
+
+	allowed := []string{
+		"BEGIN { print 1 + 2; if (3 > 1) print \"ok\" }",
+		"BEGIN { print \"ok\"\nif (3 > 1) print \"yes\" }",
+		"BEGIN { print 1 >=\n 0 }",
+		"BEGIN { print (1 > 0) }",
+		"BEGIN { a[1]=1; print 1 in\n a }",
+		"BEGIN { print\nif (3 > 1) print \"ok\" }",
+		"BEGIN { print $1\nif (3 > 1) print \"ok\" }",
+		"BEGIN { print x++\nif (3 > 1) print \"ok\" }",
+		"BEGIN { print (a)\nif (3 > 1) print \"ok\" }",
+		"BEGIN { print a[1]\nif (3 > 1) print \"ok\" }",
+		"BEGIN { print \"str\"\nif (3 > 1) print \"ok\" }",
+		"BEGIN { print /re/\nif (3 > 1) print \"ok\" }",
+	}
+	for _, prog := range allowed {
+		if !isSafeAwkProgram(prog) {
+			t.Errorf("isSafeAwkProgram(%q) = false, want true", prog)
+		}
+		if !AwkReads([]string{prog}) {
+			t.Errorf("AwkReads(%q) = false, want true", prog)
+		}
+		if !StreamFilter([]string{"awk", prog}) {
+			t.Errorf("StreamFilter(%q) = false, want true", prog)
+		}
+	}
+}
+
 func TestAwkSedFiles(t *testing.T) {
 	for _, tc := range []struct {
 		words []string
