@@ -64,6 +64,9 @@ func add(dst *[]string, line string, limit int) {
 // Shrink the most expensive serialized section first. Preserve at least one
 // excerpt per populated section even when markup expands into JSON escapes.
 func (scan Ledger) Encode(limit int) []byte {
+	if scan.profile == assistantwire.DiscussionProfile() && limit > maxBlock {
+		limit = maxBlock
+	}
 	return scan.entries.encode(limit, limit == maxBlock)
 }
 

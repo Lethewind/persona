@@ -237,3 +237,95 @@ func TestForRecoveryFitsProfileBudget(t *testing.T) {
 		t.Fatal("Render rejected checkpoint returned by ForRecovery")
 	}
 }
+
+func TestDiscussionEncodeRespectsPreCompactLimitAndKeepsCorrection(t *testing.T) {
+	var l Ledger
+	const correction = "Correction: 必须保留<draft>&final双版本方案，禁止裁剪中文UTF-8边界 " +
+		"Keep both <left>&<right> branches intact across compaction: " +
+		"中文多字节校验<tag&anchor>测试文本持续填充确保单条纠正优先级最高。"
+	longCorrection := correction + strings.Repeat("保留<a&b>证据", 60)
+
+	input(t, &l, 1, "user", "How does <session&cache> handle long multi-turn Chinese transcripts?\n"+strings.Repeat("长上下文讨论背景<alpha&beta>", 20))
+	input(t, &l, 2, "user", longCorrection)
+	for i := 3; i <= 10; i++ {
+		input(t, &l, i, "assistant", fmt.Sprintf(
+			"Verified %d MB in docs/plan_%d.md:%d <tag&ref> %s\nRejected branch %d: <old&slow> %s\nVerify fallback %d for <utf8&html> %s?",
+			16+i, i, 40+i, strings.Repeat("中文证据<x&y>", 24),
+			i, strings.Repeat("否决旧方案<r&j>", 20),
+			i, strings.Repeat("待核实边界<o&p>", 20),
+		))
+	}
+
+	if len(l.entries.Corrections) != 1 || l.entries.Corrections[0] != "user L2: "+longCorrection {
+		t.Fatalf("unexpected setup Corrections = %q", l.entries.Corrections)
+	}
+	if full, _ := json.Marshal(l.entries); len(full)+len(prefix)+len(suffix) <= assistantwire.DiscussionProfile().Budget() {
+		t.Fatalf("setup payload too small: %d bytes, want > %d", len(full)+len(prefix)+len(suffix), assistantwire.DiscussionProfile().Budget())
+	}
+
+	raw := l.Encode(assistantwire.DiscussionProfile().Budget())
+	if len(raw) == 0 {
+		t.Fatal("Encode returned nil")
+	}
+	rendered := Render(string(raw), assistantwire.DiscussionProfile())
+	if rendered == "" {
+		t.Fatal("Render returned empty string")
+	}
+	if !utf8.ValidString(rendered) || strings.Contains(rendered, "\ufffd") {
+		t.Fatalf("Render produced invalid UTF-8")
+	}
+	if len(rendered) > maxBlock {
+		t.Fatalf("Render len = %d exceeds maxBlock %d", len(rendered), maxBlock)
+	}
+
+	preCompact := PreCompact(string(raw))
+	if preCompact == "" {
+		t.Fatal("PreCompact silently dropped encoded block")
+	}
+	if !utf8.ValidString(preCompact) {
+		t.Fatal("PreCompact produced invalid UTF-8")
+	}
+
+	var decoded sections
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal encoded sections: %v", err)
+	}
+	if len(decoded.Corrections) != 1 || decoded.Corrections[0] != "user L2: "+longCorrection {
+		t.Fatalf("single correction was altered or clipped: got %q, want %q", decoded.Corrections, "user L2: "+longCorrection)
+	}
+	if strings.Contains(decoded.Corrections[0], "…") {
+		t.Fatalf("single correction was clipped to ellipsis: %q", decoded.Corrections[0])
+	}
+}
+
+func BenchmarkDiscussionEncode(b *testing.B) {
+	var l Ledger
+	marshal := func(seq int, role, text string) []byte {
+		line, err := json.Marshal(map[string]any{"type": role, "sessionId": "bench-room", "message": map[string]string{"content": text}})
+		if err != nil {
+			b.Fatal(err)
+		}
+		return line
+	}
+	ctx := b.Context()
+	l.Collect(ctx, marshal(1, "user", "How does <session&cache> compact multi-byte 中文 transcripts?\n"+strings.Repeat("背景说明<ctx&1>", 25)), "bench-room", 1, assistantwire.DiscussionProfile())
+	l.Collect(ctx, marshal(2, "user", "Correction: 必须保留<draft>&final双版本方案 "+strings.Repeat("关键约束<c&d>", 50)), "bench-room", 2, assistantwire.DiscussionProfile())
+	for i := 3; i <= 10; i++ {
+		l.Collect(ctx, marshal(i, "assistant", fmt.Sprintf(
+			"Verified %d MB in docs/spec_%d.md:%d <e&v> %s\nRejected plan %d <r&e> %s\nVerify branch %d <o&p> %s?",
+			20+i, i, 100+i, strings.Repeat("中文实测证据<x&y>", 24),
+			i, strings.Repeat("否决方案<r&j>", 20),
+			i, strings.Repeat("待核实问题<o&p>", 20),
+		)), "bench-room", i, assistantwire.DiscussionProfile())
+	}
+
+	budget := assistantwire.DiscussionProfile().Budget()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		out := l.Encode(budget)
+		if len(out) == 0 {
+			b.Fatal("Encode returned nil")
+		}
+	}
+}
