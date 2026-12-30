@@ -113,14 +113,15 @@ type packageMove struct {
 	moved          bool
 }
 
-// planTools installs the command-line programs of the plan's packages (StepTools) before anything is committed: a
+// planToolsLocked installs the command-line programs of the plan's packages (StepTools) before anything is committed: a
 // tool that does not install leaves the extension as it was. It answers the manifests it installed tools for.
-func (r *Registry) planTools(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete, autoHandoff bool) ([]plannedRecord, error) {
+// The caller must hold operationMu.
+func (r *Registry) planToolsLocked(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete, autoHandoff bool) ([]plannedRecord, error) {
 	r.mu.Lock()
 	plans, err := r.validatePlan(ctx, id, previewID, digest, refs, complete, autoHandoff)
 	r.mu.Unlock()
 	if err != nil {
-		return nil, nil // commitPlan says why
+		return nil, nil // commitPlanLocked says why
 	}
 	var done []plannedRecord
 	any := false
@@ -128,7 +129,7 @@ func (r *Registry) planTools(ctx context.Context, id, previewID, digest string, 
 		if m := plan.preview.Manifest; plan.row.Remote == nil && len(m.Tools) > 0 {
 			any = true
 			if err := r.installToolsAt(ctx, m, plan.row.StorageKey()); err != nil {
-				r.dropPlanTools(append(done, plan))
+				r.dropPlanToolsLocked(append(done, plan))
 				return nil, &PlanError{"安装命令行", err}
 			}
 			done = append(done, plan)
@@ -140,13 +141,12 @@ func (r *Registry) planTools(ctx context.Context, id, previewID, digest string, 
 	return done, nil
 }
 
-// dropPlanTools undoes planTools for a plan that did not commit: what the versions that stay do not use goes.
-func (r *Registry) dropPlanTools(plans []plannedRecord) {
-	unlock, err := r.beginOperation()
-	if err != nil {
-		return
-	} // Indeterminate commits retain every potentially committed tool.
-	defer unlock()
+// dropPlanToolsLocked undoes planToolsLocked for a plan that did not commit: what the versions that stay do not use
+// goes. The caller must hold operationMu.
+func (r *Registry) dropPlanToolsLocked(plans []plannedRecord) {
+	if r.planProblem != nil {
+		return // Indeterminate commits retain every potentially committed tool.
+	}
 	for _, plan := range plans {
 		slot := plan.row.StorageKey()
 		var keep []string
@@ -186,16 +186,32 @@ func (r *Registry) AutoAdoptPlan(ctx context.Context, previewID, digest, actor s
 }
 
 func (r *Registry) applyPlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, actor string, complete, autoHandoff bool) (*Extension, error) {
-	tooled, err := r.planTools(ctx, id, previewID, digest, refs, complete, autoHandoff)
+	unlock, err := r.beginOperation()
 	if err != nil {
 		return nil, err
 	}
-	plans, main, err := r.commitPlan(ctx, id, previewID, digest, refs, complete, autoHandoff)
+	defer unlock()
+
+	tooled, err := r.planToolsLocked(ctx, id, previewID, digest, refs, complete, autoHandoff)
 	if err != nil {
-		r.dropPlanTools(tooled)
+		return nil, err
+	}
+	plans, main, err := r.commitPlanLocked(ctx, id, previewID, digest, refs, complete, autoHandoff)
+	if err != nil {
+		r.dropPlanToolsLocked(tooled)
 		return nil, err
 	}
 	// Nothing runs, is pruned, or records a successful install before all database records have committed.
+	for _, plan := range plans {
+		if plan.preview.Upgrade {
+			if current := r.Snapshot(plan.row.ID); current != nil && current.Record.Version == plan.row.Version {
+				r.prune(plan.row.StorageKey(), plan.row.Version, plan.row.PreviousVersion)
+			}
+		}
+		r.dropStaging(plan.preview)
+	}
+	unlock()
+
 	for _, plan := range plans {
 		kind, action := "installed", "install"
 		detail := map[string]any{"version": plan.row.Version, "origin": plan.row.Origin, "permissions": plan.row.Granted}
@@ -205,17 +221,10 @@ func (r *Registry) applyPlan(ctx context.Context, id, previewID, digest string, 
 				kind = "renamed"
 			}
 			detail = map[string]any{"from": plan.preview.From, "to": plan.row.Version, "permissions": plan.row.Granted}
-			if unlock, err := r.beginOperation(); err == nil {
-				if current := r.Snapshot(plan.row.ID); current != nil && current.Record.Version == plan.row.Version {
-					r.prune(plan.row.StorageKey(), plan.row.Version, plan.row.PreviousVersion)
-				}
-				unlock()
-			}
 		}
 		if plan.discardRetained {
 			detail["discard_retained"] = true
 		}
-		r.dropStaging(plan.preview)
 		r.audit(ctx, plan.row.ID, action, actor, detail)
 		plan.oldMutation.finish()
 		plan.mutation.changed(Change{ID: plan.row.ID, Kind: kind, Old: plan.old, Actor: actor})
@@ -223,12 +232,7 @@ func (r *Registry) applyPlan(ctx context.Context, id, previewID, digest string, 
 	return main, nil
 }
 
-func (r *Registry) commitPlan(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete, autoHandoff bool) (plans []plannedRecord, main *Extension, err error) {
-	unlock, err := r.beginOperation()
-	if err != nil {
-		return nil, nil, err
-	}
-	defer unlock()
+func (r *Registry) commitPlanLocked(ctx context.Context, id, previewID, digest string, refs []PreviewRef, complete, autoHandoff bool) (plans []plannedRecord, main *Extension, err error) {
 	if r.store == nil {
 		return nil, nil, &PlanError{"校验", errors.New("没有数据库：装不了扩展")}
 	}
