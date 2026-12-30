@@ -4,6 +4,26 @@
 import os
 import sys
 
+
+def fail(message):
+    print("larkx: " + message, file=sys.stderr)
+    raise SystemExit(1) from None
+
+
+# Check these before importing the connector, even on older Python versions.
+if sys.version_info < (3, 9):
+    fail("[PYTHON_VERSION] 请将启动 larkx 的 python3 升级到 Python 3.9 或更高版本。")
+
+try:
+    from zoneinfo import ZoneInfo  # noqa: F401
+except ImportError:
+    fail("[PYTHON_ZONEINFO] 无法加载 zoneinfo，请安装包含该模块的完整 Python 3.9 或更高版本。")
+
+try:
+    import sqlite3  # noqa: F401
+except ImportError:
+    fail("[PYTHON_SQLITE3] 无法加载 sqlite3，请安装带 _sqlite3 的 Python，或安装 SQLite 开发库后重新编译 Python。")
+
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 
 from larkx_persona.main import main  # noqa: E402

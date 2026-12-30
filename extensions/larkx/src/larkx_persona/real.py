@@ -1781,6 +1781,37 @@ def _i18n_text(value):
     return ""
 
 
+def _install_deps(requirements, building):
+    """Return only a fixed diagnostic on failure. Both pip output and process exceptions can contain private URLs."""
+    timeout = "[PIP_TIMEOUT] pip 安装依赖超时，请检查 PyPI 连接和代理设置后重试。"
+    # PyPI itself, whatever index the machine's pip config names: the manifest's network list has only PyPI's hosts,
+    # and in the hub's sandbox (or behind its egress proxy) a mirror is refused. Every file is checked against the
+    # hashes in requirements.txt, the dependencies' dependencies too.
+    try:
+        done = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-input",
+                               "--index-url", PYPI_INDEX, "--require-hashes", "--target", building, "-r", requirements],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=PIP_SECONDS)
+    except (subprocess.TimeoutExpired, TimeoutError):
+        return timeout
+    except (OSError, subprocess.SubprocessError):
+        return "[PIP_START] 无法启动 pip，请检查 Python 的执行权限和 pip 是否已安装后重试。"
+    if done.returncode == 0:
+        return None
+
+    stderr = (done.stderr or b"").lower()
+    if re.search(rb"no module named ['\"]?pip\b", stderr):
+        return "[PIP_MISSING] 当前 Python 缺少 pip，请用 ensurepip 或系统包管理器为该解释器安装 pip 后重试。"
+    if any(word in stderr for word in (b"do not match the hashes", b"hash mismatch", b"hashmismatch",
+                                       b"hash verification failed", b"require-hashes mode")):
+        return "[PIP_HASH] 依赖哈希校验失败，请核对扩展包和下载来源，清理 pip 缓存后重试。"
+    if b"timed out" in stderr or b"timeout" in stderr:
+        return timeout
+    if any(word in stderr for word in (b"proxy", b"connection", b"network", b"could not fetch url", b"ssl",
+                                       b"certificate verify failed", b"name resolution", b"getaddrinfo", b"name or service not known")):
+        return "[PIP_NETWORK] pip 无法访问 PyPI，请检查网络、代理和证书设置后重试。"
+    return "[PIP_INSTALL] pip 安装依赖失败，请检查 pip 版本、Python 兼容性和数据目录写权限后重试。"
+
+
 class RealBackend:
     Expired = Expired
 
@@ -1837,25 +1868,25 @@ class RealBackend:
 
     def _deps(self):
         requirements = os.path.join(self._root, "requirements.txt")
-        with open(requirements, "rb") as f:
-            digest = hashlib.sha256(f.read()).hexdigest()[:12]
-        deps = os.path.join(self._data_dir, "deps-py%d%d-%s" % (sys.version_info[0], sys.version_info[1], digest))
-        if os.path.isdir(deps):
-            return deps
-        building = deps + ".new"
-        shutil.rmtree(building, ignore_errors=True)
-        # PyPI itself, whatever index the machine's pip config names: the manifest's network list has only PyPI's hosts,
-        # and in the hub's sandbox (or behind its egress proxy) a mirror is refused. Every file is checked against the
-        # hashes in requirements.txt, the dependencies' dependencies too.
-        done = subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", "--no-input",
-                               "--index-url", PYPI_INDEX, "--require-hashes", "--target", building, "-r", requirements],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=PIP_SECONDS)
-        if done.returncode != 0:
-            tail = done.stderr.decode(errors="replace").strip().splitlines()[-1:]
-            raise RuntimeError("pip 没装上依赖：" + (tail[0][:160] if tail else "没有输出"))
-        os.rename(building, deps)
-        drop_others(self._data_dir, "deps-", deps)
-        return deps
+        try:
+            with open(requirements, "rb") as f:
+                digest = hashlib.sha256(f.read()).hexdigest()[:12]
+            deps = os.path.join(self._data_dir, "deps-py%d%d-%s" % (sys.version_info[0], sys.version_info[1], digest))
+            if os.path.isdir(deps):
+                return deps
+            building = deps + ".new"
+            if os.path.exists(building):
+                shutil.rmtree(building)
+            error = _install_deps(requirements, building)
+            if not error:
+                os.rename(building, deps)
+                drop_others(self._data_dir, "deps-", deps)
+                return deps
+            shutil.rmtree(building, ignore_errors=True)
+        except OSError:
+            error = "[DEPS_IO] 无法读写依赖文件，请检查扩展包完整性、数据目录权限和磁盘空间后重试。"
+        # Raise outside the handler so the original exception (including local paths) is not chained.
+        raise RuntimeError(error)
 
     def _hub_auth(self, saved):
         backend = self
