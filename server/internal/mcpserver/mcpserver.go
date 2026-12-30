@@ -731,16 +731,16 @@ func callNode(ctx context.Context, req any) ([]byte, error) {
 	canResend := opIDDedupEnabled(ctx) && hasOpID && !codeWrite
 	for attempt := 0; ; attempt++ {
 		line, err := dialNode(ctx, req)
-		if ctx.Err() != nil {
-			return line, err
-		}
 		retryTransientReply := false
 		if err == nil {
 			if !hotHandover || !isRetryableHandoverReply(line, canResend) {
 				return line, nil
 			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 			retryTransientReply = true
-		} else if !errors.Is(err, nodeclient.ErrNoNode) && !canResend {
+		} else if ctx.Err() != nil || (!errors.Is(err, nodeclient.ErrNoNode) && !canResend) {
 			return line, err
 		}
 		now := time.Now()
