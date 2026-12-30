@@ -30,16 +30,24 @@ func HostedChildAttr() *syscall.SysProcAttr { return SessionGroupAttr() }
 // DetachedAttr starts a child in its own session, so it outlives this process.
 func DetachedAttr() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }
 
+// Negating 1 gives kill's broadcast selector, not a process group.
+func validGroupPID(pid int) bool {
+	return pid > 1 && pid <= math.MaxInt32
+}
+
+// Tests replace the syscall so a missing guard can never broadcast a signal.
+var groupKill = syscall.Kill
+
 // StopGroup signals the process group led by pid: SIGTERM, or SIGKILL when force.
 func StopGroup(pid int, force bool) error {
-	if pid <= 0 || pid > math.MaxInt32 {
+	if !validGroupPID(pid) {
 		return syscall.EINVAL
 	}
 	sig := syscall.SIGTERM
 	if force {
 		sig = syscall.SIGKILL
 	}
-	return syscall.Kill(-pid, sig)
+	return groupKill(-pid, sig)
 }
 
 // StopSession signals every process group in the session led by sid (a child started with SessionGroupAttr or
@@ -49,17 +57,17 @@ func StopGroup(pid int, force bool) error {
 // is the leader group's, as StopGroup's. Call it only while sid's process has not been reaped (alive or a zombie), so
 // neither its pid nor its session can have been reused.
 func StopSession(sid int, force bool) error {
-	if sid <= 0 || sid > math.MaxInt32 {
+	if !validGroupPID(sid) {
 		return syscall.EINVAL
 	}
 	sig := syscall.SIGTERM
 	if force {
 		sig = syscall.SIGKILL
 	}
-	err := syscall.Kill(-sid, sig)
+	err := groupKill(-sid, sig)
 	for _, group := range sessionGroups(sid) {
-		if group != sid {
-			_ = syscall.Kill(-group, sig)
+		if group != sid && validGroupPID(group) {
+			_ = groupKill(-group, sig)
 		}
 	}
 	return err
@@ -73,12 +81,12 @@ const sweepEvery = 10 * time.Millisecond
 // not order the two (Linux does), and the child lives on, adopted by launchd, holding what the group held (#5942).
 // Killed members count until their parent reaps them, which is quick: the caller's Wait, or launchd for orphans.
 func SweepGroup(pid int, within time.Duration) bool {
-	if pid <= 0 || pid > math.MaxInt32 {
+	if !validGroupPID(pid) {
 		return true
 	}
 	deadline := time.Now().Add(within)
 	for {
-		if err := syscall.Kill(-pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
+		if err := groupKill(-pid, syscall.SIGKILL); errors.Is(err, syscall.ESRCH) {
 			return true
 		}
 		if time.Now().After(deadline) {

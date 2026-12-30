@@ -124,6 +124,35 @@ func TestSweepGroupLeavesNothing(t *testing.T) {
 	}
 }
 
+func TestGroupSignalsRejectPIDOne(t *testing.T) {
+	// Intercept every group signal, even if a guard regresses.
+	original := groupKill
+	t.Cleanup(func() { groupKill = original })
+	calls := 0
+	groupKill = func(int, syscall.Signal) error {
+		calls++
+		return syscall.ESRCH
+	}
+
+	for _, force := range []bool{false, true} {
+		if err := StopGroup(1, force); err != syscall.EINVAL {
+			t.Errorf("StopGroup(1, %v) = %v, want EINVAL", force, err)
+		}
+		if err := StopSession(1, force); err != syscall.EINVAL {
+			t.Errorf("StopSession(1, %v) = %v, want EINVAL", force, err)
+		}
+	}
+	if !SweepGroup(1, 20*time.Millisecond) {
+		t.Error("SweepGroup(1, 20ms) = false, want true")
+	}
+	if calls != 0 {
+		t.Errorf("group signal calls = %d, want 0", calls)
+	}
+	if !validGroupPID(2) || !validGroupPID(math.MaxInt32) {
+		t.Error("valid group ID boundary rejected")
+	}
+}
+
 func TestInvalidPIDGuardsHelper(t *testing.T) {
 	if os.Getenv("OSPROC_INVALID_PID_HELPER") == "" {
 		t.Skip("helper process only")
