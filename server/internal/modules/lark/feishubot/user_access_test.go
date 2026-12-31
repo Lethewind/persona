@@ -9,8 +9,10 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -48,24 +50,23 @@ func TestGrantedUserScopes(t *testing.T) {
 func TestGrantedUserScopesDeadline(t *testing.T) {
 	for _, stall := range []string{"token", "list"} {
 		t.Run(stall, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" && stall == "list" {
-					_, _ = io.WriteString(w, `{"code":0,"tenant_access_token":"app-token","expire":3600}`)
-					return
+			synctest.Test(t, func(t *testing.T) {
+				platform := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" && stall == "list" {
+						return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: r,
+							Body: io.NopCloser(strings.NewReader(`{"code":0,"tenant_access_token":"app-token","expire":3600}`))}, nil
+					}
+					<-r.Context().Done()
+					return nil, r.Context().Err()
+				})}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				start := time.Now()
+				_, err := New("cli_test", "test-secret", "http://platform.test").WithHTTP(platform).GrantedUserScopes(ctx)
+				if elapsed := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || elapsed != 3*time.Second {
+					t.Fatalf("stalled %s returned %v after %s, want the client's 3-second deadline", stall, err, elapsed)
 				}
-				select {
-				case <-r.Context().Done():
-				case <-time.After(6 * time.Second):
-				}
-			}))
-			defer srv.Close()
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			start := time.Now()
-			_, err := New("cli_test", "test-secret", srv.URL).WithHTTP(srv.Client()).GrantedUserScopes(ctx)
-			if elapsed := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || elapsed >= 4500*time.Millisecond {
-				t.Fatalf("stalled %s returned %v after %s, want the client's 3-second deadline", stall, err, elapsed)
-			}
+			})
 		})
 	}
 }

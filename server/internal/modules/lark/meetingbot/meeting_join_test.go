@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -479,26 +480,29 @@ func TestJoinByNumberReasonsByCode(t *testing.T) {
 }
 
 func TestInviteKeepsRetrying121005WhileThePickDoesNot(t *testing.T) {
-	feishu := newJoinFeishu(t)
-	feishu.joinErrFn = func(call int) int {
-		if call < 4 {
-			return 121005
+	synctest.Test(t, func(t *testing.T) {
+		feishu := &joinFeishu{fakeFeishuServer: newFakeFeishuInProcess(t)}
+		feishu.extra = feishu.handle
+		feishu.joinErrFn = func(call int) int {
+			if call < 4 {
+				return 121005
+			}
+			return 0
 		}
-		return 0
-	}
-	capPort := newFakeCapturePort(true)
-	host := newJoinHost(t, feishu.fakeFeishuServer, capPort, t.Context())
-	svc := joinService(t, host)
+		capPort := newFakeCapturePort(true)
+		host := newJoinHost(t, feishu.fakeFeishuServer, capPort, t.Context())
+		svc := joinService(t, host)
 
-	// The invite path: 121005 right after an invite is the race between the invite and the join, retried.
-	svc.OnInvite(t.Context(), larkmeetingwire.Invite{MeetingNo: "555666777", CallID: "call_1", InviterOpenID: "ou_owner"})
-	waitUntil(t, "the invite's join", func() bool { return capPort.putCount() >= 1 })
-	if n := feishu.joinCount(); n != 4 {
-		t.Fatalf("invite bots/join calls = %d, want 4 (three 121005 retried)", n)
-	}
-	if feishu.messageCount() != 0 {
-		t.Fatal("an invite from inside the meeting needs no notice")
-	}
+		// The invite path: 121005 right after an invite is the race between the invite and the join, retried.
+		svc.OnInvite(t.Context(), larkmeetingwire.Invite{MeetingNo: "555666777", CallID: "call_1", InviterOpenID: "ou_owner"})
+		waitUntil(t, "the invite's join", func() bool { return capPort.putCount() >= 1 })
+		if n := feishu.joinCount(); n != 4 {
+			t.Fatalf("invite bots/join calls = %d, want 4 (three 121005 retried)", n)
+		}
+		if feishu.messageCount() != 0 {
+			t.Fatal("an invite from inside the meeting needs no notice")
+		}
+	})
 }
 
 func TestJoinByNumberWordsForTheOrganizer(t *testing.T) {
@@ -734,7 +738,7 @@ func TestWaitingJoinGivesUpWhenTheEventEnds(t *testing.T) {
 	feishu.joinErrCode, feishu.joinErrMsg = 121014, "meeting not started"
 	now := time.Now().UTC()
 	feishu.calendar = []map[string]any{
-		calendarEvent("ev_soon", "Standup", now.Add(-time.Minute), now.Add(1500*time.Millisecond), "vc", "https://vc.feishu.cn/j/123456789", "cal_owner", "Alex Doe", "default"),
+		calendarEvent("ev_soon", "Standup", now.Add(-time.Minute), now.Add(10*time.Second), "vc", "https://vc.feishu.cn/j/123456789", "cal_owner", "Alex Doe", "default"),
 	}
 	capPort := newFakeCapturePort(true)
 	host := newJoinHost(t, feishu.fakeFeishuServer, capPort, t.Context())
@@ -744,9 +748,11 @@ func TestWaitingJoinGivesUpWhenTheEventEnds(t *testing.T) {
 	if err != nil || out.State != larkmeetingwire.LarkMeetingJoinStateWaiting {
 		t.Fatalf("JoinByNumber = %+v, %v; want waiting", out, err)
 	}
-	if !out.GiveUpAt.Equal(now.Add(1500 * time.Millisecond).Truncate(time.Second)) {
-		t.Fatalf("give_up_at = %v, want the event's end %v", out.GiveUpAt, now.Add(1500*time.Millisecond).Truncate(time.Second))
+	if !out.GiveUpAt.Equal(now.Add(10 * time.Second).Truncate(time.Second)) {
+		t.Fatalf("give_up_at = %v, want the event's end %v", out.GiveUpAt, now.Add(10*time.Second).Truncate(time.Second))
 	}
+	waitUntil(t, "a try while waiting", func() bool { return feishu.joinCount() >= 2 })
+	svc.SetClock(func() time.Time { return time.Now().Add(time.Minute) }) // the event is over
 	waitUntil(t, "giving up", func() bool {
 		st, _ := svc.JoinStatus(t.Context(), out.RecordingID)
 		return st.State == larkmeetingwire.LarkMeetingJoinStateFailed

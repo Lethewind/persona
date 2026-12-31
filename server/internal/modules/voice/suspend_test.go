@@ -260,6 +260,7 @@ func TestWakeOnTheUsersVoice(t *testing.T) {
 	pl := testPlugin(t, liveProvider(up.fakeUpstream), hub.server(t))
 	a := dialApp(t, pl, boundStart("a1", nil))
 	a.until(ofType("ready"))
+	pokeTracker(t, hub)
 	a.until(linkIn(linkPaused))
 	up.find(t, 0, "session.close", ofType("session.close"))
 
@@ -312,6 +313,7 @@ func TestTypedLineWakesTheUpstream(t *testing.T) {
 	a := dialApp(t, pl, boundStart("a1", map[string]any{"history": []map[string]string{
 		{"role": "user", "text": "记住数字七"}, {"role": "assistant", "text": "好的，记住了。"}}}))
 	a.until(ofType("ready"))
+	pokeTracker(t, hub)
 	a.until(linkIn(linkPaused))
 	a.send(map[string]any{"type": "text", "text": "数字是几"})
 	a.until(finalLine("user", "数字是几"))
@@ -339,6 +341,7 @@ func TestTypedLineAfterTheAgentWrote(t *testing.T) {
 			pl := testPlugin(t, liveProvider(up.fakeUpstream), hub.server(t))
 			a := dialApp(t, pl, boundStart("a1", nil))
 			a.until(ofType("ready"))
+			pokeTracker(t, hub)
 			a.until(linkIn(linkPaused))
 			hub.add("a1", proto.Item{Role: "assistant", Kind: proto.KindText, Text: "集成测试跑完一半了。"})
 			a.send(map[string]any{"type": "text", "text": line})
@@ -404,6 +407,7 @@ func TestVoiceAfterTheAgentWrote(t *testing.T) {
 	pl := testPlugin(t, liveProvider(up), hub.server(t))
 	a := dialApp(t, pl, boundStart("a1", nil))
 	a.until(ofType("ready"))
+	pokeTracker(t, hub)
 	a.until(linkIn(linkPaused))
 	hub.add("a1", proto.Item{Role: "assistant", Kind: proto.KindText, Text: "集成测试跑完一半了。"})
 	a.speak(wakeVoice, true) // kept until the session is up: nothing of it goes live
@@ -631,6 +635,7 @@ func wokenSessionDrops(t *testing.T, prior string) {
 	pl := testPlugin(t, liveProvider(up.fakeUpstream), hub.server(t))
 	a := dialApp(t, pl, boundStart("a1", nil))
 	a.until(ofType("ready"))
+	pokeTracker(t, hub)
 	first := instructionsOf(up.find(t, 0, "the first start", isStart))
 	if strings.Contains(first, "语音连接刚断过") || strings.Contains(first, "语音暂停了一下") {
 		t.Fatal("a fresh session was told it was reconnecting")
@@ -688,8 +693,11 @@ func TestCardAfterANewSession(t *testing.T) {
 			hub := workingAgent(t)
 			up := newSessionsUp(t, false, nil)
 			pl := testPlugin(t, liveProvider(up.fakeUpstream), hub.server(t))
+			logs := captureLog(t, pl)
 			a := dialApp(t, pl, boundStart("a1", nil))
 			a.until(ofType("ready"))
+			pokeTracker(t, hub)
+			logs.followed()
 			if wake {
 				a.until(linkIn(linkPaused))
 				hub.raise(card)
@@ -701,7 +709,13 @@ func TestCardAfterANewSession(t *testing.T) {
 				a.until(linkIn(linkLive))
 			}
 			waitFor(t, "the question in the new session", func() bool { return asked(up, 1) > 0 })
-			time.Sleep(time.Second) // the tracker's look after the session came up
+			pokeAndSync(t, hub, a, logs, "r-new-session") // the tracker's look after the session came up
+			// A second asking would go before a result queued after it (prioCard): once the result is said, all of it is in.
+			hub.add("a1", proto.Item{Role: "assistant", Kind: proto.KindText, Text: "集成测试全部通过。"})
+			hub.end("a1")
+			up.find(t, 1, "the result, said after the question", func(f map[string]any) bool {
+				return said(f) && strings.Contains(content(f), "集成测试全部通过")
+			})
 			if n := asked(up, 1); n != 1 {
 				t.Fatalf("asked %d times in the new session", n)
 			}
@@ -797,6 +811,7 @@ func TestWakeTriesThreeTimesInARow(t *testing.T) {
 			pl := testPlugin(t, liveProvider(up.fakeUpstream), hub.server(t))
 			a := dialApp(t, pl, boundStart("a1", nil))
 			a.until(ofType("ready"))
+			pokeTracker(t, hub)
 			a.until(linkIn(linkPaused))
 			a.send(map[string]any{"type": "text", "text": "到哪了"})
 			a.until(linkIn(linkWaking))

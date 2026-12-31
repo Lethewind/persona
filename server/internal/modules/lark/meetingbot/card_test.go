@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -388,11 +389,16 @@ func TestLiveCardRestartRecoveryReusesPersistedCardID(t *testing.T) {
 	}
 }
 
+// The rate limit is waited out on the clock of a synctest bubble.
 func TestLiveCardFailureDegradationRateLimitAndSensitiveFallback(t *testing.T) {
+	synctest.Test(t, liveCardFailureDegradationRateLimitAndSensitiveFallback)
+}
+
+func liveCardFailureDegradationRateLimitAndSensitiveFallback(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	fs := newFakeFeishuServer(t)
+	fs := newFakeFeishuInProcess(t)
 	fs.joinMeetingID = "7000888999000"
 	fs.meetingTopic = "Reliability Check"
 	fs.eventPages = []map[string]any{

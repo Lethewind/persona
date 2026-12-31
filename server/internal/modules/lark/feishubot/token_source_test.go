@@ -143,6 +143,7 @@ func TestTenantTokenFromTokenSourceShortLifetime(t *testing.T) {
 
 // The extension's failure is the call's: there is no secret to fall back to and no exchange is attempted.
 func TestTenantTokenFromTokenSourceFailureIsFinal(t *testing.T) {
+	noBackoff(t)
 	srv := platformWithoutSecrets(t)
 	boom := errors.New("provider says no")
 	src := &fakeTokens{err: boom}
