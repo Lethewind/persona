@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -181,7 +180,9 @@ func openTime(f *os.File) fileTime {
 	return fileTime{mod: fi.ModTime().UnixNano(), size: fi.Size(), ok: true}
 }
 
-// each calls f(i) for i in [0, n) on up to workers goroutines.
+// each calls f(i) for i in [0, n) on up to workers goroutines, the caller's among them, and returns once every call
+// has returned. The caller starts on the work at once and waits for the calls, not for the helpers: one the
+// scheduler wakes late finds nothing left and exits by itself, so a short loop does not cost a wakeup.
 func each(n, workers int, f func(i int)) {
 	if workers <= 1 || n < 2 {
 		for i := range n {
@@ -189,22 +190,33 @@ func each(n, workers int, f func(i int)) {
 		}
 		return
 	}
-	var next atomic.Int64
-	var wg sync.WaitGroup
-	for range min(workers, n) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				i := int(next.Add(1) - 1)
-				if i >= n {
-					return
-				}
-				f(i)
-			}
-		}()
+	var next, returned atomic.Int64
+	all := make(chan struct{})
+	finish := func(calls int) {
+		if returned.Add(int64(calls)) == int64(n) {
+			close(all)
+		}
 	}
-	wg.Wait()
+	call := func(i int) {
+		defer finish(1) // also when f ends its goroutine
+		f(i)
+	}
+	work := func() {
+		for i := next.Add(1) - 1; i < int64(n); i = next.Add(1) - 1 {
+			call(int(i))
+		}
+	}
+	for range min(workers, n) - 1 {
+		go work()
+	}
+	defer func() {
+		// Nothing is left unless f unwinds the caller. Then drop the rest, but still let no call outlive each.
+		if left := n - int(next.Swap(int64(n))); left > 0 {
+			finish(left)
+		}
+		<-all
+	}()
+	work()
 }
 
 // UpdateSearchIndex brings the search index up to date with the files: it reads those changed or added since it

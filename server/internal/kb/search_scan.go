@@ -8,13 +8,17 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const (
 	scanBatch   = 1024
 	scanWorkers = 8
+	// A group is what is read between two merges. It starts at one file per worker and doubles while nothing
+	// matches: without hits there is no cutoff to refresh, and a merge every few files only idles the workers.
+	scanGroupFiles = 128
+	scanGroupBytes = 4 << 20 // a group that holds this much text starts no further read
 )
 
 type scanCandidate struct {
@@ -207,30 +211,100 @@ func (p *searchPlan) scan(order searchOrder, extraDirs []string) {
 	defer s.stats.scanDone(start)
 	lanes := s.lanes(order, extra)
 	batch := make([]*scanCandidate, 0, min(scanBatch, len(order.files)+len(order.days)+len(order.moments)+len(extra)))
+	workers := min(scanWorkers, runtime.GOMAXPROCS(0))
+	g := scanGroup{scan: s, workers: workers, size: workers}
+	g.readNext = g.readUnlessFull
 	for !s.stopped() {
 		batch = lanes.next(batch[:0])
 		if len(batch) == 0 {
 			return
 		}
-		p.scanBatch(batch)
+		p.scanBatch(batch, &g)
 	}
+}
+
+// scanGroup is the files read between two merges, its slices reused by the next one.
+type scanGroup struct {
+	scan         *tieredScan
+	readNext     func(i int) // readUnlessFull, bound once: groups of a single file are common
+	files        []*scanCandidate
+	got          []groupRead // of files; all zero between groups, so no text outlives its merge
+	workers      int
+	size         int // how many files the next group takes
+	quiet        int // texts read since the last match
+	texts, bytes atomic.Int64
+}
+
+type groupRead struct {
+	text            *findText
+	countOnly, done bool
+}
+
+// read reads the group's files and returns those it left unread, always the last ones. A match among the first
+// files can make the others useless, so a group reads ahead no more texts than were read without a match before it.
+// Neither that nor the bytes held can be told from the files: the index may exclude any of them, and the size of a
+// day is not known. Hence the check before each read, which only the reads already under way escape.
+func (g *scanGroup) read() []*scanCandidate {
+	n := len(g.files)
+	g.got = slices.Grow(g.got[:0], n)[:n]
+	g.texts.Store(0)
+	g.bytes.Store(0)
+	each(n, g.workers, g.readNext)
+	for n > 0 && !g.got[n-1].done {
+		n--
+	}
+	// A worker can take a file, and find the group full only after another has read a later one.
+	for i := range n {
+		if !g.got[i].done {
+			g.readFile(i)
+		}
+	}
+	left := g.files[n:]
+	g.files, g.got = g.files[:n], g.got[:n]
+	return left
+}
+
+func (g *scanGroup) readUnlessFull(i int) {
+	if i < g.workers || g.texts.Load() < int64(g.workers+g.quiet) && g.bytes.Load() < scanGroupBytes {
+		g.readFile(i)
+	}
+}
+
+func (g *scanGroup) readFile(i int) {
+	t, countOnly := g.scan.readCandidate(g.files[i])
+	g.got[i] = groupRead{text: t, countOnly: countOnly, done: true}
+	if t != nil {
+		g.texts.Add(1)
+		g.bytes.Add(int64(len(t.raw)))
+	}
+}
+
+// merged sizes the next group: back to one file per worker as soon as something matched.
+func (g *scanGroup) merged(matched, short bool) {
+	switch {
+	case matched:
+		g.size, g.quiet = g.workers, 0
+	case short:
+		g.size = max(g.workers, len(g.files))
+		g.quiet += int(g.texts.Load())
+	default:
+		g.size = min(2*g.size, scanGroupFiles)
+		g.quiet += int(g.texts.Load())
+	}
+	clear(g.got)
 }
 
 // Use one worker group across a batch. Merge the results in input order
 // before issuing another group so no worker observes a changing cutoff.
-func (p *searchPlan) scanBatch(batch []*scanCandidate) {
+func (p *searchPlan) scanBatch(batch []*scanCandidate, g *scanGroup) {
 	s := p.stages[0]
-	workers := min(scanWorkers, runtime.GOMAXPROCS(0))
-	var group [scanWorkers]*scanCandidate
-	var texts [scanWorkers]*findText
-	var countOnly [scanWorkers]bool
-	read := func(i int) { texts[i], countOnly[i] = s.readCandidate(group[i]) }
-	var pending sync.WaitGroup
+	all := batch
 	var skipDate string
 	sampledDay := false
 	for len(batch) > 0 && !s.stopped() {
-		n, days := 0, 0
-		for len(batch) > 0 && n < workers {
+		days := 0
+		g.files = g.files[:0]
+		for len(batch) > 0 && len(g.files) < g.size {
 			c := batch[0]
 			d := c.d
 			if d.day {
@@ -254,11 +328,14 @@ func (p *searchPlan) scanBatch(batch []*scanCandidate) {
 				}
 				// The first day can saturate an entity on its own. After that
 				// first sample even one long conversation can use the pool.
+				// A group that grew follows a run without matches and reads
+				// ahead no further than that run plus one text per worker, so
+				// the free slots do not limit it.
 				remaining := s.limit
 				if b != nil {
 					remaining -= len(b.hits)
 				}
-				if days > 0 && (days >= remaining || !sampledDay && slices.ContainsFunc(group[:n], func(prev *scanCandidate) bool { return prev.d.day && prev.d.id == d.id })) {
+				if days > 0 && (g.size <= g.workers && days >= remaining || !sampledDay && slices.ContainsFunc(g.files, func(prev *scanCandidate) bool { return prev.d.day && prev.d.id == d.id })) {
 					break
 				}
 				days++
@@ -267,25 +344,23 @@ func (p *searchPlan) scanBatch(batch []*scanCandidate) {
 			if !c.extra && !s.kindAllowed(d.rel) {
 				continue
 			}
-			group[n] = c
-			n++
+			g.files = append(g.files, c)
 		}
-		// n is already bounded by workers. Use the caller for one read
-		// and reuse the barrier instead of creating a scheduler per group.
-		for i := 1; i < n; i++ {
-			pending.Go(func() { read(i) })
-		}
-		if n > 0 {
-			read(0)
-		}
-		pending.Wait()
-		sampledDay = sampledDay || days > 0
-		for i, t := range texts[:n] {
+		left := g.read()
+		batch = all[len(all)-len(batch)-len(left):]
+		copy(batch, left)
+		matched := s.matched
+		for i, c := range g.files {
+			d, t := c.d, g.got[i].text
+			sampledDay = sampledDay || d.day
 			if t == nil {
 				continue
 			}
-			rel := group[i].d.rel
-			p.consume(rel, t, !countOnly[i])
+			rel := d.rel
+			// An earlier file of this group may have moved the cutoff past a day.
+			if !d.day || s.dayCanRank(d) {
+				p.consume(rel, t, !g.got[i].countOnly)
+			}
 			if h := s.req.handoff; h != nil && s.req.ready {
 				// A full bucket cannot need plain-query alias expansion.
 				kind, _ := searchEntity(rel)
@@ -296,6 +371,7 @@ func (p *searchPlan) scanBatch(batch []*scanCandidate) {
 				}
 			}
 		}
+		g.merged(s.matched != matched, len(left) > 0)
 	}
 }
 
