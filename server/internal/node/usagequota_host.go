@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota/orchestrator"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
@@ -86,16 +87,16 @@ func (n *Node) claudeProbeSettings(dir string) []byte {
 
 func (n *Node) quotaPorts() orchestrator.Ports {
 	ports := orchestrator.NewPorts(
-		interactiveShell,      // interactiveShell
-		loginShell,            // loginShell
-		scriptPath,            // scriptPath
-		commandInProfile,      // commandInProfile
-		powerShellQuote,       // powerShellQuote
-		localShellArgs,        // localShellArgs
-		writeTempFile,         // writeTempFile
-		killGroupOnCancel,     // killGroupOnCancel
-		msysCmdLine,           // msysCmdLine
-		n.claudeProbeSettings, // claudeSettings
+		interactiveShell,               // interactiveShell
+		loginShell,                     // loginShell
+		scriptPath,                     // scriptPath
+		nodeassistant.CommandInProfile, // commandInProfile
+		powerShellQuote,                // powerShellQuote
+		localShellArgs,                 // localShellArgs
+		writeTempFile,                  // writeTempFile
+		killGroupOnCancel,              // killGroupOnCancel
+		msysCmdLine,                    // msysCmdLine
+		n.claudeProbeSettings,          // claudeSettings
 		func(ctx context.Context, dir string, env []string, args []string, end bool) (*exec.Cmd, error) {
 			if claudeUsageCommand != nil {
 				return claudeUsageCommand(ctx, dir, env, args, end)
@@ -306,7 +307,7 @@ func (n *Node) claudeStreamLocalPlan(launcher, configDir string) orchestrator.Cl
 	if launcher == "" {
 		return orchestrator.ClaudeLocalPlan{}
 	}
-	profileDir := n.assistantConfigDir(launcher, "")
+	profileDir := n.profiles().ConfigDir(launcher, "")
 	if !filepath.IsAbs(profileDir) {
 		return orchestrator.ClaudeLocalPlan{}
 	}

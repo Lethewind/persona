@@ -1,9 +1,12 @@
 {
   "failed_title": "This browser's access wasn't revoked",
   "failed_body": "The Persona server didn't revoke this browser's token. Signing out anyway leaves it valid until revoked in Settings › Advanced › Devices.",
+  "failed_title_app": "This app's access wasn't revoked",
+  "failed_body_app": "The Persona server didn't revoke this app's token. Signing out anyway leaves it valid until revoked in Settings › Advanced › Devices.",
   "sign_out_anyway": "Sign out anyway",
   "retry": "Try again",
   "nothing_title": "Nothing to revoke",
   "nothing_body": "This browser doesn't have its own revocable token. Signing out only clears the session in this browser.",
+  "nothing_body_app": "This app doesn't have its own revocable token. Signing out only clears the session in this app.",
   "sign_out": "Sign out"
 }

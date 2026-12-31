@@ -2,6 +2,14 @@ import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { edge, enabled, step } from "./menu-model";
 import { cx } from "./atoms";
 
+/** One geometry for every segmented control (docs/design/DESIGN_SYSTEM.md 3.7.1.1), concentric by construction: the
+ *  track's 8 px corner (`rounded-control`) minus its 2 px padding (`p-0.5`) is the thumb's and the segments' 6 px
+ *  (`rounded-chip`). A thumb as round as its track (8 px in 8 px) pinches at the corners. Segment words are 12 px
+ *  (`text-label`). A pill-shaped row (`rounded-full` track and thumb) is concentric as it is and keeps its own. */
+export const SEGMENT_TRACK = "rounded-control p-0.5";
+export const SEGMENT_THUMB = "rounded-chip";
+export const SEGMENT = "relative z-[1] whitespace-nowrap rounded-chip text-label transition-colors duration-150";
+
 /** Where the chosen segment sits inside the track, in the track's own pixels. */
 export type ThumbBox = { x: number; y: number; w: number; h: number };
 
@@ -95,3 +103,4 @@ export function SegmentedTrack({ role, label, className, thumbClassName, childre
     </div>
   );
 }
+

@@ -740,7 +740,8 @@ class WatcherTests(unittest.TestCase):
 
     def test_p1_findings_block_merge_and_enter_bounded_repair(self):
         findings = [{"path": "x.py", "line": 2, "severity": "P1", "category": "code", "summary": "wrong", "suggestion": "fix it"}]
-        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+        snapshot = pr()
+        with patch.object(pr_watch, "pr_snapshot", return_value=snapshot), \
                 patch.object(pr_watch, "semantic_review", return_value=findings), \
                 patch.object(pr_watch, "verify") as verify, \
                 patch.object(self.watcher, "repair_findings", return_value=False) as repair, \
@@ -749,7 +750,7 @@ class WatcherTests(unittest.TestCase):
             self.watcher.process("example/one", 7)
         verify.assert_not_called()
         merge.assert_not_called()
-        repair.assert_called_once_with(self.watcher.config["repositories"][0], pr(),
+        repair.assert_called_once_with(self.watcher.config["repositories"][0], snapshot,
                                        self.root / "checkout", findings)
         self.assertIn("**P1**", api.call_args_list[0].kwargs["input_text"])
         self.assertEqual(self.watcher.state.get("example/one", 7)["findings"], findings)
@@ -918,7 +919,8 @@ class WatcherTests(unittest.TestCase):
             {"path": "x.py", "line": 2, "severity": "P0", "summary": "wrong", "suggestion": "fix it"},
             {"path": "x.py", "line": 4, "severity": "P2", "summary": "note", "suggestion": "consider it"},
         ]
-        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+        snapshot = pr()
+        with patch.object(pr_watch, "pr_snapshot", return_value=snapshot), \
                 patch.object(pr_watch, "semantic_review", return_value=findings), \
                 patch.object(self.watcher, "comment_findings") as publish, \
                 patch.object(self.watcher, "repair_findings", return_value=False) as repair:
@@ -927,7 +929,7 @@ class WatcherTests(unittest.TestCase):
         self.assertEqual(publish.call_args.args[:2], ("example/one", 7))
         self.assertEqual(publish.call_args.args[2]["headRefOid"], SHA_A)
         self.assertEqual(publish.call_args.args[3], findings)
-        repair.assert_called_once_with(self.watcher.config["repositories"][0], pr(), self.root / "checkout", [findings[0]])
+        repair.assert_called_once_with(self.watcher.config["repositories"][0], snapshot, self.root / "checkout", [findings[0]])
         self.assertEqual(self.watcher.state.get("example/one", 7)["published_findings"], findings)
 
     def test_superseded_unpublished_findings_are_grouped_once_before_new_review(self):
@@ -2640,12 +2642,13 @@ class WatcherTests(unittest.TestCase):
                                evidence_key="example/one#7@" + SHA_BASE + ".." + SHA_A,
                                base=SHA_BASE, format=1, outcome="reviewed", semantic="findings",
                                findings=[finding], review_posted=False)
-        with patch.object(pr_watch, "pr_snapshot", return_value=pr()), \
+        snapshot = pr()
+        with patch.object(pr_watch, "pr_snapshot", return_value=snapshot), \
                 patch.object(self.watcher, "comment_findings") as publish, \
                 patch.object(self.watcher, "worktree") as worktree, \
                 patch.object(pr_watch, "semantic_review") as review:
             self.watcher.process("example/one", 7)
-        publish.assert_called_once_with("example/one", 7, pr(), [finding])
+        publish.assert_called_once_with("example/one", 7, snapshot, [finding])
         worktree.assert_not_called()
         review.assert_not_called()
         self.assertEqual(self.watcher.state.get("example/one", 7)["outcome"], "findings")

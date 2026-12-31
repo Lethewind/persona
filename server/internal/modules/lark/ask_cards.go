@@ -39,6 +39,7 @@ const (
 	maxDialogOptions            = 8     // option buttons of a screen dialog
 	maxScreenRunes              = 2500  // runes of the terminal screen kept in its folded raw panel
 	maxMessagePreviewRunes      = 2500  // runes of one outbound message preview shown in a Feishu card
+	maxPermissionSummaryRunes   = 2500  // runes of a permission's summary shown in a Feishu card
 	maxScreenBytes              = 6000  // JSON bytes the laid-out screen may take before it is shrunk (it shares the card)
 	minScreenBytes              = 64    // below this the screen is not what makes the card too big: safeCard's fallback is used
 	maxPermissionReason         = 1000  // runes of a permission's reason
@@ -162,6 +163,7 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 		return safeCard(l, c, open)
 	case proto.IxPermission:
 		c := ixCard(l, v, "assistant-feishu_cards.tag_permission", i18n.T(l, "assistant-feishu_cards.permission_summary", i18n.Args{"tool": v.Tool}))
+		effectivePreview := effectivePermissionPreview(ix)
 		var b strings.Builder
 		fmt.Fprintf(&b, "**%s**", botcard.EscapeMarkdown(v.Tool))
 		if ix.Reason != "" {
@@ -172,9 +174,9 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 			c.Markdown(warnMD)
 		}
 		if sum := strings.TrimSpace(ix.Summary); sum != "" {
-			if !v.ExactProposal {
-				if r := []rune(sum); len(r) > 2500 {
-					sum = string(r[:2500]) + i18n.T(l, "assistant-feishu_cards.clipped")
+			if !exactOwnerProposal(ix) {
+				if r := []rune(sum); len(r) > maxPermissionSummaryRunes {
+					sum = string(r[:maxPermissionSummaryRunes]) + i18n.T(l, "assistant-feishu_cards.clipped")
 				}
 			}
 			if isProsePermission(ix) {
@@ -187,6 +189,9 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 		}
 		appendVoiceLintSoftCollapsible(l, c, ix.LintReport)
 		if len(ix.Fields) > 0 {
+			if md := messagePreviewMarkdown(l, effectivePreview); md != "" {
+				c.Markdown(md)
+			}
 			if ix.CanClarify && !ix.Private {
 				c.Form("clarify", []any{botcard.Input("question", "", i18n.T(l, "assistant-feishu_cards.question_placeholder"), false)},
 					botcard.Submit(i18n.T(l, "assistant-feishu_cards.have_question"), botcard.Default, "permission_clarify", val(map[string]any{"clarify": "1"})))
@@ -223,10 +228,8 @@ func interactionCardBody(l i18n.Lang, ix proto.Interaction, v assistantwire.AskV
 			return safeCard(l, c, open)
 		}
 		blocked := permissionNeedsFullReview(ix)
-		if ix.MessagePreview != nil {
-			if md := messagePreviewMarkdown(l, ix.MessagePreview); md != "" {
-				c.Markdown(md)
-			}
+		if md := messagePreviewMarkdown(l, effectivePreview); md != "" {
+			c.Markdown(md)
 		}
 		if blocked {
 			c.Note(permissionReviewNote(l, ix))
@@ -496,10 +499,8 @@ func senderOptionsMarkdown(l i18n.Lang, ix proto.Interaction) string {
 // renderInteractivePermission builds the Feishu Card 2.0 interactive form for permission cards with
 // SenderOptions and/or EditableText, keeping strict non-auto-promotion, card nesting rules, and safe edit bounds.
 func renderInteractivePermission(l i18n.Lang, c *botcard.Card, ix proto.Interaction, val func(map[string]any) map[string]any) {
-	if ix.MessagePreview != nil {
-		if md := messagePreviewMarkdown(l, ix.MessagePreview); md != "" {
-			c.Markdown(md)
-		}
+	if md := messagePreviewMarkdown(l, effectivePermissionPreview(ix)); md != "" {
+		c.Markdown(md)
 	}
 	blocked := permissionNeedsFullReview(ix)
 	if blocked {
@@ -625,19 +626,81 @@ func renderInteractivePermission(l i18n.Lang, c *botcard.Card, ix proto.Interact
 	c.Form("permission", fields, submits...)
 }
 
+// exactOwnerProposal reports whether ix is an exact owner-action proposal, which shows its
+// complete arguments unclipped in Summary. Card rendering and the allow callback share this
+// test so both exempt the same cards.
+func exactOwnerProposal(ix proto.Interaction) bool {
+	return ix.OwnerProposal && ix.ApprovalBatchID != ""
+}
+
+// permissionSummaryRunes is the rune count of the permission summary the card displays.
+func permissionSummaryRunes(ix proto.Interaction) int {
+	return len([]rune(strings.TrimSpace(ix.Summary)))
+}
+
+// permissionSummaryCapped reports whether an outward permission card that is not an exact
+// proposal carries a Summary longer than maxPermissionSummaryRunes. Such a card clips the
+// summary, records summary-cap truncation metadata on its effective preview, and requires
+// full review in the app.
+func permissionSummaryCapped(ix proto.Interaction) bool {
+	return ix.IsOutwardCard() && !exactOwnerProposal(ix) && permissionSummaryRunes(ix) > maxPermissionSummaryRunes
+}
+
+// effectivePermissionPreview returns the preview a permission card renders for ix without
+// mutating ix.MessagePreview. When the card clips an over-long outward summary it returns a
+// copy carrying truncation metadata: an existing truncation reason and positive original rune
+// count are kept, missing fields are filled only for a summary cap, and an absent preview
+// becomes a metadata-only copy so the cut is never silent. A body longer than
+// maxMessagePreviewRunes is its own card_cap truncation; the summary length never replaces
+// the body's original rune count, and an upstream reason with an unknown body length keeps
+// OriginalRunes unset so the card shows the unknown-length notice.
+func effectivePermissionPreview(ix proto.Interaction) *proto.ApprovalMessagePreview {
+	if !permissionSummaryCapped(ix) {
+		return ix.MessagePreview
+	}
+	var preview proto.ApprovalMessagePreview
+	if ix.MessagePreview != nil {
+		preview = *ix.MessagePreview
+	}
+	if preview.Truncated {
+		if strings.TrimSpace(preview.TruncationReason) == "" {
+			preview.TruncationReason = proto.MessagePreviewTruncationSummary
+		}
+		if preview.OriginalRunes <= 0 && strings.TrimSpace(preview.TruncationReason) == proto.MessagePreviewTruncationSummary {
+			preview.OriginalRunes = permissionSummaryRunes(ix)
+		}
+		return &preview
+	}
+	if bodyRunes := len([]rune(preview.Body)); bodyRunes > maxMessagePreviewRunes {
+		preview.Truncated = true
+		preview.TruncationReason = proto.MessagePreviewTruncationCard
+		if preview.OriginalRunes < bodyRunes {
+			preview.OriginalRunes = bodyRunes
+		}
+		return &preview
+	}
+	preview.Truncated = true
+	preview.TruncationReason = proto.MessagePreviewTruncationSummary
+	preview.OriginalRunes = permissionSummaryRunes(ix)
+	return &preview
+}
+
 // outwardBodyFullyVisible reports whether the Feishu card can show the complete
 // body an outward write will send. Non-outward cards and exact owner proposals
 // (which show their complete arguments unclipped in Summary) keep their existing
-// behavior. An upstream-truncated preview always fails, as does a preview whose
-// non-empty body exceeds maxMessagePreviewRunes; with no usable preview the card
-// must carry editable text within maxEditInputRunes. Rendering and the allow
-// callback share this gate so a card whose body was cut or missing cannot
-// approve one click.
+// behavior. An over-long summary that the card clips, an upstream-truncated
+// preview and a preview whose non-empty body exceeds maxMessagePreviewRunes all
+// fail; with no usable preview the card must carry editable text within
+// maxEditInputRunes. Rendering and the allow callback share this gate so a card
+// whose body or summary was cut or missing cannot approve one click.
 func outwardBodyFullyVisible(ix proto.Interaction) bool {
 	// An exact owner proposal shows its complete arguments in Summary, unclipped;
 	// preparation refuses one that cannot be displayed in full.
-	if !ix.IsOutwardCard() || (ix.OwnerProposal && ix.ApprovalBatchID != "") {
+	if !ix.IsOutwardCard() || exactOwnerProposal(ix) {
 		return true
+	}
+	if permissionSummaryRunes(ix) > maxPermissionSummaryRunes {
+		return false
 	}
 	p := ix.MessagePreview
 	if p != nil && p.Truncated {

@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,8 +41,8 @@ func TestAgentIntroducedDetectorsAndCodexStartedAt(t *testing.T) {
 	if !s.AgentIntroduced() || s.IsSubagent || s.StartedAt().IsZero() {
 		t.Fatalf("codex: intro=%v sub=%v started=%v", s.AgentIntroduced(), s.IsSubagent, s.StartedAt())
 	}
-	if !(codexAppThread{Source: "vscode", ThreadSource: "agent_created_thread"}).origin().AgentCreated() || !(codexAppThread{Source: "cli", Originator: "codex_exec"}).origin().Exec() || (codexAppThread{Source: "vscode", ThreadSource: "user"}).origin().AgentCreated() {
-		t.Fatal("codexAppThread.origin mismatch")
+	if !codexdesktop.AppRowOrigin(appdb.Thread{Source: "vscode", ThreadSource: "agent_created_thread"}).AgentCreated() || !codexdesktop.AppRowOrigin(appdb.Thread{Source: "cli", Originator: "codex_exec"}).Exec() || codexdesktop.AppRowOrigin(appdb.Thread{Source: "vscode", ThreadSource: "user"}).AgentCreated() {
+		t.Fatal("appdb.Thread.origin mismatch")
 	}
 	for _, tc := range []struct {
 		line string

@@ -1,9 +1,6 @@
 package node
 
 import (
-	"github.com/nwverse/persona/server/internal/node/secgate/secrets"
-	"github.com/nwverse/persona/server/internal/node/transcriptindex"
-
 	"cmp"
 	"context"
 	"encoding/json"
@@ -20,14 +17,17 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/machineops"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
+	"github.com/nwverse/persona/server/internal/node/secgate/secrets"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/node/startreceipt"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -40,7 +40,7 @@ func init() {
 }
 
 func (n *Node) resumeSessionOnce(ctx context.Context, raw json.RawMessage) (any, error) {
-	return n.switches().starts.Resume(ctx, n.dir, raw, func(raw json.RawMessage) (any, error) { return n.handleMethod(ctx, "session.start", raw) })
+	return n.books().Starts().Resume(ctx, n.dir, raw, func(raw json.RawMessage) (any, error) { return n.handleMethod(ctx, "session.start", raw) })
 }
 
 // beginStartOp guards a new-Agent start carrying opID against duplicates on this node (#10674). If a session for opID
@@ -82,7 +82,7 @@ func (n *Node) reconciledSession(sid string, st record.View) proto.Session {
 // startRequestStatus is what the start receipts say of key, with the session this node's state says a start with key
 // opened.
 func (n *Node) startRequestStatus(ctx context.Context, key proto.StartIdempotencyKey) (proto.StartStatus, error) {
-	return n.switches().starts.Status(ctx, n.dir, key, func(ctx context.Context) (string, bool, error) {
+	return n.books().Starts().Status(ctx, n.dir, key, func(ctx context.Context) (string, bool, error) {
 		if err := n.state.Loaded(ctx); err != nil {
 			return "", false, err
 		}
@@ -237,17 +237,24 @@ type sessionStartParams struct {
 	MessageSource           *proto.MessageSource       `json:"message_source"`
 	ClientMsgID             string                     `json:"client_msg_id"`
 	Configured              bool                       `json:"configured"` // launchers.models, .probe, .http, .model.check: hub.json names this launcher
-	Guest                   *guestParams               `json:"guest"`      // assistant.send: a new guest conversation (assistant_guest.go)
-	ModelSource             modelhttp.Source           `json:"model_source"`
-	VisitorBind             string                     `json:"visitor_bind"`
-	VisitorRuntime          string                     `json:"visitor_runtime"`  // the runtime a visitor's start is for, under the id given
-	Visitor                 bool                       `json:"visitor"`          // manager-vouched visitor-tree session
-	NewSessionID            string                     `json:"new_session_id"`   // assistant.send: start the new conversation under this id
-	ConfiguredAgent         string                     `json:"configured_agent"` // strict work-session options: hub.json specifies the harness
-	IsSubagent              bool                       `json:"is_subagent"`
-	ParentSessionID         string                     `json:"parent_session_id"`
-	ParentMachineID         string                     `json:"parent_machine_id"`
-	SubagentOrigin          string                     `json:"subagent_origin"`
+
+	// Optional guest fields of the assistant.send wire request.
+	Guest *struct {
+		Tools   []string `json:"tools"`
+		Kind    string   `json:"kind,omitempty"`
+		WebRead *bool    `json:"web_read,omitempty"`
+	} `json:"guest"`
+
+	ModelSource     modelhttp.Source `json:"model_source"`
+	VisitorBind     string           `json:"visitor_bind"`
+	VisitorRuntime  string           `json:"visitor_runtime"`  // the runtime a visitor's start is for, under the id given
+	Visitor         bool             `json:"visitor"`          // manager-vouched visitor-tree session
+	NewSessionID    string           `json:"new_session_id"`   // assistant.send: start the new conversation under this id
+	ConfiguredAgent string           `json:"configured_agent"` // strict work-session options: hub.json specifies the harness
+	IsSubagent      bool             `json:"is_subagent"`
+	ParentSessionID string           `json:"parent_session_id"`
+	ParentMachineID string           `json:"parent_machine_id"`
+	SubagentOrigin  string           `json:"subagent_origin"`
 }
 
 // prepareSessionStart takes a start from its request to startSession: the visitor, the reserved sessions and the route's
@@ -469,7 +476,7 @@ func (n *Node) startSession(ctx context.Context, method string, p sessionStartPa
 		if p.ResumeSessionID != "" || p.InPane != "" {
 			return nil, refusal("invalid_params", "idempotency_key requires a new Agent", nil)
 		}
-		replay, finish, err := n.switches().starts.Begin(ctx, n.dir, startKey)
+		replay, finish, err := n.books().Starts().Begin(ctx, n.dir, startKey)
 		if err != nil {
 			return nil, err
 		}
@@ -588,7 +595,7 @@ func (n *Node) startSession(ctx context.Context, method string, p sessionStartPa
 	// A launcher may append rules to the first message. Machine rules alone must never start a turn.
 	hasInput := strings.TrimSpace(p.Prompt) != "" || strings.TrimSpace(p.TaskInstructions) != "" ||
 		strings.TrimSpace(p.TaskAttachments) != "" || len(p.Images) > 0
-	if p.ResumeSessionID == "" && hasInput && !p.Visitor && !n.isVisitorSession(p.SessionID) {
+	if p.ResumeSessionID == "" && hasInput && !p.Visitor && !n.sessionFlags().Visitor(p.SessionID) {
 		p.TaskInstructions = n.agentStartRules(p.TaskInstructions)
 	}
 	speed, err := n.prepareSessionStartSpeed(ctx, p.Speed, p.Launcher, p.AgentType, p.Host, p.ResumeSessionID)
@@ -773,7 +780,7 @@ func (n *Node) startSession(ctx context.Context, method string, p sessionStartPa
 	if !p.Orchestrator.Empty() && (isDesktopLauncher(p.Launcher) || isCodexAppLauncher(p.Launcher)) {
 		return nil, refusal("orchestrator_unsupported", "Orchestrator settings require an Antigravity launcher", nil)
 	}
-	visitor, err := n.checkAgentVisitor(ctx, p.ResumeSessionID, p.SessionID, p.Cwd, p.Visitor)
+	visitor, err := n.sessionFlags().CheckAgentVisitor(ctx, n.guests(nil), p.ResumeSessionID, p.SessionID, p.Cwd, p.Visitor, n.awaitStateLoaded)
 	if err != nil {
 		return nil, err
 	}
@@ -884,11 +891,11 @@ func (n *Node) startSession(ctx context.Context, method string, p sessionStartPa
 		// Serialize Resume with launcher switches and other resumes.
 		defer n.resumeTurn(ctx, p.ResumeSessionID)() // and a switch to the other engine does not resume it beside this
 		r = n.fillResume(p.ResumeSessionID, r)       // what it ran with, for what the start leaves out (retire.go)
-		if isGuest, isRoom, _, _, _ := n.guestSessionInfo(p.ResumeSessionID, r.cwd); isGuest {
+		if isGuest, isRoom, _, _, _ := n.guests(nil).Resolve(p.ResumeSessionID, r.cwd); isGuest {
 			if isRoom {
-				return nil, errRoomRecord
+				return nil, assistantguest.ErrRoomRecord
 			}
-			return nil, errGuestAgent
+			return nil, assistantguest.ErrAgent
 		}
 		if n.startAgentType(r.launcher, p.AgentType) == ompAgent {
 			// omp restores the model from its session file. Only an explicit override should reach the refusal.
@@ -949,29 +956,61 @@ func startOwner(ctx context.Context, original *Node) *Node {
 	return original
 }
 
-// whileConnected is n while the hub it serves is there: a start or a review that outlived its connection goes on under it.
-func (n *Node) whileConnected() *Node {
-	if n.peer != nil && n.peer.Err() == nil {
-		return n
-	}
-	return nil
+// reviewSeat is a connection as a Codex review sees it: it can ask the user there, and have the start it holds up go on
+// there. The zero seat is none.
+type reviewSeat struct{ n *Node }
+
+func (s reviewSeat) connected() bool { return s.n != nil && s.n.peer != nil && s.n.peer.Err() == nil }
+
+func (s reviewSeat) ask(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
+	return s.n.askOnce(ctx, ix)
 }
 
-func (n *Node) reviewOwner() *Node {
-	if own := n.whileConnected(); own != nil {
+// takeStart has the start in pane go on under s, with session id when claimed says its old connection held it.
+func (s reviewSeat) takeStart(ref *startOwnerRef, pane, id string, claimed bool) (*Node, error) {
+	if claimed && !s.n.panes.Claim(pane, id) {
+		return nil, startreceipt.UnknownOutcome()
+	}
+	ref.owner = s.n
+	return s.n, nil
+}
+
+// reviewSeat is where a review of n's is asked now: on n while its hub is there, else on the connection that serves by
+// then.
+func (n *Node) reviewSeat() reviewSeat {
+	own := reviewSeat{n}
+	if own.connected() || n.reviews == nil {
 		return own
 	}
-	if next := n.switches().serving(); next != nil {
-		return next.whileConnected()
+	next, _ := n.reviews.Serving()
+	return next
+}
+
+// joinReviews: n begins. Reviews that outlive their connection go to it once its state has loaded (takeReviews), until
+// it ends (stopReviews).
+func (n *Node) joinReviews() {
+	if n.reviews != nil {
+		n.reviews.Begin(reviewSeat{n})
 	}
-	return nil
+}
+
+func (n *Node) takeReviews() {
+	if n.reviews != nil {
+		n.reviews.Loaded(reviewSeat{n})
+	}
+}
+
+func (n *Node) stopReviews() {
+	if n.reviews != nil {
+		n.reviews.End(reviewSeat{n})
+	}
 }
 
 func (n *Node) askCodexReview(ctx context.Context, ix proto.Interaction) proto.Resolution {
 	res, ok, err := nodeassistant.AskResumableWith(ctx, ix, n.handsOn != nil, time.Until(ix.ExpiresAt), nodeclient.ResumeRetry, time.Now,
 		func(ctx context.Context, ix proto.Interaction) (proto.Resolution, bool, error) {
-			if owner := n.reviewOwner(); owner != nil {
-				return owner.askOnce(ctx, ix)
+			if seat := n.reviewSeat(); seat.connected() {
+				return seat.ask(ctx, ix)
 			}
 			return proto.Resolution{}, false, hooks.ErrDisconnected
 		}, func(err error) bool { return errors.Is(err, hooks.ErrDisconnected) }, nil)

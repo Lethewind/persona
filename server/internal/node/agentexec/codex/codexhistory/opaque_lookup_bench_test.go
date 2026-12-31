@@ -3,7 +3,6 @@ package codexhistory
 import (
 	"fmt"
 	"path/filepath"
-	"sync"
 	"testing"
 	"time"
 
@@ -26,8 +25,7 @@ func BenchmarkOldCodexTranscriptHit(b *testing.B) {
 		}
 		writeBenchRollout(b, filepath.Dir(codex), raw, "/w", day, day)
 	}
-	var mu sync.Mutex
-	lookup := NewOpaqueLookup(map[string]OpaqueEntry{}, &mu)
+	lookup := NewOpaqueLookup()
 	homes := []string{codex}
 	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
 	id := codexhome.SourceID(codex, opaqueRemoteRaw, legacy)
@@ -55,8 +53,7 @@ func BenchmarkOldCodexTranscriptMissing(b *testing.B) {
 		day := now.AddDate(0, 0, -(20 + i%300))
 		writeBenchRollout(b, filepath.Dir(codex), fmt.Sprintf("%08x-0000-4000-8000-%012x", i, i), "/w", day, day)
 	}
-	var mu sync.Mutex
-	lookup := NewOpaqueLookup(map[string]OpaqueEntry{}, &mu)
+	lookup := NewOpaqueLookup()
 	homes := []string{codex}
 	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
 	missing := codexhome.SourceID(codex, "aaaaaaaa-0000-4000-8000-000000000000", legacy)

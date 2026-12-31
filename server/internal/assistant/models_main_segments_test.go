@@ -6,15 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/settings/processpolicy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/db"
 )
 
 func TestMainOverrideDoesNotRebindAnExplicitLogicalSegment(t *testing.T) {
@@ -61,7 +61,7 @@ func TestMainDefaultWaitsForExplicitSwitchBeforeCrossingExecutionPaths(t *testin
 			f.launcherList = append(f.launcherList, proto.Launcher{Name: "hosted-claude", Source: "runtime-other", Agent: "claude", Assistant: true})
 			f.mu.Unlock()
 			f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-				return segmentTarget{Registered: true, Prepare: true, Engine: "claude|runtime:runtime-other"}, nil
+				return devicewire.SegmentTarget{Registered: true, Prepare: true, Engine: "claude|runtime:runtime-other"}, nil
 			})
 			setModel(t, s, models.PurposeMain, ModelBinding{Provider: "launcher." + tc.launcher, Model: tc.model})
 			p := map[string]any{}
@@ -101,7 +101,7 @@ func TestRuntimeMainAppliesOwnBindingWithoutChangingOtherRuntimeChats(t *testing
 				if tc.target == "hosted-two" {
 					identity += "|runtime:runtime-two"
 				}
-				return segmentTarget{Registered: true, Prepare: true, Engine: identity}, nil
+				return devicewire.SegmentTarget{Registered: true, Prepare: true, Engine: identity}, nil
 			})
 			if tc.own {
 				setModel(t, s, models.PurposeMain, ModelBinding{Provider: "launcher." + tc.target, Model: "main-model", Effort: "high"})

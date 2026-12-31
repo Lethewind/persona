@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { api, ApiError, errorText, setPairedToken, setToken } from "../lib/api";
 import { deviceName, forgetUnrevoked, pairToken, unrevokedTokenId } from "../lib/auth";
 import { storedCredentials } from "../lib/compatibility";
+import { isDesktopApp } from "../lib/desktop-runtime";
 import { here } from "../lib/hubs";
 import {
   loginWithPassword,
@@ -196,7 +197,9 @@ export function PasswordLoginView({
       {!native && passwordEnabled && <button type="button" className="mb-4 w-full text-center text-[12.5px] text-ink-2" disabled={busy} onClick={onToggleMode}>
         {mode === "password" ? t("password.use_token") : t("password.use_password")}
       </button>}
-      <p className="text-center text-[11.5px] leading-relaxed text-ink-3">{native ? t("password.native_credential") : t("password.browser_credential")}</p>
+      <p className="text-center text-[11.5px] leading-relaxed text-ink-3">
+        {native ? t("password.native_credential") : t(isDesktopApp() ? "password.app_credential" : "password.browser_credential")}
+      </p>
     </form>
   );
   if (embedded) return form;

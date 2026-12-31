@@ -33,7 +33,7 @@ func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Inte
 		return hooks.Decision{}, err
 	}
 	if out.decision == "allow" && out.card.Kind != proto.LarkThroughCard {
-		if guest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd); guest {
+		if guest, _, _, _, _ := n.guests(nil).Resolve(string(in.SessionID), in.Cwd); guest {
 			return hooks.Decision{}, nil
 		}
 	}

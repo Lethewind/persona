@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -70,7 +71,7 @@ func (n *Node) claudeTakeoverSource(id string) (claudeTakeoverSource, error) {
 		return claudeTakeoverSource{}, claudeTakeoverRefusal("unsupported")
 	}
 	m := n.meta(path, file)
-	cwd := claude.TranscriptCwd(path, []string{st.Cwd(), m.start, m.cwd}, nodeassistant.W122GuestClaudeProjectName)
+	cwd := claude.TranscriptCwd(path, []string{st.Cwd(), m.start, m.cwd}, sessionassistant.ClaudeProjectName)
 	if cwd == "" || identity.IsAssistantDir(cwd) || !n.sessionScopeAllows(cwd) || n.listBlockedIn(id, cwd, nil) {
 		return claudeTakeoverSource{}, claudeTakeoverRefusal("unsupported")
 	}
@@ -90,7 +91,7 @@ func (n *Node) prepareClaudeTakeover(ctx context.Context, id string) (*proto.Cla
 	if err := n.state.Loaded(ctx); err != nil {
 		return nil, err
 	}
-	if n.isVisitorSession(id) {
+	if n.sessionFlags().Visitor(id) {
 		return nil, claudeTakeoverRefusal("unsupported")
 	}
 	src, err := n.claudeTakeoverSource(id)
@@ -243,7 +244,7 @@ func (n *Node) canLoadClaudeTakeoverHooks(ctx context.Context) (string, bool) {
 // A wrapper that pins another profile would otherwise override the launch's environment assignment.
 func (n *Node) checkPinnedClaudeProfile(ctx context.Context, launcher, profile string) error {
 	if m, managed := n.managed.Launcher(launcher); managed {
-		if d, set := providerEnv(m, "", "", false)["CLAUDE_CONFIG_DIR"]; set && !sameScopePath(proto.ExpandHome(d, n.home), profile) {
+		if d, set := providerEnv(m, "", "", false)["CLAUDE_CONFIG_DIR"]; set && !nodeassistant.SameScopePath(proto.ExpandHome(d, n.home), profile) {
 			return claudeTakeoverRefusal("fork_only")
 		}
 	} else if launcher != "claude" {
@@ -251,11 +252,11 @@ func (n *Node) checkPinnedClaudeProfile(ctx context.Context, launcher, profile s
 		if err != nil && !errors.Is(err, usagequota.ErrProbeUnseen) {
 			return err
 		}
-		if d, set := p.Env["CLAUDE_CONFIG_DIR"]; set && !sameScopePath(proto.ExpandHome(d, n.home), profile) {
+		if d, set := p.Env["CLAUDE_CONFIG_DIR"]; set && !nodeassistant.SameScopePath(proto.ExpandHome(d, n.home), profile) {
 			return claudeTakeoverRefusal("fork_only")
 		}
 		for _, key := range p.Unset {
-			if key == "CLAUDE_CONFIG_DIR" && !sameScopePath(filepath.Join(n.home, ".claude"), profile) {
+			if key == "CLAUDE_CONFIG_DIR" && !nodeassistant.SameScopePath(filepath.Join(n.home, ".claude"), profile) {
 				return claudeTakeoverRefusal("fork_only")
 			}
 		}

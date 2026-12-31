@@ -175,8 +175,8 @@ func TestRoleHeaderRejectsMultiValueAndMalformedHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	patterns := (Module{}).Info().HubRoutes
-	if len(patterns) != 44 {
-		t.Fatalf("manifest declares %d hub routes, want 44", len(patterns))
+	if len(patterns) != 31 {
+		t.Fatalf("manifest declares %d hub routes, want 31", len(patterns))
 	}
 
 	send := func(pattern string, setHeader func(http.Header)) *httptest.ResponseRecorder {
@@ -350,8 +350,8 @@ func TestNilPortsGuardBoardHistoryAndProgressRegistration(t *testing.T) {
 		if err := (Module{}).Register(h); err != nil {
 			t.Fatalf("Register: %v", err)
 		}
-		if len(h.jobs) != 0 || len(h.tools) != 13 {
-			t.Fatalf("without ports: jobs=%d tools=%d, want 0 and 13 workspace tools", len(h.jobs), len(h.tools))
+		if len(h.jobs) != 0 || len(h.tools) != 1 {
+			t.Fatalf("without ports: jobs=%d tools=%d, want 0 and 1 read-only okr tool", len(h.jobs), len(h.tools))
 		}
 		for _, path := range []string{
 			modapi.TaskWorkspacePath + "/board",

@@ -1,5 +1,12 @@
 # Lessons: web UI and interactions
 
+## Joined Tailwind classes do not override each other (#51485)
+
+`cx(base, className)` joins classes, it does not merge them: with `text-[12.5px]` in a primitive's base and `text-xs` from
+the caller, both apply and the one later in the generated stylesheet wins, whatever order the call wrote. A primitive
+that takes a `className` drops its own size when the caller names one (`textSize` in `web/src/ui/atoms.tsx`). A class
+nothing defines (`text-danger`) fails silently the same way: it draws nothing, so the font ratchet now refuses one.
+
 ## Check side panel navigation with real input (#51276)
 
 Chromium can run a microtask between a window capture listener and React's delegated click handler. Clearing the
@@ -2890,6 +2897,20 @@ missed them. Test it with a page that does know the name, and with the field goi
 A blocked bot has to be known from the first frame, or its cached chat shows for a moment after a reload. The code that
 works it out cost 630 B of the first screen, most of the room left. Only the kept answer and a short queue stayed there
 (`lib/bot-shut.ts`, 260 B with the calls). The rest loads after the first render and reads what the queue held, in order.
+
+## What answers a refusal must not bring back what was refused (#51599)
+
+A refused chat had the waiting cards read, with the one function there was for that, which also reads the list of chats. The list
+had the chat, so it opened, asked again and was refused again: 300 requests a second, without an end. There was a count against
+that, but each list set it back. The test of it had a hub whose list lacks the chat, so it passed. Give such a test a hub that
+answers everything else as a real one does, and count the requests in the built app as well.
+
+A review then asked for random orders (#51690). The order it was worried about was right already, but within 150 seeds the model had one
+that nobody had thought of: a wait of "three changes at most" ran out while the hub had not answered at all. Count answers for
+such a limit, not events that happen to pass by. A failed read is no answer either: one function returned `undefined` for "none"
+and for "no idea", so three errors counted as three times none. Return the two apart. Let the made-up hub contradict itself, be
+late, have nothing and lose answers in every way a read can fail, run some thousand seeds once, and check that the model fails
+when each rule is taken out (`bot-blocked.refused.model.test.ts`).
 
 ## Ask the list a row is drawn from, and let the newest read win (#50839)
 

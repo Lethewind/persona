@@ -72,6 +72,7 @@ type LauncherInput struct {
 	Headers       *string                `json:"headers"`
 	Env           *string                `json:"env"` // one NAME=value a line (#5953); "" clears it; sealed like Headers
 	Proxy         *string                `json:"proxy"`
+	ProxyChanged  bool                   `json:"proxy_changed,omitempty"`
 	NoProxy       *string                `json:"no_proxy"`
 	TimeoutMS     *int                   `json:"timeout_ms"`
 	CompactWindow *int                   `json:"compact_window"`
@@ -280,11 +281,6 @@ func (in LauncherInput) CheckProvider() error {
 			return i18n.Err("assistant-models_launchers." + v.key)
 		}
 	}
-	if in.Proxy != nil {
-		if err := checkProxyURL(*in.Proxy); err != nil {
-			return err
-		}
-	}
 	if in.Headers != nil {
 		if err := checkHeaders(*in.Headers); err != nil {
 			return err
@@ -298,6 +294,11 @@ func (in LauncherInput) CheckProvider() error {
 	for _, v := range []*string{in.OpusModel, in.SonnetModel, in.HaikuModel, in.FableModel} {
 		if v != nil && len(strings.TrimSpace(*v)) > 200 {
 			return i18n.Err("assistant-models_launchers.err_tier_model_long")
+		}
+	}
+	if in.Proxy != nil {
+		if err := checkProxyURL(*in.Proxy); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -523,9 +524,9 @@ func parseRuntimeProxyURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-// safeProxyForView hides legacy userinfo while preserving the rest of a historical value. Saving an edit always
-// validates the effective record, so an omitted proxy cannot persist the old credentials again; an explicit empty
-// value clears them and a replacement must satisfy checkProxyURL.
+// safeProxyForView hides legacy userinfo while preserving the rest of a historical value. Save routes recognize an
+// unchanged echo or an explicit preservation marker; explicit replacements validate the effective record and an
+// empty value clears the credentials.
 func safeProxyForView(raw string) string {
 	return stripProxyUserinfo(raw)
 }
@@ -535,8 +536,11 @@ func safeProxyForView(raw string) string {
 func stripProxyUserinfo(raw string) string {
 	raw = strings.TrimSpace(raw)
 	start := 0
-	if i := strings.Index(raw, "://"); i >= 0 {
-		start = i + 3
+	if scheme := proxySchemeStart(raw); scheme >= 0 {
+		start = scheme
+	}
+	for start < len(raw) && raw[start] == '/' {
+		start++
 	}
 	end := len(raw)
 	if i := strings.IndexAny(raw[start:], "/?#"); i >= 0 {
@@ -547,6 +551,17 @@ func stripProxyUserinfo(raw string) string {
 		return raw[:start] + authority[at+1:] + raw[end:]
 	}
 	return raw
+}
+
+// proxySchemeStart recognizes a leading scheme-like prefix, including a malformed one whose userinfo still needs
+// redaction. A :// later in a path or query must not move the authority start and hide its userinfo.
+func proxySchemeStart(raw string) int {
+	if i := strings.Index(raw, "://"); i >= 0 && !strings.ContainsAny(raw[:i], "/?#") {
+		// Treat both valid and malformed leading schemes (1http, http_bad, or an empty scheme) as the start of the
+		// authority. A :// later in a path or query must not hide userinfo in the actual leading authority.
+		return i + 3
+	}
+	return 0
 }
 
 // checkAPITransport validates routing settings for the manager's direct HTTP calls. Custom headers are carried by the
@@ -640,7 +655,16 @@ func (c *Component) SaveLauncher(ctx context.Context, in LauncherInput, old *Sto
 		if old != nil {
 			proxy, noProxy, hasHeaders = old.Proxy, old.NoProxy, old.HeadersSealed != ""
 		}
-		if in.Proxy != nil {
+		proxyProvided := in.Proxy != nil
+		proxyEchoedMask := old != nil && old.Proxy != "" && proxyProvided &&
+			*in.Proxy == safeProxyForView(old.Proxy)
+		proxyPreserved := old != nil && old.Proxy != "" && (!proxyProvided || proxyEchoedMask && !in.ProxyChanged)
+		if proxyPreserved {
+			proxy = old.Proxy
+			// applyProvider must not write the echoed mask over the retained historical value, including for direct
+			// SaveLauncher callers that did not pass through the HTTP route's normalization.
+			in.Proxy = nil
+		} else if proxyProvided {
 			proxy = *in.Proxy
 		}
 		if in.NoProxy != nil {
@@ -649,7 +673,18 @@ func (c *Component) SaveLauncher(ctx context.Context, in LauncherInput, old *Sto
 		if in.Headers != nil {
 			hasHeaders = strings.TrimSpace(*in.Headers) != ""
 		}
-		if err := checkAPITransport(in.Kind, in.API, proxy, noProxy, hasHeaders); err != nil {
+		if proxyProvided && (in.ProxyChanged || !proxyEchoedMask) {
+			if err := checkProxyURL(proxy); err != nil {
+				return StoredLauncher{}, err
+			}
+		}
+		transportProxy := proxy
+		if proxyPreserved {
+			// A preserved legacy proxy is not a newly supplied transport value. Still validate other newly supplied
+			// routing fields such as no_proxy without requiring the historical proxy to match today's URL spelling.
+			transportProxy = ""
+		}
+		if err := checkAPITransport(in.Kind, in.API, transportProxy, noProxy, hasHeaders); err != nil {
 			return StoredLauncher{}, err
 		}
 	}
@@ -728,8 +763,12 @@ func (c *Component) SaveLauncher(ctx context.Context, in LauncherInput, old *Sto
 	if old != nil {
 		l.NoProxy = followGatewayHostChange(l.NoProxy, l.BaseURL, old.BaseURL, true)
 	}
-	if err := checkProxyURL(l.Proxy); err != nil {
-		return StoredLauncher{}, err
+	// An omitted or echoed-mask proxy keeps the stored record, including legacy userinfo. Explicit replacements
+	// were validated in CheckProvider and applyProvider; direct SaveLauncher callers still get the final gate.
+	if in.Proxy != nil {
+		if err := checkProxyURL(l.Proxy); err != nil {
+			return StoredLauncher{}, err
+		}
 	}
 	if in.Headers != nil { // left out keeps them, "" clears them
 		l.HeadersSealed = ""

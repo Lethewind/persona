@@ -107,8 +107,7 @@ func (n *Node) contextCompacted(id string) {
 	if p != nil {
 		p.SupervisionForgotten()
 	}
-	n.processes.ForgetHold(id)                // the refused turns are summarized away: its own model again (#3788)
-	n.processes.ClearMark(markRecords{n}, id) // the temporary switch ended with the refused turns (#7824)
+	n.processes.ContextReplaced(n.recoveryRecords(), id)
 }
 
 // toolsAtStart notes the tools a conversation's process started with (claude's init) and says so when they differ

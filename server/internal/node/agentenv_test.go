@@ -300,3 +300,17 @@ func TestAgentStartInRealShellsHasTheNodesDirectoryOnly(t *testing.T) {
 		})
 	}
 }
+
+func fakeClaudeManagedSettings(t *testing.T) (file, dir string) {
+	t.Helper()
+	mac, macDirs, linux, linuxDirs := claudeManagedSettings, claudeManagedSettingsDirs, claudeLinuxManagedSettings, claudeLinuxManagedSettingsDirs
+	t.Cleanup(func() {
+		claudeManagedSettings, claudeManagedSettingsDirs, claudeLinuxManagedSettings, claudeLinuxManagedSettingsDirs = mac, macDirs, linux, linuxDirs
+	})
+	root := t.TempDir()
+	file, dir = filepath.Join(root, "managed-settings.json"), filepath.Join(root, "managed-settings.d")
+	claudeManagedSettings, claudeManagedSettingsDirs = []string{file}, []string{dir}
+	claudeLinuxManagedSettings, claudeLinuxManagedSettingsDirs = nil, nil
+	t.Setenv("ProgramFiles", "")
+	return file, dir
+}

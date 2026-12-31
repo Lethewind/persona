@@ -157,6 +157,36 @@ class CatchUpAgentTest(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(self.hub.received, [])
 
+    def test_catch_up_preserves_hook_precedence_without_running_hook_or_agent(self):
+        from larkx_persona.command_routes import CommandRoute
+        from larkx_persona.hooks import Hooks
+
+        posted = []
+        self.c.hooks = Hooks(
+            ("/todo",), "https://hooks.example.com/larkx",
+            post=lambda url, body, headers, timeout: posted.append(body) or 200,
+            sleep=lambda s: None,
+        )
+        self.c.command_threads = (CommandRoute(command="/todo", mode="global", group="todo-route"),)
+        self.c.mention = True
+        m = own_agent_message(
+            "m_hook_overlap", text="/todo @me follow up",
+            mentions=[{"id": ME, "name": "Me", "key": "@_user_1"}],
+        )
+        self.c._ingest_catch_up_message(m, generation=self.gen)
+        time.sleep(0.1)
+        self.assertEqual(self.hub.received, [])
+        self.assertEqual(posted, [])
+        self.assertFalse(self.store.claimed("agent:m_hook_overlap"))
+        self.assertFalse(self.store.claimed("hook:m_hook_overlap"))
+
+        # Without the overlapping hook, the same command route DOES dispatch on catch-up.
+        self.c.hooks = None
+        m_route_only = own_agent_message("m_route_only", position=2, text="/todo follow up")
+        self.c._ingest_catch_up_message(m_route_only, generation=self.gen)
+        self.wait_hub()
+        self.assertEqual([p["message"]["id"] for p in self.hub.received], ["m_route_only"])
+
 
 class SignedInBeginTest(unittest.TestCase):
     def setUp(self):
@@ -468,18 +498,22 @@ class WalConcurrencyTest(unittest.TestCase):
         for t in readers:
             t.start()
 
+        expected_ids = set()
         try:
             for batch in range(10):
-                messages = [
-                    message("w%d_%d" % (batch, i), "c%d" % (i % 3), i + 1,
-                            sender="u_other", kind="group", at=time.time())
-                    for i in range(100)
-                ]
+                messages = []
+                for i in range(100):
+                    msg_id = "w%d_%d" % (batch, i)
+                    expected_ids.add(msg_id)
+                    messages.append(
+                        message(msg_id, "c%d" % (i % 3), batch * 100 + i + 1,
+                                sender="u_other", kind="group", at=time.time())
+                    )
 
                 def feed_cards(*args, _messages=messages, **kwargs):
                     return {
-                        "chats": [{"id": "c%d" % (i % 3), "kind": "group", "last_position": 100,
-                                   "unread": 0, "mute": "unknown"} for i in range(3)],
+                        "chats": [{"id": "c%d" % c, "kind": "group", "last_position": 0,
+                                   "unread": 0, "mute": "unknown"} for c in range(3)],
                         "messages": _messages,
                     }
 
@@ -494,8 +528,14 @@ class WalConcurrencyTest(unittest.TestCase):
                 t.join(5)
 
         self.assertEqual(self.errors, [])
-        # Every burst message landed.
-        self.assertGreaterEqual(self.store.newest_position("c0"), 0)
+        # Every burst message landed with no dropped writes.
+        stored_rows = self.store._all("SELECT id FROM messages")
+        stored_ids = {row["id"] for row in stored_rows}
+        self.assertEqual(len(stored_ids), 1000)
+        self.assertEqual(stored_ids, expected_ids)
+        self.assertEqual(self.store.newest_position("c0"), 1000)
+        self.assertEqual(self.store.newest_position("c1"), 998)
+        self.assertEqual(self.store.newest_position("c2"), 999)
 
         # Prune old rows and verify no deleted plaintext remains in either the main file or the WAL sidecar.
         secret = "CONCURRENT_WAL_PRUNE_SENTINEL_51421"
@@ -503,6 +543,35 @@ class WalConcurrencyTest(unittest.TestCase):
             message("old_secret", "cold", 1, sender="u_other", text=secret,
                     at=time.time() - 9 * 86400), "u_other", False)
         self.store.prune(time.time() - 7 * 86400)
+        self.assertFalse(self.store.wal_checkpoint_pending)
+        assert_no_plaintext_on_disk(self, self.path, secret)
+
+    def test_busy_wal_checkpoint_marks_pending_and_recovers_after_reader_closes(self):
+        secret = "BUSY_WAL_CHECKPOINT_SENTINEL_51783"
+        self.store.upsert_message(
+            message("old_busy", "cold", 1, sender="u_other", text=secret,
+                    at=time.time() - 9 * 86400), "u_other", False)
+        # Keep busy_timeout short so the blocking reader triggers a real busy=1 checkpoint quickly.
+        self.store._db.execute("PRAGMA busy_timeout = 50")
+        blocker = sqlite3.connect(self.path, isolation_level=None)
+        try:
+            blocker.execute("BEGIN")
+            blocker.execute("SELECT COUNT(*) FROM messages").fetchone()
+            gone = self.store.prune(time.time() - 7 * 86400)
+            self.assertEqual(gone, 1)
+            self.assertTrue(self.store.wal_checkpoint_pending)
+            # While the reader holds its snapshot, retrying still reports pending.
+            self.assertFalse(self.store.flush_wal_checkpoint())
+            self.assertTrue(self.store.wal_checkpoint_pending)
+            blocker.execute("ROLLBACK")
+        finally:
+            blocker.close()
+
+        # Once the reader releases its snapshot, Connector._prune() flushes the pending checkpoint immediately
+        # without waiting for PRUNE_SECONDS and wipes the WAL sidecar cleanly.
+        self.c._last_prune = time.time()
+        self.c._prune()
+        self.assertFalse(self.store.wal_checkpoint_pending)
         assert_no_plaintext_on_disk(self, self.path, secret)
 
 

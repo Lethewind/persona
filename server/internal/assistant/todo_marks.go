@@ -145,9 +145,10 @@ func (s *Service) todoMarkRoutes() {
 	s.handleTask(assistantwire.RouteTaskClearSomeday, taskMark(func(ctx context.Context, id string) (Todo, error) {
 		return s.setTodoSomeday(ctx, id, nil)
 	}))
-	s.handle("PUT /api/v1/todos/{id}/restored", lifecycleapi.ServeMarkRestored(s.markAllowed, func(ctx context.Context, id string) (any, error) { return s.restoreTodo(ctx, id) }))
+	told := func(t Todo, err error) (any, error) { return t.Told(s.runCtx(), s.taskRunLinks), err }
+	s.handle("PUT /api/v1/todos/{id}/restored", lifecycleapi.ServeMarkRestored(s.markAllowed, func(ctx context.Context, id string) (any, error) { return told(s.restoreTodo(ctx, id)) }))
 	set := func(ctx context.Context, id string, until *time.Time) (any, error) {
-		return s.setTodoSomeday(ctx, id, until)
+		return told(s.setTodoSomeday(ctx, id, until))
 	}
 	s.handle("PUT /api/v1/todos/{id}/someday", lifecycleapi.ServeMarkSomeday(s.markAllowed, false, set))
 	s.handle("DELETE /api/v1/todos/{id}/someday", lifecycleapi.ServeMarkSomeday(s.markAllowed, true, set))

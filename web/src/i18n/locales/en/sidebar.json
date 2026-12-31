@@ -79,6 +79,7 @@
   "exit_fullscreen": "Exit full screen",
   "appearance": "Appearance",
   "disconnect": "Disconnect this browser…",
+  "disconnect_app": "Disconnect this app…",
   "online": "Online",
   "offline": "Offline",
   "needs_you_suffix_one": "needs you",

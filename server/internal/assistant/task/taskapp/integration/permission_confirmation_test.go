@@ -836,7 +836,7 @@ func TestAgentStartConfirmedPlanRetry(t *testing.T) {
 			hub := newPermTestHub()
 			hub.loseRetryReply = tc.lost
 			svc, database := setupPermService(t, hub)
-			permHTTP(t, svc, http.MethodPut, "/api/v1/assistant", map[string]any{"default_permission_mode": proto.ModeBypass}, "", http.StatusOK)
+			permHTTP(t, svc, http.MethodPut, "/api/v1/assistant", map[string]any{"default_permission_mode": proto.ModeBypass, "confirm_autonomous": true}, "", http.StatusOK)
 			id := createPlanID(t, svc, []map[string]any{{
 				"title": "Repair retry", "prompt": "Plan a retry fix", "machine": "box", "launcher": "claude",
 				"cwd": "/code/app", "permission": proto.ModePlan, "capability": tc.capability, "goal": "Review the retry",

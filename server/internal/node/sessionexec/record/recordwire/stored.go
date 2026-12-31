@@ -1,7 +1,11 @@
 //persona:layer contract
 package recordwire
 
-import "time"
+import (
+	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+)
 
 // GoalPause is the durable ledger needed after a node restart (goalpause). It stores no goal text.
 // Offset/Digest identify the exact rollout update that proved the guard's pause. Released says the guard holds no
@@ -18,14 +22,14 @@ type GoalPause struct {
 // and birth of the local PTY's root process. The shell environment alone
 // cannot identify the terminal because other processes can inherit it.
 type OrcaTerminal struct {
-	Pane        string `json:"pane"`
-	Workspace   string `json:"workspace"`
-	Handle      string `json:"handle"`
-	Incarnation string `json:"incarnation"`
-	RootPID     int    `json:"root_pid"`
-	RootStart   string `json:"root_start"`
-	TaskID      TaskID `json:"task_id,omitempty"` // Set only when this task created the terminal.
-	TaskToken   string `json:"task_token,omitempty"`
+	Pane        string               `json:"pane"`
+	Workspace   string               `json:"workspace"`
+	Handle      string               `json:"handle"`
+	Incarnation string               `json:"incarnation"`
+	RootPID     int                  `json:"root_pid"`
+	RootStart   string               `json:"root_start"`
+	TaskID      assistantwire.TaskID `json:"task_id,omitempty"` // Set only when this task created the terminal.
+	TaskToken   string               `json:"task_token,omitempty"`
 }
 
 // UltracodeSwitch is what a process's switch was last seen at; without one it was not seen yet.

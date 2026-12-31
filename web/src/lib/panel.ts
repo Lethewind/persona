@@ -164,6 +164,14 @@ export function directoryPanelKey(panel: { mid: string; sid: string; cwd: string
   return JSON.stringify([panel.mid, panel.sid, panel.cwd]);
 }
 
+/** A remote URL preview renders on the target machine (`mid`/`sid: ""`) but belongs to the source conversation that
+ *  opened it for panel memory and chat chrome. Comments still use `sourceMid`/`sourceSid` directly; the target `mid`
+ *  is never paired with the source session id. */
+export function panelOwner(panel: Panel | null): { mid: string; sid: string } | undefined {
+  if (panel?.kind !== "preview" || panel.url === undefined || !panel.sourceMid || !panel.sourceSid) return undefined;
+  return { mid: panel.sourceMid, sid: panel.sourceSid };
+}
+
 let current: Panel | null = null;
 let pendingVideo: Extract<Panel, { kind: "file" }> | null = null;
 

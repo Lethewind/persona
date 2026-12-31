@@ -51,7 +51,7 @@ func TestAssistantResumeModel(t *testing.T) {
 			n.dir = t.TempDir()
 			withFakeHub(t, n)
 			cwd := t.TempDir()
-			profile := n.assistantConfigDir(tt.launcher, "")
+			profile := n.profiles().ConfigDir(tt.launcher, "")
 			if tt.resume {
 				profile = n.claudeDirsOwner().DefaultDir()
 			}

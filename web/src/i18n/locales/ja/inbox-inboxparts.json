@@ -7,6 +7,7 @@
   "draft_expand": "全文を表示",
   "draft_collapse": "折りたたむ",
   "send_draft": "AI 分身が下書きした返信を送信",
+  "draft_read_before_send": "送信する前に全文を表示してください",
   "send": "送信",
   "agent_queued": "AI 分身が待機中",
   "agent_working": "AI 分身が対応中",

@@ -1008,6 +1008,6 @@ describe("ExecutionPoolsCard", () => {
     await flush();
 
     expect(findFetchBtn().disabled).toBe(false);
-    expect(host.querySelector(".text-danger")).toBeNull();
+    expect(host.querySelector(".bg-red-tint.text-red")).toBeNull();
   });
 });

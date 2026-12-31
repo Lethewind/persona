@@ -46,7 +46,7 @@ func TestTerminalDialogTrustPhraseInTranscriptDoesNotRefuse(t *testing.T) {
 	}
 	for _, text := range transcripts {
 		p := &trustDialogPortFake{paneText: text}
-		edits := NewTerminalEdits(p, &TerminalPicks{}, 0)
+		edits := NewTerminalEdits(p, nil, &TerminalPicks{}, 0)
 		held, err := edits.terminalDialog(context.Background(), "s1", "p1")
 		if err != nil {
 			t.Fatalf("transcript %q: terminalDialog returned error %v, want nil (no DialogRefusal)", text, err)
@@ -73,7 +73,7 @@ func TestTerminalDialogRealTrustPromptStillRefused(t *testing.T) {
 	}
 	for _, text := range prompts {
 		p := &trustDialogPortFake{paneText: text}
-		edits := NewTerminalEdits(p, &TerminalPicks{}, 0)
+		edits := NewTerminalEdits(p, nil, &TerminalPicks{}, 0)
 		held, err := edits.terminalDialog(context.Background(), "s1", "p1")
 		if err == nil {
 			t.Fatalf("prompt %q: terminalDialog returned no error, want DialogRefusal", text)
@@ -95,7 +95,7 @@ func TestTerminalDialogHalfDrawnTrustFrameNotRefusedWithoutCursor(t *testing.T) 
 	text := "Trust this repository?\n/home/alice/work/my-repo\n\n" +
 		"  No, exit\n  Yes, I trust this repository\n"
 	p := &trustDialogPortFake{paneText: text}
-	edits := NewTerminalEdits(p, &TerminalPicks{}, 0)
+	edits := NewTerminalEdits(p, nil, &TerminalPicks{}, 0)
 	held, err := edits.terminalDialog(context.Background(), "s1", "p1")
 	if err != nil {
 		t.Fatalf("half-drawn frame: unexpected refusal error %v", err)

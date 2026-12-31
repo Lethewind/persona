@@ -7,6 +7,7 @@
   "draft_expand": "Show all",
   "draft_collapse": "Show less",
   "send_draft": "Send the reply your AI twin drafted",
+  "draft_read_before_send": "Show the full draft before sending",
   "send": "Send",
   "agent_queued": "AI twin is queued",
   "agent_working": "AI twin is working on it",

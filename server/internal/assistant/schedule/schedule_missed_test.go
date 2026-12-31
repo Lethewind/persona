@@ -48,7 +48,7 @@ func TestMissedRunsRecoveryBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.later.RefID = failure.RefID
 			runs := []ScheduleRun{failure, tc.later}
-			if got := missedRuns(runs, since); len(got) != tc.want {
+			if got := missedRuns(runs, since, nil); len(got) != tc.want {
 				t.Fatalf("missedRuns = %+v, want %d rows", got, tc.want)
 			}
 		})

@@ -26,6 +26,7 @@ import { otherBackground, recentWorkflows, workflowName } from "../../lib/workfl
 import { workflowDurationMs, workflowProgress, workflowTaskStatus } from "../../lib/workflow-strip";
 import { Button, copyText, cx, IconButton, Spinner, useNow } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
+import { Empty } from "../../ui/Empty";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { taskStatusWord } from "./TaskCard";
 import { WorkflowCard } from "./WorkflowRun";
@@ -396,10 +397,7 @@ export function BackgroundList({
   if (!loop && !running.length && !tasks.length && !completed.length && !completedTasks.length) {
     if (inOverview) return null;
     return (
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center" data-background-empty>
-        <Icon name="list" size={20} className="text-ink-3" />
-        <p className="text-[12px] text-ink-3">{t("chat-activity.empty")}</p>
-      </div>
+      <Empty icon="list" title={t("chat-activity.empty")} className="min-h-0 flex-1 px-6" data-background-empty="" />
     );
   }
   return (

@@ -7,15 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"maps"
-	"net/http"
-	"slices"
-	"sort"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
@@ -155,6 +146,14 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/secretkey"
 	"golang.org/x/sync/singleflight"
+	"maps"
+	"net/http"
+	"slices"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 )
 
 // Options are what a Service runs with. OrcaChats is what the models ask of the computers' switches: the devices'.
@@ -719,7 +718,7 @@ func newTopicsPorts(s *Service) assembly.TopicsPorts {
 		RecoverySpace:       s.conversationTopicsRecoverySpace,
 		RequestMachine:      s.conversationTopicRequestMachine,
 		SourceExecutionIdentity: func(ctx context.Context, machine string, row proto.Session, listed bool) (string, string) {
-			if agent := sessionEngineAgent(row); listed && models.AssistantKind(agent) != "" {
+			if agent := proto.SessionEngineAgent(row); listed && models.AssistantKind(agent) != "" {
 				if id := proto.AssistantExecutionIdentity(agent, row.SourceKind, row.SourceInstanceID, row.Launcher); id != "" {
 					return id, row.Launcher
 				}
@@ -856,7 +855,8 @@ func New(o Options) *Service {
 	}
 	s.fleet.telemetry = tooltelemetry.New(s.id, func() tooltelemetry.Database { return tooltelemetry.DatabaseOf(s.store()) }, s.logf).WithToolBudgets(func(ctx context.Context) toolbudget.Settings { return s.settings(ctx).ToolBudgets })
 	s.prefs.mcpLanguage = s.toolLanguage(context.Background())
-	s.commandGate = commandgate.New(commandGateHost{s}, s.mcpChanges.Notify)
+	gateHost := commandGateHost{s}
+	s.commandGate = commandgate.New(gateHost, s.mcpChanges.Notify).WithRejectionNotice(gateHost.notifyPolicyRejected)
 	// The kept old keys too while a rotation keeps them (keyrotate.go).
 	s.models().SetModelsSecret(secretkey.NewWithFallback(o.SecretKey))
 	convpins.ArchiveRoutes(s.handle, validSessionID, func(ctx context.Context, id string, on bool) error {

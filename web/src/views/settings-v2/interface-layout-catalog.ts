@@ -2613,19 +2613,6 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
           assistantScoped: true,
         },
       },
-      {
-        id: "module/task-workspace/direction-okr-collection",
-        titleKey: "settings-ui-layout.item_tasks_direction_okr_collection",
-        descKey: "settings-ui-layout.item_tasks_direction_okr_collection_desc",
-        icon: "play",
-        defaultVisibility: "hidden",
-        management: {
-          labelKey: "settings-ui-layout.link_task_workspace_module",
-          targetNameKey: "settings-ui-layout.item_tasks_direction_okr",
-          route: { category: "integrations", integrationSub: "builtin_module:task-workspace" },
-          assistantScoped: true,
-        },
-      },
     ],
   },
   {

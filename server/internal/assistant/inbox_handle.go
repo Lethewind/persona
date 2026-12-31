@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/conversation/origins"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/source"
@@ -38,18 +39,6 @@ import (
 
 // The processing conversation (docs/assistant/inbox.md): each Needs you event binds one conversation by event id.
 // Later notes go to that conversation instead of starting over; a gone or cross-engine session is replaced with recap and chain.
-
-func renderNote(n record.InboxNote, owner string) string { return renderNoteIn(n, owner, "") }
-
-func renderNoteIn(n record.InboxNote, owner, language string) string {
-	return prompts.RenderInboxHandlingNote(n.Name, prompts.InboxHandlingNote{Language: language, Owner: owner, Text: n.Text, Edited: n.Edited, AutoStarted: n.AutoStarted, Failed: n.Failed,
-		Context: n.Context, Machine: n.Machine, Session: n.Session, Continued: n.Continued, Who: n.Who, Next: n.Next, TaskID: string(n.TaskID), Checks: n.Checks})
-}
-
-// chainLine is a chain entry as the conversation reads it, its time in loc (the user's zone).
-func chainLine(e record.InboxChainEntry, loc *time.Location) string {
-	return inboxreconcile.FormatChainLine(e.At, e.Text, e.Detail, loc)
-}
 
 // escalate hands the manager its work, under b.mu: a newly triaged Needs you event (recent) gets a processing
 // conversation (queued); new content of an event that has one — being handled, or triaged Needs you again — is sent into
@@ -183,7 +172,7 @@ func (s *Service) deliverNotes(ctx context.Context, r ledger.Ref) {
 	if visibilityErr != nil || !allowed || ctx.Err() != nil {
 		return
 	}
-	texts := inboxcontext.MapStrings(d.Notes(), func(n record.InboxNote) string { return renderNoteIn(n, owner, language) })
+	texts := inboxcontext.MapStrings(d.Notes(), func(n record.InboxNote) string { return assist.RenderHandlingNote(n, owner, language) })
 	prompt := inboxProcessingPrompt(d.Turn(), strings.Join(texts, "\n\n---\n\n"))
 	if !d.Begin(ctx, turnDraftSeq, turnDraftSeqErr == nil) {
 		return
@@ -541,7 +530,7 @@ func (s *Service) judgeInboxAssociation(ctx context.Context, r ledger.Ref, froze
 		current = s.inbox.CopyOf(r)
 		asked = &current
 	}
-	input := prompts.RenderInboxJudgeInput(prompts.InboxJudgeInput{Language: language, Summary: asked.Summary, Item: s.inbox.promptItemIn(asked, language), Tasks: tasks})
+	input := prompts.RenderInboxJudgeInput(prompts.InboxJudgeInput{Language: language, Summary: asked.Summary, Item: s.inbox.sorter.PromptItemIn(asked, language), Tasks: tasks})
 	eventText := taskapp.FoldSpace(strings.Join([]string{asked.Title, asked.Preview, asked.Context}, "\n"))
 	system := prompts.RenderInboxJudge(prompts.InboxJudge{Language: language, Owner: inboxPromptOwner(hello),
 		Rules: s.inboxConfig(ctx).AgentRules, Routing: routing})

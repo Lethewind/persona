@@ -632,6 +632,7 @@ func TestHerdrStartThatNeverRunsClaudeClosesItsTab(t *testing.T) {
 func TestHerdrStartThatNeverGetsReady(t *testing.T) {
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Minute, 1500*time.Millisecond)
+	n.readyPoll = 20 * time.Millisecond
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
 	startHerdr(f, "w1:p2", proto.StatusWorking)
@@ -660,6 +661,7 @@ func TestHerdrStartThatNeverGetsReady(t *testing.T) {
 func TestHerdrStartWhoseClaudeExitsFailsAtOnce(t *testing.T) {
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Minute, time.Minute)
+	n.readyPoll = 20 * time.Millisecond
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
 	f.reply("pane.list", map[string]any{"panes": []any{map[string]any{"pane_id": "w1:p2", "tab_id": "w1:t2"}}})

@@ -64,7 +64,7 @@ func TestLauncherModelProbeUserAgent(t *testing.T) {
 			writeScript(t, scriptPath, script, 0o755)
 			withScripts(t, map[string]string{"probe-launcher": scriptPath})
 			n := &Node{home: home, dir: filepath.Join(home, ".persona")}
-			if !assistantModelProbe(context.Background(), n, "probe-launcher", "primary-model") {
+			if !n.probeRecoveryModel(context.Background(), "probe-launcher", "primary-model") {
 				t.Fatal("probe failed to reach the gateway")
 			}
 			if got.Get("User-Agent") != tc.want {

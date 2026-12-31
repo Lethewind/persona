@@ -34,6 +34,9 @@ func trayCmd(e *env, args []string) error {
 		}
 		open, i = v, next
 	}
+	if err := prepareWindowsServiceEntry(e); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
 	hideConsoles(e)
 	return linktray.Run(linktray.Options{Host: trayHost{e}, Exe: e.trayExe(), Open: strings.TrimSpace(open)})
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/machineops/doctor"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex/livereply"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -175,7 +176,7 @@ func endLineAt(kind string, d time.Duration) string {
 
 // batch is a MessageDisplay input as Claude Code gives it.
 func batch(msg string, index int, final bool, delta string) []byte {
-	b, _ := json.Marshal(displayInput{HookEventName: "MessageDisplay", SessionID: liveSession, PromptID: livePrompt, TurnID: liveTurn, MessageID: msg, Index: index, Final: final, Delta: delta})
+	b, _ := json.Marshal(map[string]any{"hook_event_name": "MessageDisplay", "session_id": liveSession, "prompt_id": livePrompt, "turn_id": liveTurn, "message_id": msg, "index": index, "final": final, "delta": delta})
 	return b
 }
 
@@ -264,8 +265,8 @@ func TestLiveReplyNeverShowsWhatTheTranscriptHas(t *testing.T) {
 // A Stop can come before the turn's last batch (a slow hook): the turn takes no more, and what it showed goes a moment
 // after the Stop even when the transcript is not read meanwhile.
 func TestLiveReplyEndsWithTheTurn(t *testing.T) {
-	defer func(e, g time.Duration) { liveCheckEvery, liveStopGrace = e, g }(liveCheckEvery, liveStopGrace)
-	liveCheckEvery, liveStopGrace = 20*time.Millisecond, 50*time.Millisecond
+	defer func(e, g time.Duration) { livereply.CheckEvery, livereply.StopGrace = e, g }(livereply.CheckEvery, livereply.StopGrace)
+	livereply.CheckEvery, livereply.StopGrace = 20*time.Millisecond, 50*time.Millisecond
 	n, _, _, ev := replyNode(t, true)
 	n.displayHook(batch(liveFirst, 0, false, "Sea 1: waves.\n"))
 	ev.wait(t, 1)
@@ -478,43 +479,6 @@ func rewatch(n *Node) {
 	n.liveRecheck(liveSession)
 }
 
-func TestUnlanded(t *testing.T) {
-	long := strings.Repeat("Line of a long reply.\n", 30)
-	for _, c := range []struct {
-		name, live string
-		words      [][]landed
-		prev       string
-		want       string
-		over       bool
-	}{
-		{name: "nothing landed", live: "Line 1.\nLine 2.\n", want: "Line 1.\nLine 2.\n"},
-		{name: "all of it landed", live: "Line 1.\nLine 2.\n", words: [][]landed{{{text: "Line 1.\nLine 2.\nLine 3."}}}},
-		{name: "landed whole, the final batch too", live: "Line 1.\nLine 2.", words: [][]landed{{{text: "Line 1.\nLine 2."}}}},
-		{name: "an earlier message only", live: "Next 1.\n", words: [][]landed{{{text: "Line 1.\nLine 2."}}}, prev: "Line 1.\nLine 2.", want: "Next 1.\n"},
-		{name: "its first block landed", live: "Block one.\n\nBlock two.\n", words: [][]landed{{{text: "Block one."}}}, want: "Block two.\n"},
-		{name: "both blocks landed", live: "Block one.Block two.", words: [][]landed{{{text: "Block one."}, {text: "Block two."}}}},
-		{name: "a later message landed after it", live: "Line 1.\n", words: [][]landed{{{text: "Line 1.\nLine 2."}}, {{text: "Next."}}}, over: true},
-		// the message before begins alike: its words land first, and are not this one's
-		{name: "begins like the one before", live: "I'll update the names.\n", words: [][]landed{{{text: "I'll update the names.\nThen I'll run the tests."}}},
-			prev: "I'll update the names.\nThen I'll run the tests.", want: "I'll update the names.\n"},
-		{name: "the one before said the same", live: "Done.", words: [][]landed{{{text: "Done."}}}, prev: "Done.", want: "Done."},
-		{name: "the same, both landed", live: "Done.", words: [][]landed{{{text: "Done."}}, {{text: "Done."}}}, prev: "Done."},
-		// an item is the start of the live text only where a word ends
-		{name: "not in the middle of a word", live: "好的，测试已通过。\n", words: [][]landed{{{text: "好的"}}}, want: "好的，测试已通过。\n"},
-		{name: "not in the middle of a word, the one before unknown", live: "OK, the tests pass.\n", words: [][]landed{{{text: "OK"}}}, want: "OK, the tests pass.\n"},
-		// a cut item holds its whole block (size bytes): only what goes past it is still to come
-		{name: "a cut item holds what it was cut from", live: long, words: [][]landed{{{text: long[:40], size: len(long) - 1}}}},
-		{name: "past a cut item", live: long + "\nAnother block.\n", words: [][]landed{{{text: long[:40], size: len(long)}}}, want: "Another block.\n"},
-		{name: "blank", live: "\n\n"},
-		{name: "as it came while nothing landed", live: "\n\nLine 1.\n", want: "\n\nLine 1.\n"},
-	} {
-		if got, over := unlanded(c.live, c.words, c.prev); got != c.want || over != c.over {
-			t.Errorf("%s: %q over %v, want %q over %v", c.name, got, over, c.want, c.over)
-		}
-	}
-}
-
-// MessageDisplay is a plugin of its own, written beside the Agents' hooks: the hook command that passes the lines on
 // (async, a short timeout), in exec form so no shell starts for each batch. No other plugin or settings file has it:
 // the assistant streams on its own, and the settings file is for a Claude Code without the event.
 func TestLiveRepliesPlugin(t *testing.T) {
@@ -726,23 +690,23 @@ func TestLiveRepliesEnginesConfigure(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if n.live.agyOff.Load() {
+	if n.liveBook.AgyOff() {
 		t.Fatal("agy off before anything said it")
 	}
 	configure(map[string]any{"live_replies": map[string]bool{"agy": false}})
-	if !n.live.agyOff.Load() || n.live.off.Load() {
-		t.Fatalf("agy off=%v claude off=%v", n.live.agyOff.Load(), n.live.off.Load())
+	if !n.liveBook.AgyOff() || n.liveBook.Off() {
+		t.Fatalf("agy off=%v claude off=%v", n.liveBook.AgyOff(), n.liveBook.Off())
 	}
 	configure(map[string]any{"herdr_autostart": true})
-	if !n.live.agyOff.Load() {
+	if !n.liveBook.AgyOff() {
 		t.Fatal("a configure about something else turned agy back on")
 	}
 	configure(map[string]any{"live_replies": map[string]bool{"agy": true, "claude": false}})
-	if n.live.agyOff.Load() || !n.live.off.Load() {
-		t.Fatalf("agy off=%v claude off=%v", n.live.agyOff.Load(), n.live.off.Load())
+	if n.liveBook.AgyOff() || !n.liveBook.Off() {
+		t.Fatalf("agy off=%v claude off=%v", n.liveBook.AgyOff(), n.liveBook.Off())
 	}
 	configure(map[string]any{"claude_live_replies": true})
-	if n.live.off.Load() {
+	if n.liveBook.Off() {
 		t.Fatal("the old field no longer turns Claude on")
 	}
 }
@@ -768,13 +732,13 @@ func TestAgyActivityFromLandedStep(t *testing.T) {
 		t.Fatalf("activity parts %q / %q", summary, original)
 	}
 
-	n.live.agyOff.Store(true)
+	n.liveBook.SetAgyOff(true)
 	off := proto.Session{Status: proto.StatusWorking}
 	n.mergeAgyTranscriptIn(&off, agyTestID, nil)
 	if off.Activity != "" || off.ActivityAt != nil {
 		t.Fatalf("activity with the switch off: %q %v", off.Activity, off.ActivityAt)
 	}
-	n.live.agyOff.Store(false)
+	n.liveBook.SetAgyOff(false)
 
 	agyTestAppend(t, filepath.Join(dir, "brain", agyTestID, agyTranscriptPath),
 		`{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"`+stamp+`","content":"all green"}`+"\n")

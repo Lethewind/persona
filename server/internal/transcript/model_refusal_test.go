@@ -13,6 +13,82 @@ import (
 const refusalFallbackLine = `{"type":"system","subtype":"model_refusal_fallback","trigger":"refusal","direction":"retry","scope":"session","originalModel":"primary-model","fallbackModel":"fallback-model","requestId":"synthetic-request","apiRefusalCategory":"synthetic-policy","apiRefusalExplanation":"Upstream refused the request","refusedUserMessageUuid":"synthetic-user","retractedMessageUuids":[]}`
 const refusalErrorLine = `{"type":"assistant","isApiErrorMessage":true,"error":"model_not_found","apiErrorStatus":404,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: 404 fallback-model is not available"}]}}`
 
+func TestClaudeStructuredRefusalOutcome(t *testing.T) {
+	const (
+		call    = `{"type":"assistant","uuid":"w","message":{"role":"assistant","model":"sample","content":[{"type":"tool_use","id":"c","name":"Write","input":{}}]}}`
+		result  = `{"type":"user","uuid":"t","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c","content":"ok"}]}}`
+		notice  = `{"type":"system","uuid":"n","subtype":"model_refusal_no_fallback"}`
+		stop    = `{"type":"assistant","uuid":"s","message":{"role":"assistant","model":"<synthetic>","stop_reason":"refusal","content":[]}}`
+		details = `{"type":"assistant","uuid":"e","message":{"role":"assistant","model":"<synthetic>","stop_reason":"end_turn","stop_details":{"type":"refusal"},"content":[]}}`
+		answer  = `{"type":"assistant","uuid":"a","message":{"role":"assistant","model":"fallback-model","stop_reason":"end_turn","content":[{"type":"text","text":"Done"}]}}`
+	)
+	for _, tc := range []struct {
+		name               string
+		lines              []string
+		success, afterWork bool
+	}{
+		{"no fallback", []string{call, result, notice}, false, true},
+		{"stop reason", []string{call, result, stop}, false, true},
+		{"stop details", []string{call, result, details}, false, true},
+		{"refusal text alone is not work", []string{strings.Replace(answer, "end_turn", "refusal", 1)}, false, false},
+		{"unanswered fallback", []string{call, result, stop, refusalFallbackLine}, false, true},
+		{"answered fallback", []string{call, result, stop, refusalFallbackLine, answer}, true, false},
+		{"sidechain notice", []string{call, result, strings.Replace(notice, "{", `{"isSidechain":true,`, 1)}, true, false},
+		{"sidechain stop", []string{call, result, strings.Replace(stop, "{", `{"isSidechain":true,`, 1)}, true, false},
+		{"ordinary text", []string{strings.Replace(answer, "Done", "model_refusal_no_fallback", 1)}, true, false},
+		{"unknown details", []string{strings.Replace(answer, `"content"`, `"stop_details":"refusal","content"`, 1)}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m Meta
+			seq := 0
+			feed := func(line string) {
+				seq++
+				ParseLine(seq, []byte(line), &m)
+			}
+			feed(prompt("u", "Adjust a button"))
+			for _, line := range tc.lines {
+				feed(line)
+			}
+			if !m.TurnOpen || m.TurnClosed || m.TurnSucceeded() {
+				t.Fatal("turn ended before the duration record")
+			}
+			feed(turnEndLine)
+			if !m.TurnClosed || m.TurnSucceeded() != tc.success || m.TurnErrorAfterWork != tc.afterWork || m.TurnError != "" {
+				t.Errorf("closed=%t success=%t afterWork=%t error=%q", m.TurnClosed, m.TurnSucceeded(), m.TurnErrorAfterWork, m.TurnError)
+			}
+			feed(prompt("u2", "Next task"))
+			if m.TurnErrorAfterWork || m.TurnClosed {
+				t.Error("previous outcome persisted after a new prompt")
+			}
+			feed(replyLine)
+			feed(turnEndLine)
+			if !m.TurnSucceeded() || m.TurnErrorAfterWork {
+				t.Error("previous refusal affected the next completed turn")
+			}
+		})
+	}
+}
+
+func TestTailSettleRestoresPendingRefusal(t *testing.T) {
+	var m Meta
+	var tail Tail
+	tail.Rewound([]string{"r"})
+	for i, line := range []string{
+		prompt("u", "Adjust a button"), thinkingLine,
+		`{"type":"system","uuid":"n","subtype":"model_refusal_no_fallback"}`,
+		replyLine,
+	} {
+		tail.Line(&m, ParseLine(i+1, []byte(line), &m))
+	}
+	if !tail.Settle(&m) {
+		t.Fatal("expected the answer to be rewound")
+	}
+	ParseLine(5, []byte(turnEndLine), &m)
+	if !m.TurnClosed || m.TurnSucceeded() || !m.TurnErrorAfterWork {
+		t.Error("a rewound answer cleared the visible refusal")
+	}
+}
+
 func TestModelRefusalNoticeKeepsOriginalSignal(t *testing.T) {
 	for _, subtype := range []string{"model_refusal_fallback", "model_refusal_no_fallback", "model_refusal_future"} {
 		t.Run(subtype, func(t *testing.T) {

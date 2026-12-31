@@ -30,7 +30,8 @@ type workspaceHost struct {
 func (h workspaceHost) Store() platform.Store { return h.store }
 
 type workspaceNode struct {
-	logicalhistory.WritePort
+	logicalhistory.DeviceServices
+	logicalhistory.HistoryFeedServices
 	t                                           *testing.T
 	store                                       *db.DB
 	f                                           *fixture
@@ -174,7 +175,7 @@ func TestEmptyWorkspaceWorker(t *testing.T) {
 					t.Fatal(err)
 				}
 				node := &workspaceNode{t: t, f: f, store: store, action: action}
-				history := logicalhistory.New(workspaceHost{store: store}, node)
+				history := logicalhistory.New(workspaceHost{store: store}, logicalhistory.WithDeviceServices(node), logicalhistory.WithHistoryFeedServices(node))
 				turns := startops.NewWorkspaceTurns(store, func(context.Context) (string, string) { return "machine", "agy" }, func(context.Context, string) ([]assistantwire.ConfiguredLauncher, error) {
 					return []assistantwire.ConfiguredLauncher{{Launcher: proto.Launcher{Name: "agy", Agent: "agy", Assistant: true}}}, nil
 				}, uuid.NewString, nil).WithAuthority(f, f.track).WithSegments(history.WorkspaceSegment, func(_ context.Context, machine, space string) (string, error) {

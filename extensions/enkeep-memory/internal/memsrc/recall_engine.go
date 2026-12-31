@@ -625,7 +625,7 @@ func filterRecallDomain(items []RecallItem, req RecallRequest) []RecallItem {
 				texts = append(texts, it.Triggers.TaskHint)
 			}
 		}
-		cls := ClassifyRecallPrivacy(RecallPrivacyInput{Domain: it.Domain, OriginSpaces: spaces, Entities: ents, Texts: texts})
+		cls := ClassifyRecallPrivacy(RecallPrivacyInput{Domain: it.Domain, OriginSpaces: spaces, Entities: ents, Texts: texts, SpaceDomains: req.SpaceDomains})
 		if cls == RecallPrivacyBlock || (cls == RecallPrivacyOwnerPrivate && !allowLife) {
 			continue
 		}

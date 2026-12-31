@@ -42,9 +42,11 @@ import androidx.compose.ui.text.withStyle
 import persona.core.contracts.Session
 import persona.core.designsystem.JDialog
 import persona.core.designsystem.JIcon
+import persona.core.designsystem.JSidebarStatusMark
 import persona.core.designsystem.JStatusDot
 import persona.core.designsystem.JSwipeActions
 import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.SidebarRowMarkKind
 import persona.core.designsystem.Status
 import persona.core.designsystem.SwipeAction
 import persona.core.designsystem.Tokens
@@ -52,23 +54,78 @@ import persona.core.designsystem.foldToggle
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
 import persona.core.designsystem.onSecondaryClick
+import persona.core.designsystem.resolveSidebarRowMarkKind
 import persona.core.designsystem.swipeActionSemantics
+import persona.core.domain.sort.isBackgroundOnly
+
+/** Resolved Scheme A status mark for a compact sidebar conversation row (#51729). */
+@Immutable
+internal data class CompactConversationMark(
+    val status: Status,
+    val kind: SidebarRowMarkKind,
+)
+
+/**
+ * Resolves the Scheme A leading mark for a narrow-drawer conversation row (#51729):
+ * - External directions (`showState == false`) never display fabricated conversation state; they show the neutral
+ *   background-running waveform when something under the direction tree is running (`working == true`), else stay
+ *   neutral (`Status.Idle` dot).
+ * - Real conversations preserve priority: `NeedsYou > Unread > ForegroundWorking > BackgroundRunning >
+ *   BackgroundWaiting > Error > Idle`.
+ */
+internal fun compactConversationMark(
+    ownStatus: Status,
+    working: Boolean,
+    showState: Boolean,
+    backgroundOnly: Boolean = false,
+    backgroundWaiting: Boolean = false,
+): CompactConversationMark {
+    if (!showState) {
+        return if (working) CompactConversationMark(Status.Working, SidebarRowMarkKind.BackgroundRunning)
+        else CompactConversationMark(Status.Idle, SidebarRowMarkKind.StatusDot)
+    }
+    val kind = resolveSidebarRowMarkKind(
+        status = ownStatus,
+        working = working,
+        backgroundOnly = backgroundOnly,
+        backgroundWaiting = backgroundWaiting,
+    )
+    val dotStatus = when (kind) {
+        SidebarRowMarkKind.ForegroundWorking,
+        SidebarRowMarkKind.BackgroundRunning,
+        SidebarRowMarkKind.BackgroundWaiting -> Status.Working
+        SidebarRowMarkKind.StatusDot -> when (ownStatus) {
+            Status.NeedsYou -> Status.NeedsYou
+            Status.Unread -> Status.Unread
+            Status.Error -> Status.Error
+            else -> Status.Idle
+        }
+    }
+    return CompactConversationMark(dotStatus, kind)
+}
+
+internal fun compactConversationMark(
+    session: Session,
+    ownStatus: Status,
+    working: Boolean,
+    showState: Boolean,
+): CompactConversationMark = compactConversationMark(
+    ownStatus = ownStatus,
+    working = working,
+    showState = showState,
+    backgroundOnly = session.isBackgroundOnly(),
+    backgroundWaiting = session.backgroundWaiting,
+)
 
 /**
  * Resolves the compact single-line status dot for a narrow-drawer conversation row:
- * - External directions (`showState == false`) never display fabricated conversation state; they spin only when
- *   something under the direction tree is running (`working == true`), else stay neutral (`Status.Idle`).
+ * - External directions (`showState == false`) never display fabricated conversation state; they show working activity
+ *   only when something under the direction tree is running (`working == true`), else stay neutral (`Status.Idle`).
  * - Real conversations prioritize own NeedsYou/Unread/Working over child activity (`working`), matching Web
  *   `SidebarRows.tsx` and iOS `RowStateMark`.
  */
-internal fun compactConversationDotStatus(ownStatus: Status, working: Boolean, showState: Boolean): Status = when {
-    !showState -> if (working) Status.Working else Status.Idle
-    ownStatus == Status.NeedsYou -> Status.NeedsYou
-    ownStatus == Status.Unread -> Status.Unread
-    ownStatus == Status.Working || working -> Status.Working
-    ownStatus == Status.Error -> Status.Error
-    else -> Status.Idle
-}
+internal fun compactConversationDotStatus(ownStatus: Status, working: Boolean, showState: Boolean): Status =
+    compactConversationMark(ownStatus, working, showState).status
 
 /** Number of unread conversations hidden when the narrow "Recent" section is folded (#13425). */
 internal fun narrowRecentUnreadCount(recent: List<Session>): Int =
@@ -112,6 +169,7 @@ internal data class CompactConversationRowData(
     val titleLead: String?,
     val titleTopic: String,
     val dotStatus: Status,
+    val markKind: SidebarRowMarkKind = if (dotStatus == Status.Working) SidebarRowMarkKind.ForegroundWorking else SidebarRowMarkKind.StatusDot,
     val emphasized: Boolean,
     val muted: Boolean,
     val selected: Boolean,
@@ -204,6 +262,7 @@ private fun CompactConversationRowSurface(
                     titleLead = data.titleLead,
                     titleTopic = data.titleTopic,
                     dotStatus = data.dotStatus,
+                    markKind = data.markKind,
                     emphasized = data.emphasized,
                     muted = data.muted,
                     compactHint = data.compactHint,
@@ -246,6 +305,7 @@ private fun CompactConversationPrimaryLine(
     titleLead: String?,
     titleTopic: String,
     dotStatus: Status,
+    markKind: SidebarRowMarkKind,
     emphasized: Boolean,
     muted: Boolean,
     compactHint: String?,
@@ -260,7 +320,12 @@ private fun CompactConversationPrimaryLine(
         horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s),
     ) {
         Box(Modifier.size(Tokens.Size.markS), contentAlignment = Alignment.Center) {
-            JStatusDot(dotStatus, size = Tokens.Size.dotS, spinning = dotStatus == Status.Working, breathes = false)
+            JSidebarStatusMark(
+                status = dotStatus,
+                kind = markKind,
+                dotSize = Tokens.Size.dotS,
+                iconSize = Tokens.Size.markS,
+            )
         }
         CompactConversationTitle(titleLead, titleTopic, emphasized, muted, Modifier.weight(1f))
         if (accessory != null || compactHint != null || compactDeferredHint != null || time != null) {

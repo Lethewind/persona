@@ -1,10 +1,25 @@
+// @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from "vitest";
+import { setConfirmationEnabled } from "./approval-confirmation";
 import { approvalRules } from "./approval-impact-load";
 import { needsFieldValues, quickAnswers, requiresReview, withHeld, type HeldRow } from "./quick-answers";
 import type { Interaction } from "./types";
 
 const ix = (o: Partial<Interaction>): Interaction => ({ id: "i", machine_id: "m", session_id: "s", kind: "permission", ...o }) as Interaction;
 const opts = (n: number) => Array.from({ length: n }, (_, i) => ({ label: `选项 ${i + 1}` }));
+const CONFIRM_KEY = "persona.confirmOutwardActions";
+function withOutwardConfirmationOff(run: () => void) {
+  const previous = localStorage.getItem(CONFIRM_KEY);
+  localStorage.setItem(CONFIRM_KEY, "0");
+  setConfirmationEnabled(false);
+  try {
+    run();
+  } finally {
+    setConfirmationEnabled(previous !== "0");
+    if (previous === null) localStorage.removeItem(CONFIRM_KEY);
+    else localStorage.setItem(CONFIRM_KEY, previous);
+  }
+}
 
 
 // the approval rules a permission row reads come in a chunk of their own (lib/approval-impact-load.ts, #18057)
@@ -60,6 +75,56 @@ describe("quickAnswers (#4090, as iOS's 需要你 cards)", () => {
     });
     expect(quickAnswers(withSenders)).toBeNull();
     expect(quickAnswers(ix({ tool_name: "Bash", tool_input: { command: "git status" }, sender_options: [] }))).not.toBeNull();
+  });
+
+  it("keeps quick Deny but drops one-tap Allow for outward cards and incomplete outward bodies", () => {
+    const cases = [
+      ix({ tool_name: "message_send", message_preview: { body: "Ship it" } }),
+      ix({ tool_name: "larkcli", outward_write: true }),
+      ix({ tool_name: "Bash", outward_write: true }),
+      ix({ tool_name: "Bash", message_preview: { body: "cut", truncated: true, truncation_reason: "preview_cap" } }),
+      ix({ tool_name: "Bash", editable_text: "draft" }),
+    ];
+    for (const card of cases) {
+      const choices = quickAnswers(card)!;
+      expect(choices.map((c) => c.key)).toEqual(["deny"]);
+      expect(choices.some((c) => c.body.allow === true)).toBe(false);
+    }
+    const status = quickAnswers(ix({ tool_name: "Bash", tool_input: { command: "git status" } }))!;
+    expect(status.map((c) => c.key)).toEqual(["allow", "deny"]);
+  });
+
+  it("keeps quick Deny only for tainted shell outward writes, exact owner proposals and previewless message cards", () => {
+    for (const card of [
+      ix({ tool_name: "Bash", outward_write: true, requires_review: true, decision_class: "outward", tool_input: { command: "git push origin main" } }),
+      ix({ tool_name: "remote_vcs", outward_write: true }),
+      ix({ tool_name: "mcp__feishu__send_message", outward_write: true }),
+      ix({ tool_name: "飞书", outward_write: true, gated_command: { risk: "write", line_count: 1 } }), // i18n-ignore: server-supplied gated command title
+      ix({ tool_name: "message_send", outward_write: true, owner_proposal: true, approval_batch_id: "batch_1", owner_approval_phrases: ["approve"] }),
+      ix({ tool_name: "larkx_send", outward_write: true }),
+      ix({ tool_name: "mail_send", outward_write: true }),
+    ]) {
+      const choices = quickAnswers(card)!;
+      expect(choices.map((c) => c.key)).toEqual(["deny"]);
+      expect(choices.some((c) => c.body.allow === true)).toBe(false);
+    }
+  });
+
+  it("keeps only Deny for outward cards when outward confirmation is explicitly off", () => {
+    withOutwardConfirmationOff(() => {
+      for (const card of [
+        ix({ tool_name: "message_send", message_preview: { body: "Ship it" } }),
+        ix({ tool_name: "message_send" }),
+        ix({ tool_name: "larkcli", outward_write: true }),
+        ix({ tool_name: "Bash", message_preview: { body: "cut", truncated: true, truncation_reason: "preview_cap" } }),
+      ]) {
+        const choices = quickAnswers(card)!;
+        expect(choices.map((c) => c.key)).toEqual(["deny"]);
+        expect(choices.some((c) => c.body.allow === true)).toBe(false);
+      }
+      const status = quickAnswers(ix({ tool_name: "Bash", tool_input: { command: "git status" } }))!;
+      expect(status.map((c) => c.key)).toEqual(["allow", "deny"]);
+    });
   });
 
   it("leaves a permission with voice-lint hard blocks to its chat for review and acknowledgement", () => {

@@ -49,7 +49,14 @@ func (n *Node) machineHerdrServerStart(ctx context.Context, params json.RawMessa
 func (n *Node) machineHerdrServerStatus(ctx context.Context, params json.RawMessage) (any, error) {
 	running, known := n.herdrRunning(ctx)
 	installing, installErr := n.herdrInstalling() // herdrinstall.go
-	return map[string]any{"running": running, "known": known, "installing": installing, "install_error": installErr}, nil
+	out := map[string]any{"running": running, "known": known, "installing": installing, "install_error": installErr}
+	var q struct {
+		CheckStart bool `json:"check_start"`
+	}
+	if json.Unmarshal(params, &q) == nil && q.CheckStart && known {
+		out["start_blocked"] = !running && !installing && n.herdrStartBlocked(ctx)
+	}
+	return out, nil
 }
 
 func (n *Node) machineCredentialGhToken(ctx context.Context, params json.RawMessage) (any, error) {

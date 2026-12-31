@@ -68,10 +68,10 @@ func (s *Service) taskAgentsIn(ctx context.Context, t Todo, lists machineSession
 			active = append(active, [2]string{a.MachineID, a.SessionID})
 		}
 	}
-	return taskapp.TaskAgentsIn(ctx, active,
+	return s.taskVisibility().Rows(taskapp.TaskAgentsIn(ctx, active,
 		func(m string) ([]proto.Session, error, bool) { l, ok := lists[m]; return l.list, l.err, ok },
 		func(m string, list []proto.Session, err error) { lists[m] = machineList{list: list, err: err} },
-		s.sessions)
+		s.sessions))
 }
 
 // sessionsReachedState lists machine's sessions, retrying a dropped or offline link a bounded number of times within

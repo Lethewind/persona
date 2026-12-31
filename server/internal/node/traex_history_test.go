@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,7 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/identity"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/traex"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -167,9 +168,9 @@ func TestTraexNonPaginatedRunningTurnCompletesInPlace(t *testing.T) {
 	turn := historyTurn{thread: threadMain, id: "turn-1", ordinal: 7, status: "inProgress",
 		items: [][2]string{userItem("u1", "Inspect the export")}}
 	writeCodexHistory(t, home, []historyTurn{turn})
-	db := codexHistoryDBPath(home)
+	db := codexhistory.HistoryDBPath(home, codexNumberedDBGlob)
 	path := filepath.Join(t.TempDir(), "history.jsonl")
-	row := codexAppThread{ID: threadMain, includeRunning: true, Paginated: false}
+	row := appdb.Thread{ID: threadMain, IncludeRunning: true, Paginated: false}
 	f := transcript.NewFile(path)
 	project := func(status string) string {
 		t.Helper()

@@ -58,8 +58,11 @@ func BoardRevisionDigest(
 	digest := sha256.New()
 	digest.Write(raw)
 	if len(taskFPs) > 0 {
-		sorted := slices.Clone(taskFPs)
-		slices.SortFunc(sorted, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+		sorted := taskFPs
+		if !slices.IsSortedFunc(sorted, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) }) {
+			sorted = slices.Clone(taskFPs)
+			slices.SortFunc(sorted, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+		}
 		for _, fp := range sorted {
 			digest.Write(fp[:])
 		}

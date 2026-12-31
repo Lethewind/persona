@@ -65,6 +65,7 @@
   "crash_paused": "在 {window} 内连续崩溃 {count} 次，已暂停自动重启；请检查日志或手动重启",
   "restart_disabled": "扩展 {id} 当前已关闭，请先启用后再重启",
   "connection_closed": "连接已关闭：{err}",
+  "cleanup_pending": "上一个程序仍在停止中。",
   "not_answering": "程序没有响应",
   "missed_health": "连续 {count} 次健康检查失败",
   "health_timeout": "/health 在 {duration} 内没有响应",

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"os"
 	"path/filepath"
 	"strings"
@@ -33,7 +34,7 @@ func TestCodexHistoryLineageExcludesAbandonedDatabaseRows(t *testing.T) {
 		{thread: segmentID, id: "c", ordinal: 16, status: "completed", items: [][2]string{userItem("c", "replacement")}},
 	})
 	p := filepath.Join(home, "canonical.jsonl")
-	tt := codexAppThread{ID: remoteRaw, Cwd: home, RolloutPath: segment, Paginated: true}
+	tt := appdb.Thread{ID: remoteRaw, Cwd: home, RolloutPath: segment, Paginated: true}
 	if _, err := writeCodexAppHistory(context.Background(), filepath.Join(home, "thread_history_1.sqlite"), tt, p, codexhistory.Mark{Turn: -1}, false); err != nil {
 		t.Fatal(err)
 	}

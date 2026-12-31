@@ -39,6 +39,7 @@ import { When } from "../../ui/When";
 import { Button, cx, IconButton, Loading, Menu, useMenu, type MenuItem } from "../../ui/atoms";
 import { useSidewaysRow } from "../../ui/use-sideways-row";
 import { Icon } from "../../ui/icons";
+import { Empty } from "../../ui/Empty";
 import { ConnectorBody, openSystem, safeSystemURL } from "./ConnectorThread";
 import { DocBody, MailBody, MomentBody } from "./InboxBodies";
 import { DraftDialog, HandOffDialog, InboxExternalSourceDialog } from "./InboxDialogs";
@@ -528,12 +529,6 @@ function ItemDetail({ item, loaded, keys }: { item?: InboxItem; loaded: boolean;
 
 export function DetailPlaceholder() {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-      <span className="flex size-10 items-center justify-center rounded-full bg-field text-ink-3">
-        <Icon name="inbox" size={18} />
-      </span>
-      <p className="text-[13.5px] font-medium text-ink">{t("inbox-inboxdetail.placeholder_title")}</p>
-      <p className="text-tree-row text-ink-3">{t("inbox-inboxdetail.placeholder_hint")}</p>
-    </div>
+    <Empty icon="inbox" title={t("inbox-inboxdetail.placeholder_title")} detail={t("inbox-inboxdetail.placeholder_hint")} className="h-full p-6" />
   );
 }

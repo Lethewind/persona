@@ -24,12 +24,15 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -249,7 +252,7 @@ func workAgentResume(kind, cmd, id string) string {
 	if kind == piAgent && id != "" {
 		return cmd + " --session " + dquote(id)
 	}
-	if kind == agyAgent && uuidRe.MatchString(id) {
+	if kind == agyAgent && sessionassistant.UUIDPattern.MatchString(id) {
 		return cmd + " --conversation " + id
 	}
 	if kind == cursorAgent {
@@ -272,7 +275,7 @@ func (n *Node) startWorkAgent(ctx context.Context, launch host.Launcher, cwd, la
 }
 
 // startWorkAgentWithResume is startWorkAgent with an optional native Antigravity conversation UUID to resume
-// (`agy --conversation <uuid>`), used when switching back to a parked Antigravity stretch (engine_switch.go).
+// (`agy --conversation <uuid>`), used when switching back to a parked Antigravity stretch (sessionexec/switchflow/move.go).
 func (n *Node) startWorkAgentWithResume(ctx context.Context, launch host.Launcher, cwd, launcher, kind, model, effort, mode, prompt, ws, tabName, resumeConv string) (*proto.Session, error) {
 	return n.startWorkAgentWithConfig(ctx, launch, cwd, launcher, kind, model, effort, mode, prompt, ws, tabName, resumeConv, nil)
 }
@@ -327,7 +330,7 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 	cmd := withHerdrAgent(typedHerdrAgent(launch, herdrName, shells...), rawCmd)
 	cmd = start.commandEnv(ctx, cmd, shells...)
 	cmd = n.workAgentStartCommand(ctx, launch, kind, command, cmd, shells...)
-	if modelswitch.CdFirst(ctx) {
+	if switchflow.CdFirst(ctx) {
 		cmd = cdThen(cwd, cmd, shells...)
 	}
 	if mark := start.startingMark(pane); mark != nil {
@@ -376,10 +379,12 @@ func (n *Node) startWorkAgentWithConfig(ctx context.Context, launch host.Launche
 		start.beforeFirstMessage(ctx, pane)
 		// Typed once, then checked in the background until the agent is seen taking it (workagent_first.go, #11345).
 		if err := n.workAgentFirst(ctx, pane, id, herdrName, prompt); err != nil {
-			if _, ok := modelswitch.EngineHistoryOf(ctx); ok && !maybeDelivered(err) {
-				n.state.TransferEngineHistory(id, nil)
+			err = fmt.Errorf("send first message: %w", err)
+			if adoptedPane(ctx) != nil && !errors.Is(err, host.ErrNotDelivered) && !errors.Is(err, host.ErrNoAgent) {
+				// A switch's message (sessionexec/switchflow/move.go) may be in the agent: the session it is for goes with it.
+				return &proto.Session{SessionID: id}, modelswitch.UnconfirmedStart(err)
 			}
-			return nil, fmt.Errorf("send first message: %w", err)
+			return nil, err
 		}
 	}
 	var session *proto.Session
@@ -432,7 +437,7 @@ func (n *Node) finishPiStart(ctx context.Context, launch host.Launcher, created 
 		if !live || owner.agent() != piAgent || owner.remoteAgent() || owner.isDaemon() {
 			return nil, nodekit.ErrVisitorMismatch
 		}
-		if err := n.claimVisitor(id, before, recordwire.VisitorStart{}); err != nil {
+		if err := assistantguest.ClaimVisitor(n.state, id, before, recordwire.VisitorStart{}, runtimeIDRe.MatchString(id)); err != nil {
 			return nil, err
 		}
 	}
@@ -682,8 +687,8 @@ func (n *Node) workAgentCalls(ctx context.Context, method, id string, a host.Age
 		var opts sendOpts
 		_ = json.Unmarshal(params, &opts)
 		if host.ParsePane(a.PaneID).Kind == host.Botmux { // it takes this as its owner's: the checks of the common send (node.go) first
-			guest, room, _, _, _ := n.guestSessionInfo(id, "")
-			if err := nodekit.OwnerSendOnly(params, n.isVisitorSession(id), guest, room, errGuestAgent, errRoomRecord); err != nil {
+			guest, room, _, _, _ := n.guests(nil).Resolve(id, "")
+			if err := nodekit.OwnerSendOnly(params, n.sessionFlags().Visitor(id), guest, room, assistantguest.ErrAgent, assistantguest.ErrRoomRecord); err != nil {
 				return nil, err, true
 			}
 		}
@@ -857,11 +862,11 @@ func (o agyPaneOwner) Interrupt(ctx context.Context, _ agentexec.Binding, _ agen
 
 func (o agyPaneOwner) ApplySwitch(ctx context.Context, id string, opts sendOpts, msg paneMessage) (bool, error) {
 	_ = o.n.state.Loaded(ctx)
-	ps := o.n.pendingSwitch(id)
+	ps := o.n.switching().Pending(id)
 	if ps == nil || ps.Agent == "" {
 		return false, nil
 	}
-	return o.n.applyEngineSwitch(ctx, id, o.agent.PaneID, agyAgent, *ps, msg.Text, msg.Images, opts)
+	return o.n.switchingFor(opts).Move(ctx, id, o.agent.PaneID, agyAgent, *ps, msg.Text, len(msg.Images) > 0)
 }
 
 func (o agyPaneOwner) Modes(ctx context.Context, id string, a host.Agent, params json.RawMessage) (any, error) {
@@ -1088,7 +1093,7 @@ func (o agyWorkAgentStartOwner) baseCommand(launcher string) string {
 	return o.n.agyPaneLauncherQ(launcher, localShellQuote)
 }
 func (o agyWorkAgentStartOwner) resumeCommand(pane, resumeConv, rawCmd string) string {
-	if !uuidRe.MatchString(resumeConv) {
+	if !sessionassistant.UUIDPattern.MatchString(resumeConv) {
 		return rawCmd
 	}
 	o.n.panes.UnclearAgy(pane, resumeConv)

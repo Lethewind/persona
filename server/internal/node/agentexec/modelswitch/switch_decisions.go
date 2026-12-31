@@ -102,12 +102,3 @@ func holdsNewestCopy(copy, newest string) bool {
 	m, err := os.Stat(newest)
 	return err != nil || !m.ModTime().After(c.ModTime())
 }
-
-// SwitchTargetModel is the model and effort an engine switch gives a target session that has none: for Codex the model
-// the switch carries and the effort a fresh session gets. Another engine's session keeps what it has.
-func SwitchTargetModel(to, carried, freshEffort string) (model, effort string) {
-	if to != "codex" {
-		return "", ""
-	}
-	return carried, freshEffort
-}

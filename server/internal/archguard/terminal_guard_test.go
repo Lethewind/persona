@@ -22,8 +22,8 @@ var terminalClosers = map[string][]string{
 		"CleanResources",           // codereview: a finished review's reviewer, an internal helper (#4754 decision 3)
 		"stopContinuedAgent",       // explicit continuation of a non-terminal runtime session (SourceRuntime with !Terminal and Close, or no_terminal when non-terminal and not disallowed)
 		"retireArchived",           // the user's "Archive and close" for a runtime whose declared close needs no terminal
-		"logicalSweep",             // only recorded assistant segment identities, never ordinary coding Agents
-		"advanceLogicalSwitch",     // retired assistant source, after the target accepted its first input
+		"LogicalSweep",             // only recorded assistant segment identities, never ordinary coding Agents
+		"AdvanceLogicalSwitch",     // retired assistant source, after the target accepted its first input
 		"closeMain",                // the user's Clear context (#5095): the main chat's own headless process, never a pane (session.stop refuses assistant conversations)
 	},
 	"session.retire": {
@@ -47,9 +47,9 @@ func TestOnlyUserActionsCloseAgentTerminals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The components that ask nodes too: models (#23574), views (#23800), schedule (#23799), codereview (#24398) and
-	// sessionreview (#7891), and the main conversation (#42495).
-	for _, dir := range []string{"models", "views", "schedule", "codereview", "sessionreview", "conversation/mainchat"} {
+	// The components that ask nodes too: models (#23574), views (#23800), schedule (#23799), codereview (#24398),
+	// sessionreview (#7891), logicalhistory (#43445) and the main conversation (#42495).
+	for _, dir := range []string{"models", "views", "schedule", "codereview", "sessionreview", "logicalhistory", "conversation/mainchat"} {
 		component, err := filepath.Glob(filepath.Join("..", "assistant", dir, "*.go"))
 		if err != nil {
 			t.Fatal(err)

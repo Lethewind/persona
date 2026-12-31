@@ -4,11 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -16,6 +11,10 @@ import (
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
 )
 
 type readStore struct {
@@ -54,15 +53,15 @@ func message(seq int, role, text string) logwire.Item {
 	}}
 }
 
-type aliasWritePort struct{ WritePort }
+type aliasServices struct{ DeviceServices }
 
-func (aliasWritePort) PhysicalSameMachine(a, b string) bool {
+func (aliasServices) PhysicalSameMachine(a, b string) bool {
 	return a == b || a == "former-origin" && b == "origin"
 }
 
 func TestReadConversationPersisted(t *testing.T) {
 	base := platformtest.NewBase(t)
-	s := New(conversationReadHost{fakeHost{base}}, aliasWritePort{})
+	s := New(conversationReadHost{fakeHost{base}}, WithDeviceServices(aliasServices{}))
 	c := proto.Session{MachineID: "origin", SessionID: "logical"}
 	conv := &db.LogicalConversation{MachineID: c.MachineID, SessionID: c.SessionID, Epoch: 3, Segments: []logwire.Segment{
 		{Ordinal: 1, ID: "one", State: "retired", MachineID: "source", SessionID: "first", FrozenEnd: new(1)},
@@ -169,7 +168,7 @@ func TestReadConversationPersisted(t *testing.T) {
 
 func TestReadConversationMatchLimitAndBorrowedTurns(t *testing.T) {
 	base := platformtest.NewBase(t)
-	s := New(conversationReadHost{fakeHost{base}}, nil)
+	s := New(conversationReadHost{fakeHost{base}})
 	c := proto.Session{MachineID: "origin", SessionID: "logical"}
 	conv := &db.LogicalConversation{MachineID: c.MachineID, SessionID: c.SessionID, Epoch: 1, Segments: []logwire.Segment{
 		{Ordinal: 1, State: "active", MachineID: "source", SessionID: "current"},
@@ -227,7 +226,7 @@ func TestReadConversationMatchLimitAndBorrowedTurns(t *testing.T) {
 
 func TestReadConversationSearchWordsAndScanLimit(t *testing.T) {
 	base := platformtest.NewBase(t)
-	s := New(conversationReadHost{fakeHost{base}}, nil)
+	s := New(conversationReadHost{fakeHost{base}})
 	c := proto.Session{MachineID: "origin", SessionID: "logical"}
 	conv := &db.LogicalConversation{MachineID: c.MachineID, SessionID: c.SessionID, Segments: []logwire.Segment{
 		{Ordinal: 1, State: "active", MachineID: "source", SessionID: "current"},

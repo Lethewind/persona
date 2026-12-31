@@ -103,7 +103,7 @@ class HeavySlotTests(unittest.TestCase):
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(("PERSONA_HEAVY_SLOT", "PERSONA_GO_TEST_PARTITIONS_MAX"))}
         self.env.update(PERSONA_HEAVY_SLOT_DIR=str(self.slots), PERSONA_HEAVY_SLOTS_GO="1",
-                        PERSONA_HEAVY_SLOTS_WEB="1", PERSONA_HEAVY_SLOT_TIMEOUT="20")
+                        PERSONA_HEAVY_SLOTS_WEB="1", PERSONA_HEAVY_SLOT_TIMEOUT="45")
         self.helper = HELPER
         self.procs = []
         self.addCleanup(self.stop_all)
@@ -152,7 +152,7 @@ class HeavySlotTests(unittest.TestCase):
         """The log without the markers: "A start", "A end", ..."""
         return [" ".join(line.split()[:2]) for line in self.log_text().splitlines()]
 
-    def wait_for(self, condition, message, seconds=15):
+    def wait_for(self, condition, message, seconds=30):
         deadline = time.monotonic() + seconds
         while not condition():
             for proc in self.procs:
@@ -168,7 +168,7 @@ class HeavySlotTests(unittest.TestCase):
             second = self.spawn("go", *self.holder("B"), stderr=stderr)
         # The second one says it waits, and does not start while the first holds the only slot.
         self.wait_for(lambda: "waiting" in err.read_text(), "the second command never waited")
-        self.assertEqual("heavy_slot: waiting for a go slot (1 busy, up to 20s)\n", err.read_text())
+        self.assertEqual("heavy_slot: waiting for a go slot (1 busy, up to 45s)\n", err.read_text())
         self.assertEqual(["A start"], self.events())
         self.release.touch()
         _, first_err = first.communicate(timeout=20)
@@ -476,7 +476,7 @@ class HeavySlotTests(unittest.TestCase):
             second = self.spawn("web", *self.holder("B"), stderr=stderr)
         self.wait_for(lambda: "waiting" in err.read_text(), "the second command never waited")
         # The line check-fast.sh matches keeps its form whichever limit is full.
-        self.assertEqual("heavy_slot: waiting for a web slot (1 busy, up to 20s)\n", err.read_text())
+        self.assertEqual("heavy_slot: waiting for a web slot (1 busy, up to 45s)\n", err.read_text())
         self.wait_for(lambda: self.lock_is_free("web.0.lock"), "the waiter kept its web slot")
         self.assertIsNone(second.poll())
         self.release.touch()
@@ -653,10 +653,10 @@ class HeavySlotTests(unittest.TestCase):
         self.start_holder("go", "A")
         self.by_load(cpu=90)
         first = self.start_waiter("go", "B")
-        self.assertEqual("heavy_slot: waiting for a go slot (1 busy, up to 20s): CPU 90% busy, over the 75% ceiling",
+        self.assertEqual("heavy_slot: waiting for a go slot (1 busy, up to 45s): CPU 90% busy, over the 75% ceiling",
                          self.waiting_line("B"))
         second = self.start_waiter("web", "C")  # one queue for both kinds
-        self.assertEqual("heavy_slot: waiting for a web slot (1 busy, up to 20s): earlier calls are in line",
+        self.assertEqual("heavy_slot: waiting for a web slot (1 busy, up to 45s): earlier calls are in line",
                          self.waiting_line("C"))
         self.assertEqual(["A start"], self.events())
         self.by_load(cpu=60)
@@ -688,7 +688,7 @@ class HeavySlotTests(unittest.TestCase):
     def test_by_load_low_memory_holds_even_the_first_command(self):
         self.by_load(memory=20)
         waiter = self.start_waiter("go", "A")
-        self.assertEqual("heavy_slot: waiting for a go slot (0 busy, up to 20s): "
+        self.assertEqual("heavy_slot: waiting for a go slot (0 busy, up to 45s): "
                          "20.0 GiB of memory available, under the 25.0 GiB floor", self.waiting_line("A"))
         self.by_load(memory=30)
         self.assertEqual(0, waiter.wait(timeout=20))

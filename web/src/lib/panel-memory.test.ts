@@ -249,6 +249,29 @@ describe("moving between sessions", () => {
     expect(getPanel()).toEqual(gitA);
   });
 
+  it("keeps a remote URL preview with the Agent session that opened it and restores it on return", () => {
+    const remotePreview: Panel = {
+      kind: "preview",
+      mid: "m2",
+      sid: "",
+      cwd: "",
+      url: "https://docs.example.com/guide?q=1#top",
+      sourceMid: "m1",
+      sourceSid: "a",
+    };
+    expect(belongsTo(remotePreview, A)).toBe(true);
+    expect(belongsTo(remotePreview, B)).toBe(false);
+    show(A);
+    act(() => openPanel(remotePreview));
+    expect(getPanel()).toEqual(remotePreview);
+    show(B);
+    expect(getPanel()).toBeNull();
+    show(A);
+    expect(getPanel()).toEqual(remotePreview);
+    // The target machine and the source session are never merged into one comment key.
+    expect(getPanel()).toMatchObject({ mid: "m2", sid: "", sourceMid: "m1", sourceSid: "a" });
+  });
+
   it("brings Changes back at the same file", () => {
     show(A);
     act(() => openPanel(changesA));

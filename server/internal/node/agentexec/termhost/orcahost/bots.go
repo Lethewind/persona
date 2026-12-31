@@ -211,13 +211,13 @@ type botChatMeta struct {
 // nobodysOf are those of chats, open in Orca now, that are no bot's: Orca has just listed all chats of all its bots, ofBots, without
 // them, and has them in no workspace of a bot's. It takes a complete list, read after chats: that a chat is not in one that is not, or
 // that Orca does not have a chat open any more, says nothing.
-func nobodysOf(chats []orcaChat, ofBots map[string]bool, homes []orcaBotHome) map[string]bool {
+func nobodysOf(chats []orcaChat, ofBots map[string]proto.BotRef, homes []orcaBotHome) map[string]bool {
 	nobodys := map[string]bool{}
 	for _, c := range chats {
-		if path := c.tree.Path; path != "" && c.tree.Bot == "" && !c.tree.BotHome && !ofBots[c.orca] &&
-			!slices.ContainsFunc(homes, func(h orcaBotHome) bool { return UnderBot(path, h.folder) }) {
-			nobodys[c.orca] = true
-		}
+		// A recorded false withdraws an earlier finding. An absent chat was not checked.
+		_, ofBot := ofBots[c.orca]
+		nobodys[c.orca] = c.tree.Path != "" && c.tree.Bot == "" && !c.tree.BotHome && !ofBot &&
+			!slices.ContainsFunc(homes, func(h orcaBotHome) bool { return UnderBot(c.tree.Path, h.folder) })
 	}
 	return nobodys
 }
@@ -605,13 +605,13 @@ func (b *Bridge) readBots(ctx context.Context, chats []orcaChat, orcaOf map[stri
 	live := map[string]bool{}    // the questions waiting now, and whether a chat Persona lists can hold their card
 	waiting := map[string]bool{} // the items waiting on the owner, by the question they ask
 	read := map[string]bool{}    // the bots whose items were read
-	ofBots, complete := map[string]bool{}, true
+	ofBots, complete := map[string]proto.BotRef{}, true
 	for i := range bots {
 		bot := &bots[i]
 		botName := strings.TrimSpace(bot.Name)
 		if open, titles, untitled, all, err := b.c.BotChatTitles(ctx, bot); err == nil {
 			for _, o := range all {
-				ofBots[string(o)] = true
+				ofBots[string(o)] = proto.BotRef{ID: proto.BotID(bot.BotID), Name: botName}
 			}
 			for _, o := range open {
 				if p := personaOf[string(o)]; p != "" {
@@ -680,6 +680,7 @@ func (b *Bridge) readBots(ctx context.Context, chats []orcaChat, orcaOf map[stri
 		}
 	}
 	b.publishBotHomes(homes)
+	b.local.BotsChanged(ofBots) // the manager may have been told that one is nobody's
 	b.settleItemCards(live, read)
 	b.tellItems(bots, waiting)
 }

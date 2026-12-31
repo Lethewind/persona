@@ -151,7 +151,7 @@ func TestGoldenInboxTask(t *testing.T) {
 	b := newInbox()
 	task := prompts.InboxTask{ID: "todo_1", Title: "修登录崩溃", State: "在做", Last: "测试通过 42/42"}
 	golden(t, "inbox_judge_input.with_task", prompts.RenderInboxJudgeInput(prompts.InboxJudgeInput{Summary: "张三问修复进度",
-		Item: b.promptItem(items["dm"]), Tasks: []prompts.InboxTask{task}}))
+		Item: b.sorter.PromptItemIn(items["dm"], answerLanguage(string(b.UserLang()))), Tasks: []prompts.InboxTask{task}}))
 	golden(t, "inbox_agent.with_task", b.inboxAgentPromptFor(items["dm"], "示例用户", nil, &task, 1, time.UTC))
 }
 

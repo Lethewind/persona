@@ -51,7 +51,7 @@ func (s codexHookSource) Remotes() []doctor.HomeRemote {
 func (s codexHookSource) DefaultHome() string { return s.n.codexHome() }
 
 func (s codexHookSource) Probe(home string, deadline time.Time, read func() []string) ([]string, bool) {
-	return codexHookHomes.probe(home, deadline, read)
+	return codexHookHomes.Probe(home, deadline, read)
 }
 
 func (n *Node) fixCodexHooks(_ context.Context) (bool, error) {

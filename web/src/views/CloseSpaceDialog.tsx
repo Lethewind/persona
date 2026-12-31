@@ -136,7 +136,7 @@ export function CloseSpaceDialog({ request, onClose }: { request: SpaceCloseRequ
   </>}>
     {phase.type === "loading" && <Loading label={t("close-space.previewing")} />}
     {phase.type === "error" && <div className="space-y-2 text-label" role="alert">
-      <p className="text-danger">{phase.message}</p>
+      <p className="text-red">{phase.message}</p>
       {phase.retry && <p className="text-ink-2">{t("close-space.preview_again")}</p>}
     </div>}
     {preview && <>

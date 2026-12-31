@@ -1,6 +1,8 @@
 package record
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -59,5 +61,40 @@ func TestStartRunningCompaction(t *testing.T) {
 		if got, ok := s.stored(id); !ok || got.Cwd != want || got.Compaction == nil || got.Compaction.State != proto.CompactionRunning || !got.Compaction.StartedAt.Equal(at) {
 			t.Errorf("%s: runs in %q, want %q, compaction %+v", id, got.Cwd, want, got.Compaction)
 		}
+	}
+}
+
+// However many ends a compaction has at once, one of them is recorded, and saved once. A guest that was revoked has no
+// record to end.
+func TestFinishCompactionOnce(t *testing.T) {
+	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	running := wireRow{Launcher: "claude", Compaction: &proto.Compaction{State: proto.CompactionRunning, StartedAt: started}}
+	s := testStore(map[string]wireRow{"c": running, "guest": running})
+	var saves, ended atomic.Int32
+	s.RevokeGuest("guest", GuestMeeting, "")
+	s.Connect(func(string, Saved) { saves.Add(1) }, nil)
+	if s.FinishCompaction("guest", "failure") || saves.Load() != 0 {
+		t.Fatalf("a revoked guest's compaction was ended, %d saves", saves.Load())
+	}
+	var all sync.WaitGroup
+	start := make(chan struct{})
+	for _, failure := range []string{"", "concurrent failure"} {
+		all.Go(func() {
+			<-start
+			if s.FinishCompaction("c", failure) {
+				ended.Add(1)
+			}
+		})
+	}
+	close(start)
+	all.Wait()
+	if ended.Load() != 1 || saves.Load() != 1 {
+		t.Fatalf("%d ends, %d saves, want one of each", ended.Load(), saves.Load())
+	}
+	got, _ := s.stored("c")
+	c := got.Compaction
+	if c == nil || c.State != proto.CompactionDone && (c.State != proto.CompactionFailed || c.Error != "concurrent failure") ||
+		!c.StartedAt.Equal(started) || c.FinishedAt == nil || !c.FinishedAt.After(started) {
+		t.Fatalf("the record is %+v", c)
 	}
 }

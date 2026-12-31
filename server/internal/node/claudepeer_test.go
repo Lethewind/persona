@@ -266,6 +266,7 @@ func TestOutsideClaudeStatesBypassOnlyForTheOwner(t *testing.T) {
 	if h := envelopeHead(t, inbox, 0); h != owner {
 		t.Errorf("the owner's message to a bypass session: %q", h)
 	}
+	shortPeerWait(t, 500*time.Millisecond) // the next ones are held: each waits all of it
 	for i, params := range []map[string]any{
 		{"text": "a worker's report"},
 		{"text": "claims bypass", "from_mode": "bypass"},
@@ -284,6 +285,7 @@ func TestOutsideClaudeStatesBypassOnlyForTheOwner(t *testing.T) {
 	if h := envelopeHead(t, inbox, 6); h != bare || refusalCode(err) != peerHeld {
 		t.Errorf("unmarked Stop: %q, %v", h, err)
 	}
+	shortPeerWait(t, 2*time.Second)
 	_, err = request(t, n, nodeproto.OwnerInterrupt, map[string]any{"session_id": sidA})
 	if h := envelopeHead(t, inbox, 7); h != owner || err != nil {
 		t.Errorf("owner Stop: %q, %v", h, err)

@@ -90,7 +90,7 @@ func TestPublicRecommendationProjectsWebSecondaryPages(t *testing.T) {
 			core/inbox.history=pinned core/inbox.history-refresh=pinned core/inbox.selection-actions=pinned`, ""},
 		{"core/overview.header", "core/overview.follow-all=pinned", ""},
 		{"core/tasks.board-toolbar", "core/tasks.board-find=pinned core/tasks.open-detail=pinned module/task-workspace/board-mode=hidden module/task-workspace/panorama=hidden", ""},
-		{"core/tasks.direction-okr", "module/task-workspace/direction-okr=pinned module/task-workspace/direction-okr-collection=hidden", ""},
+		{"core/tasks.direction-okr", "module/task-workspace/direction-okr=pinned", ""},
 		{"core/tasks.detail-toolbar", `
 			core/tasks.split=hidden core/tasks.merge=hidden core/tasks.parent=hidden
 			core/tasks.subtask=hidden core/tasks.trace=hidden core/tasks.add-gate=hidden

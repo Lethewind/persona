@@ -74,7 +74,48 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
+// checkedOutput stops at the first failed write, even for multi-line reports.
+type checkedOutput struct {
+	dst io.Writer
+	err error
+}
+
+func (w *checkedOutput) Write(p []byte) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.dst.Write(p)
+	return w.record(n, len(p), err)
+}
+
+// Preserve the string write path for large Markdown documents.
+func (w *checkedOutput) WriteString(s string) (int, error) {
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := io.WriteString(w.dst, s)
+	return w.record(n, len(s), err)
+}
+
+func (w *checkedOutput) record(n, want int, err error) (int, error) {
+	if n < want && err == nil {
+		err = io.ErrShortWrite
+	}
+	w.err = err
+	return n, err
+}
+
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	out := &checkedOutput{dst: stdout}
+	code := runCLI(args, stdin, out, stderr)
+	if out.err != nil {
+		fmt.Fprintf(stderr, "voicelint: write stdout: %v\n", out.err)
+		return 1
+	}
+	return code
+}
+
+func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("voicelint", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 

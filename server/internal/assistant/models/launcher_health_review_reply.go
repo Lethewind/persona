@@ -11,7 +11,7 @@ import (
 )
 
 // captureTerminalReviewReplies runs before a new block's CheckedAt is stamped. Only stopped rows can establish
-// the reply that was already visible at the block; a working row's temporary text cannot.
+// the reply already visible at the block, even when the node has yet to report a start time.
 func (c *Component) captureTerminalReviewReplies(ctx context.Context, machine, launcher string) map[string]terminalReviewReply {
 	var rows []proto.Session
 	if c.host.DeviceLayer() != nil {
@@ -24,7 +24,7 @@ func (c *Component) captureTerminalReviewReplies(ctx context.Context, machine, l
 	out := make(map[string]terminalReviewReply)
 	for i := range rows {
 		row := &rows[i]
-		if row.Launcher != launcher || row.SessionID == "" || row.StartedAt().IsZero() ||
+		if row.Launcher != launcher || row.SessionID == "" ||
 			row.Status != proto.StatusDone && row.Status != proto.StatusIdle {
 			continue
 		}

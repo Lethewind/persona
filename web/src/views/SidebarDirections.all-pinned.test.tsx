@@ -111,8 +111,11 @@ describe("Sidebar pinned directions completeness (>= 9 unarchived directions)", 
     root = createRoot(host);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     act(() => root.unmount());
+    // Settle any dynamic imports triggered by WebSocket hello (e.g. ./read-setting) before unstubbing fetch so
+    // they cannot fire late /api/v1/read-settings calls into a subsequent controlled-mode test's fetch spy.
+    await act(async () => { await vi.dynamicImportSettled(); });
     host.remove();
     reset();
     resetDirectionNames();

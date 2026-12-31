@@ -355,8 +355,9 @@ class AssistantDrawerShotsTest {
         rule.onNodeWithContentDescription("加载中").assertExists()
     }
 
-    // #6230, #6626: one spinning activity mark. A lead whose own conversation is idle while something under it runs (the
-    // tree's `running`) spins in every style, with no 「在做 N」 beside it; a lead with nothing running keeps its quiet row.
+    // #6230, #6626, #51729: Scheme A activity mark. A lead whose own conversation is idle while something under it runs
+    // (the tree's `running`) renders the neutral background-running waveform in every style, with no 「在做 N」 beside it;
+    // a lead with nothing running keeps its quiet row.
     @Test fun anIdleLeadWithAgentsWorkingSpins() {
         var style by mutableStateOf(AppStyle.Glass)
         val idleLead = Session(machineId = "hub", sessionId = "l9", title = "1110 | 探索 | 基建", status = "idle",
@@ -376,8 +377,10 @@ class AssistantDrawerShotsTest {
         for (s in AppStyle.entries) {
             style = s
             androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
-            // the spinner is the only element carrying the loading content description (JSpinner), one for this lead
-            rule.onNodeWithContentDescription("加载中").assertExists()
+            // Scheme A (#51729): idle lead with running children renders JBackgroundRunningMark ("进行中（后台）"),
+            // distinct from foreground reply JSpinner ("加载中").
+            rule.onNodeWithContentDescription("进行中（后台）", useUnmergedTree = true).assertExists()
+            rule.onAllNodesWithContentDescription("加载中", useUnmergedTree = true).assertCountEquals(0)
             capture("drawer-lead-working-spin-${s.name.lowercase()}-light")
         }
     }
@@ -571,7 +574,8 @@ class AssistantDrawerShotsTest {
         rule.onNodeWithText("待处理 1").assertExists()
         rule.onNodeWithText("待处理 2").assertExists()
         rule.onNodeWithText("待处理 3").assertExists()
-        rule.onNodeWithContentDescription("加载中").assertExists()
+        // Scheme A (#51729): running external direction (`dir-bound`) renders the neutral background-running waveform.
+        rule.onNodeWithContentDescription("进行中（后台）", useUnmergedTree = true).assertExists()
         rule.onNodeWithText("dir-unknown", substring = true).assertDoesNotExist()
         rule.onNodeWithText(outsideTarget.machineId, substring = true).assertDoesNotExist()
         rule.onNodeWithText(outsideTarget.sessionId, substring = true).assertDoesNotExist()

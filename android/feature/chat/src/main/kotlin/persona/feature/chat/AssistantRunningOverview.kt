@@ -58,6 +58,7 @@ import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.naturalWaitSummary
+import persona.core.designsystem.rowPadding
 import persona.core.domain.tasks.BackgroundWork
 import persona.core.domain.tasks.QueuedRunningTask
 import persona.core.domain.tasks.RunningEntry
@@ -911,17 +912,23 @@ internal fun RowStepsBody(
     onOpenTask: (Todo) -> Unit,
     onOpenAgent: (SessionKey) -> Unit,
     modifier: Modifier = Modifier,
+    leadingAvatarSlot: Boolean = false,
 ) {
     val planItems = if (steps.steps.isEmpty()) steps.planItems else emptyList()
     val shownOriginal = steps.original?.takeUnless { raw ->
         planItems.any { it.status == RowPlanStepStatus.InProgress && it.text == raw }
+    }
+    val startIndent = if (leadingAvatarSlot) {
+        rowPadding + Tokens.Size.wellXS + Tokens.Space.m
+    } else {
+        Tokens.Space.xxl + Tokens.Space.s
     }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .testTag("assistant-row-steps-${todo.id}")
             .padding(
-                start = Tokens.Space.xxl + Tokens.Space.s,
+                start = startIndent,
                 end = Tokens.Space.m,
                 bottom = Tokens.Space.s,
             ),

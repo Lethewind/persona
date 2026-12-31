@@ -34,7 +34,7 @@ class RuntimesParallelTests(unittest.TestCase):
         (tmp / "scripts/ci").mkdir(parents=True)
         (tmp / "sdk/ts").mkdir(parents=True)
         (tmp / "bin").mkdir()
-        for name in ("runtimes.sh", "common.sh", "run.py"):
+        for name in ("runtimes.sh", "common.sh", "run.py", "node-test-shard-hook.mjs"):
             shutil.copyfile(ROOT / "scripts/ci" / name, tmp / "scripts/ci" / name)
         (tmp / "scripts/ci/opencode-contract.mjs").write_text(
             'import fs from "node:fs";\n'
@@ -234,6 +234,52 @@ exec {real_node!r} "$@"
             self.assertEqual(sorted(seen_agy_files), expected_agy)
             self.assertEqual(len(seen_agy_files), len(set(seen_agy_files)))
 
+    def test_node_test_shard_hook_partitions_target_file_disjointly(self):
+        with tempfile.TemporaryDirectory(prefix="persona-node-hook-") as tmp_str:
+            tmp = Path(tmp_str)
+            hook = ROOT / "scripts/ci/node-test-shard-hook.mjs"
+            target = tmp / "queue-handoff.test.js"
+            other = tmp / "other.test.js"
+            target.write_text(
+                "import { test } from 'node:test'\n"
+                "for (const i of [1, 2, 3, 4, 5, 6, 7]) {\n"
+                "  test(`qh-${i}`, () => { console.log(`RAN_QH_${i}`) })\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            other.write_text(
+                "import { test } from 'node:test'\n"
+                "test('other-1', () => { console.log('RAN_OTHER_1') })\n",
+                encoding="utf-8",
+            )
+            seen = []
+            for idx in (1, 2, 3):
+                env = dict(
+                    os.environ,
+                    PERSONA_NODE_TEST_SPLIT_FILE="queue-handoff.test.js",
+                    PERSONA_NODE_TEST_SPLIT_SHARD=f"{idx}/3",
+                )
+                proc = subprocess.run(
+                    ["node", "--import", str(hook), "--test", str(target), str(other)],
+                    cwd=tmp,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                # Non-target file runs in full on every invocation (TAP prefixes console.log with `# `).
+                self.assertIn("RAN_OTHER_1", proc.stdout)
+                shard_ran = [
+                    line.lstrip("# ").strip()
+                    for line in proc.stdout.splitlines()
+                    if line.lstrip("# ").strip().startswith("RAN_QH_")
+                ]
+                self.assertTrue(shard_ran, proc.stdout)
+                seen.extend(shard_ran)
+            self.assertEqual(sorted(seen), [f"RAN_QH_{i}" for i in range(1, 8)])
+            self.assertEqual(len(seen), len(set(seen)))
+
     def test_opencode_contract_rejects_unknown_version_and_invalid_shard(self):
         script = ROOT / "scripts/ci/opencode-contract.mjs"
         for bad_args, needle in (
@@ -385,6 +431,38 @@ class ServerBuildSubLanesTests(unittest.TestCase):
             self.assertEqual(test_cmd[test_cmd.index("-p") + 1], str(smb.DEFAULT_SINGLE_MODULE_OVERLAP_GO_PROCS))
             self.assertIn("-ldflags=-w", test_cmd)
 
+    def test_module_build_phase_split_runs_only_requested_step_with_phase_procs(self):
+        with tempfile.TemporaryDirectory(prefix="persona-smb-phase-") as tmp_str:
+            root = Path(tmp_str)
+            server_dir = root / "server"
+            for mod in ("alpha", "beta"):
+                p = server_dir / "internal/modules" / mod / "module.json"
+                p.parent.mkdir(parents=True)
+                p.write_text("{}", encoding="utf-8")
+
+            seen = []
+
+            def fake_run(cmd, cwd=None, stdout=None, stderr=None, text=None, env=None):
+                seen.append(cmd)
+                return mock.Mock(returncode=0, stdout="ok\n")
+
+            prev_cwd = os.getcwd()
+            os.chdir(root)
+            try:
+                clean_env = {k: v for k, v in os.environ.items() if not k.startswith("CI_SERVER_MODULE_")}
+                with mock.patch.object(smb.subprocess, "run", side_effect=fake_run), \
+                        mock.patch.dict(os.environ, clean_env, clear=True):
+                    self.assertEqual(smb.main(["--shard", "1/2", "--phase", "build", "--skip-archguard"]), 0)
+                    self.assertEqual(smb.main(["--shard", "1/2", "--phase", "test", "--skip-archguard"]), 0)
+            finally:
+                os.chdir(prev_cwd)
+
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(seen[0][:2], ["go", "build"])
+            self.assertEqual(seen[0][seen[0].index("-p") + 1], str(smb.DEFAULT_PHASE_GO_PROCS))
+            self.assertEqual(seen[1][:2], ["go", "test"])
+            self.assertEqual(seen[1][seen[1].index("-p") + 1], str(smb.DEFAULT_PHASE_GO_PROCS))
+
     def test_module_build_cli_shard_and_archguard_only_modes(self):
         with tempfile.TemporaryDirectory(prefix="persona-smb-shard-") as tmp_str:
             root = Path(tmp_str)
@@ -464,26 +542,29 @@ class ServerBuildSubLanesTests(unittest.TestCase):
             self.assertEqual(sorted(split_rows), sorted(full_non_module))
             self.assertEqual(len({row[0] for row in split_rows}), len(split_rows))
 
-            for idx in range(1, 4):
+            for idx in range(1, 7):
                 vet_rows = trace(f"build-vet-{idx}")
                 self.assertEqual(len(vet_rows), 1)
-                self.assertEqual(vet_rows[0][0], f"Server vet ({idx}/3)")
-                self.assertIn(f"server-vet.py --shard {idx}/3", vet_rows[0][2])
+                self.assertEqual(vet_rows[0][0], f"Server vet ({idx}/6)")
+                self.assertIn(f"server-vet.py --shard {idx}/6", vet_rows[0][2])
 
             win_build_rows = trace("build-windows")
             self.assertEqual(len(win_build_rows), 1)
             self.assertEqual(win_build_rows[0][0], "Windows node build")
             self.assertIn("GOOS=windows GOARCH=amd64 go build -ldflags=-w ./...", win_build_rows[0][2])
-            for idx in range(1, 4):
+            for idx in range(1, 7):
                 wvet_rows = trace(f"build-windows-vet-{idx}")
                 self.assertEqual(len(wvet_rows), 1)
-                self.assertEqual(wvet_rows[0][0], f"Windows node vet ({idx}/3)")
-                self.assertIn(f"server-vet.py --goos windows --goarch amd64 --shard {idx}/3", wvet_rows[0][2])
+                self.assertEqual(wvet_rows[0][0], f"Windows node vet ({idx}/6)")
+                self.assertIn(f"server-vet.py --goos windows --goarch amd64 --shard {idx}/6", wvet_rows[0][2])
 
             for idx in range(1, 11):
                 mod_rows = trace(f"build-modules-{idx}")
                 self.assertEqual(len(mod_rows), 1)
-                self.assertIn(f"--shard {idx}/10 --skip-archguard", mod_rows[0][2])
+                self.assertIn(f"--shard {idx}/10 --phase build --skip-archguard", mod_rows[0][2])
+                mod_test_rows = trace(f"build-modules-test-{idx}")
+                self.assertEqual(len(mod_test_rows), 1)
+                self.assertIn(f"--shard {idx}/10 --phase test --skip-archguard", mod_test_rows[0][2])
             arch_rows = trace("build-archguard")
             self.assertEqual(len(arch_rows), 1)
             self.assertIn("--archguard-only", arch_rows[0][2])
@@ -542,6 +623,9 @@ class ServerBuildSubLanesTests(unittest.TestCase):
         text = (ROOT / "scripts/ci/core-install.py").read_text(encoding="utf-8")
         self.assertIn("concurrent.futures.ThreadPoolExecutor", text)
         self.assertIn('*(f"./cmd/{program}" for program in PROGRAMS)', text)
+        self.assertIn("warm shared Go package exports", text)
+        self.assertIn("_default_gzip_level", text)
+        self.assertIn("_gzip_file", text)
         self.assertIn("prepare_containers", text)
         self.assertIn("core_edition.sh", text)
         self.assertIn("_make_work_dir", text)
@@ -549,6 +633,23 @@ class ServerBuildSubLanesTests(unittest.TestCase):
         self.assertIn("run_full_install_and_checks", text)
         self.assertIn("client_ip=core.ip", text)
         self.assertIn("client_ip=full.ip", text)
+
+    def test_core_install_stored_gzip_writes_valid_rfc1952_stream(self):
+        import gzip
+        spec = importlib.util.spec_from_file_location("core_install_gzip_test", ROOT / "scripts/ci/core-install.py")
+        ci_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ci_mod)
+        with tempfile.TemporaryDirectory(prefix="persona-core-gz-") as tmp_str:
+            src = Path(tmp_str) / "sample-bin"
+            payload = b"persona-core-install-stored-gzip-payload" * 1024
+            src.write_bytes(payload)
+            ci_mod._gzip_file(src, "-0")
+            gz_path = Path(str(src) + ".gz")
+            self.assertTrue(gz_path.exists())
+            with gzip.open(gz_path, "rb") as f:
+                self.assertEqual(f.read(), payload)
+            with mock.patch.dict(os.environ, {"PERSONA_CI_GZIP_LEVEL": "-9"}):
+                self.assertEqual(ci_mod._default_gzip_level(Path(tmp_str)), "-9")
 
     def test_server_vet_lpt_partition_covers_every_package_disjointly(self):
         spec = importlib.util.spec_from_file_location("server_vet_under_test", ROOT / "scripts/ci/server-vet.py")
@@ -563,16 +664,17 @@ class ServerBuildSubLanesTests(unittest.TestCase):
             '{"ImportPath":"example/e","GoFiles":["e1.go","e2.go","e3.go","e4.go","e5.go"]}\n'
         )
         pkgs = sv.parse_go_list_json(stream)
-        self.assertEqual(dict(pkgs), {"example/a": 3, "example/b": 4, "example/c": 1, "example/d": 2, "example/e": 5})
+        # Weight = src + 2*test so test-heavy packages (which miss the build-only cache) spread evenly.
+        self.assertEqual(dict(pkgs), {"example/a": 4, "example/b": 7, "example/c": 1, "example/d": 2, "example/e": 5})
 
         buckets = sv.partition_packages(pkgs, 3)
         self.assertEqual(len(buckets), 3)
         flat = [p for b in buckets for p in b]
         self.assertEqual(sorted(flat), ["example/a", "example/b", "example/c", "example/d", "example/e"])
         self.assertEqual(len(flat), len(set(flat)))
-        # LPT assigns weights 5, 4, 3 to buckets 0, 1, 2; then 2 -> bucket 2 (load 5), 1 -> bucket 1 (load 5).
+        # LPT assigns weights 7, 5, 4 -> buckets 0, 1, 2; then 2 -> bucket 2 (6), 1 -> bucket 1 (6).
         weights = dict(pkgs)
-        self.assertEqual([sum(weights[p] for p in b) for b in buckets], [5, 5, 5])
+        self.assertEqual([sum(weights[p] for p in b) for b in buckets], [7, 6, 6])
         # Determinism check.
         self.assertEqual(buckets, sv.partition_packages(list(reversed(pkgs)), 3))
 
@@ -599,6 +701,14 @@ class ServerBuildSubLanesTests(unittest.TestCase):
         self.assertEqual(site.since(0, client_ip="172.18.0.3"), ["/dl/core-personad-linux-amd64.gz", "/dl/core-SHA256SUMS"])
         self.assertEqual(site.since(0, client_ip="172.18.0.4"), ["/dl/personad-linux-amd64.gz", "/dl/SHA256SUMS"])
         self.assertEqual(len(site.since(0)), 4)
+        self.assertEqual(
+            ci_mod.full_names(["/dl/core-latest.json", "/dl/android.json", "/dl/core-SHA256SUMS"]),
+            [],
+        )
+        self.assertEqual(
+            ci_mod.full_names(["/dl/android.json", "/dl/personad-linux-amd64.gz"]),
+            ["/dl/personad-linux-amd64.gz"],
+        )
 
     def test_core_smoke_and_samples_skip_dwarf_and_overlap_postgres(self):
         smoke_text = (ROOT / "scripts/ci/core-only-smoke.py").read_text(encoding="utf-8")

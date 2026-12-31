@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/source"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -50,7 +51,7 @@ func TestInboxSaysWhichMailAccountCouldNotBeRead(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatalf("the account that could not be read lost its mail: %d items", len(items))
 	}
-	want := InboxTriageSource{Source: "mail:acc-work", Name: "work@example.com", State: "ok", ReadError: assistantwire.ReadTimeout,
+	want := assist.TriageSource{Source: "mail:acc-work", Name: "work@example.com", State: "ok", ReadError: assistantwire.ReadTimeout,
 		ReadReason: i18n.T(h.Service.lang(context.Background()), "assistant-inbox_admit.read_mail_timeout")}
 	if len(tr.Sources) != 1 || tr.Sources[0] != want || tr.State != "ok" || tr.Waiting != 0 {
 		t.Fatalf("triage after a mail account could not be read: %+v, want the source %+v", tr, want)
@@ -87,7 +88,7 @@ func TestInboxMailAccountReadCodes(t *testing.T) {
 			`{"id":"acc-work","email":"work@example.com","read_error":"a_code_from_a_newer_hub"}]}}`)
 	}
 	_, tr := inboxTriageOf(t, h)
-	want := []InboxTriageSource{
+	want := []assist.TriageSource{
 		{Source: "mail:acc-me", Name: "me@example.com", State: "ok", ReadError: assistantwire.ReadLoginRefused,
 			ReadReason: i18n.T(l, "assistant-inbox_admit.read_login_refused")},
 		{Source: "mail:acc-work", Name: "work@example.com", State: "ok", ReadError: assistantwire.ReadFailed,

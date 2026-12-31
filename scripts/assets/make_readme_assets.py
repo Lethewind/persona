@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
-"""The README's pictures in docs/assets/readme/: banner, badges, and the moving hero.
+"""Generate Persona demo hero recordings and optional SVG artwork outside docs/.
 
-  python3 scripts/assets/make_readme_assets.py svg                  # banners (both languages) and badges
+  python3 scripts/assets/make_readme_assets.py svg [--out <dir>]
   python3 scripts/assets/make_readme_assets.py shoot <new-dir> --app <Debug.app> --udid <dedicated-simulator>
-  python3 scripts/assets/make_readme_assets.py hero <dir> [zh-CN]   # keeps the existing flat-directory language form
-  python3 scripts/assets/make_readme_assets.py all <new-dir> --app <Debug.app> --udid <dedicated-simulator>
+  python3 scripts/assets/make_readme_assets.py hero <dir> [zh-CN] [--out <dir>]
+  python3 scripts/assets/make_readme_assets.py all <new-dir> --app <Debug.app> --udid <dedicated-simulator> [--out <dir>]
+
+Generated files default to a temporary output directory outside the repository so no images are written under docs/.
+Pass --out <dir> (for example, to feed `scripts/assets/make_site_assets.py --recording-dir <dir> recording` or to upload
+external media).
 
 `svg` puts the app icon's own picture (AppIcon.appiconset) in the banner; it needs Pillow. `shoot` drives a DEBUG
 build on an owned, booted stock simulator named Persona README, using language-specific synthetic data in temporary
@@ -36,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from readme_demo import COPY, MAIN, PLAN, TESTS, WIDGET, dataset
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-OUT = os.path.join(ROOT, "docs/assets/readme")
+OUT = os.path.join(tempfile.gettempdir(), "persona-readme-assets")
 APP_ICON = os.path.join(ROOT, "apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset")
 
 # Quiet, near-neutral grounds with a faint warm glow from the app icon (scripts/assets/make_icon.py).
@@ -50,11 +54,13 @@ SERIF = "Georgia, 'Times New Roman', serif"
 SERIF_CJK = "'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', STSong, SimSun, serif"
 
 
-def write(name, text):
-    os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, name), "w", encoding="utf-8") as f:
+def write(name, text, out_dir=None):
+    target_dir = out_dir or OUT
+    os.makedirs(target_dir, exist_ok=True)
+    target = os.path.join(target_dir, name)
+    with open(target, "w", encoding="utf-8") as f:
         f.write(text)
-    print(Path(os.path.relpath(os.path.join(OUT, name), ROOT)).as_posix())
+    print(Path(target).as_posix())
 
 
 def app_icon(theme, px=320):
@@ -166,12 +172,12 @@ def badge(kind, product):
 '''
 
 
-def cmd_svg():
+def cmd_svg(out_dir=None):
     for theme in THEMES:
         for lang, suffix in LANGS.items():
-            write(f"banner-{theme}{suffix}.svg", banner(theme, lang))
+            write(f"banner-{theme}{suffix}.svg", banner(theme, lang), out_dir=out_dir)
     for name, kind, product in BADGES:
-        write(f"badge-{name}.svg", badge(kind, product))
+        write(f"badge-{name}.svg", badge(kind, product), out_dir=out_dir)
 
 # ---------------------------------------------------------------- shoot (simulator, demo mode)
 
@@ -361,7 +367,7 @@ BEZEL = 12
 SCREEN_RADIUS = 55 * 3 / 1206  # the display's corner (55 pt on a 402 pt wide phone), per pixel of screen width
 
 
-def hero(shots, theme, frames_dir, suffix=""):
+def hero(shots, theme, frames_dir, suffix="", out_dir=None):
     from PIL import Image, ImageDraw, ImageFilter
 
     t = THEMES[theme]
@@ -438,18 +444,23 @@ def hero(shots, theme, frames_dir, suffix=""):
         out = Image.new("RGBA", f.size, (0, 0, 0, 0))
         out.paste(f, (0, 0), corner)
         frames.append(out)
-    path = os.path.join(OUT, f"hero-{theme}{suffix}.webp")
+    target_dir = out_dir or OUT
+    os.makedirs(target_dir, exist_ok=True)
+    path = os.path.join(target_dir, f"hero-{theme}{suffix}.webp")
     frames[0].save(path, save_all=True, append_images=frames[1:], duration=round(1000 / FPS), loop=0,
                    quality=72, method=6, minimize_size=True)
-    print(f"{Path(os.path.relpath(path, ROOT)).as_posix()}: {len(frames)} frames, {os.path.getsize(path) / 1e6:.2f} MB")
+    print(f"{Path(path).as_posix()}: {len(frames)} frames, {os.path.getsize(path) / 1e6:.2f} MB")
 
 
-def cmd_hero(shots, lang="en"):
+def cmd_hero(shots, lang="en", out_dir=None):
     if lang not in LANGS:
         raise SystemExit(f"hero: language must be one of {', '.join(LANGS)}")
     with tempfile.TemporaryDirectory() as tmp:
         for theme in THEMES:
-            hero(shots, theme, tmp, LANGS[lang])
+            if out_dir is None:
+                hero(shots, theme, tmp, LANGS[lang])
+            else:
+                hero(shots, theme, tmp, LANGS[lang], out_dir=out_dir)
 
 
 def main():
@@ -458,34 +469,39 @@ def main():
     parser.add_argument("directory", nargs="?")
     parser.add_argument("hero_language", nargs="?", choices=tuple(LANGS))
     parser.add_argument("--language", choices=("both", *LANGS))
+    parser.add_argument("--out", help="Output directory for generated assets (defaults to a temp directory outside docs/)")
     parser.add_argument("--app", help="Simulator DEBUG .app; only an isolated copy receives the fixture")
     parser.add_argument("--udid", help="Your booted, dedicated Persona README simulator")
     parser.add_argument("--bundle", help="Bundle identifier when selecting an installed DEBUG app")
     parser.add_argument("--port", type=int, help="Free local Runtime CLI port (default: 18958)")
     args = parser.parse_args()
     if args.command == "svg":
-        cmd_svg()
+        if args.out is None:
+            cmd_svg()
+        else:
+            cmd_svg(out_dir=args.out)
         return
     if not args.directory:
         parser.error("shoot, hero and all need a directory")
     if args.hero_language and args.command != "hero":
         parser.error("the positional language belongs to hero; use --language for capture")
     languages = tuple(LANGS) if args.language in (None, "both") else (args.language,)
+    hero_kwargs = {} if args.out is None else {"out_dir": args.out}
     try:
         if args.command in ("shoot", "all"):
             cmd_shoot(args.directory, languages=languages, app=args.app, udid=args.udid, bundle=args.bundle, port=args.port)
         if args.command == "all":
             for language in languages:
-                cmd_hero(os.path.join(args.directory, language), language)
+                cmd_hero(os.path.join(args.directory, language), language, **hero_kwargs)
         elif args.command == "hero":
             language = args.hero_language or (args.language if args.language != "both" else None)
             if language:
-                cmd_hero(args.directory, language)
+                cmd_hero(args.directory, language, **hero_kwargs)
             elif all((Path(args.directory) / name).is_dir() for name in LANGS):
                 for name in LANGS:
-                    cmd_hero(os.path.join(args.directory, name), name)
+                    cmd_hero(os.path.join(args.directory, name), name, **hero_kwargs)
             else:
-                cmd_hero(args.directory)
+                cmd_hero(args.directory, **hero_kwargs)
     except subprocess.CalledProcessError:
         raise SystemExit("README media command failed; command arguments and tokens are not printed") from None
     print("README media complete", flush=True)

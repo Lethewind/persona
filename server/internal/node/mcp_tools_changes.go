@@ -17,7 +17,7 @@ import (
 // message and on the first idle send after a compaction. Any other send keeps the process and the list it has.
 // opening is the record whose list the process advertises, nil when it has none. checked is false when the hub did not answer.
 func (n *Node) staleCatalog(ctx context.Context, p *nodeassistant.Process, opening *record.OpeningRecord) (stale, checked bool) {
-	return localext.Stale(ctx, n.discoverMCP, n.guestMCPSessionID(p.ID()), p.StartedWith().Cwd, p.StartedWith().ToolSet, p.StartedWith().Guest, func() string {
+	return localext.Stale(ctx, n.discoverMCP, n.guests(nil).MCPSessionID(p.ID()), p.StartedWith().Cwd, p.StartedWith().ToolSet, p.StartedWith().Guest, func() string {
 		return opening.ListDigest(p.StartupCatalog())
 	})
 }
@@ -25,7 +25,7 @@ func (n *Node) staleCatalog(ctx context.Context, p *nodeassistant.Process, openi
 // Every launch, including retries and cold compactions, starts with a fresh snapshot.
 // No predecessor still owns the session when the launch path reaches this point.
 func (n *Node) launchCatalog(ctx context.Context, id, cwd, set string, guest, claudePrewarm bool) string {
-	return localext.ProbePrepareAndWarm(ctx, &n.toolVisibility, n.discoverMCP, n.guestMCPSessionID(id), id, cwd, set, guest, func() {
+	return localext.ProbePrepareAndWarm(ctx, &n.toolVisibility, n.discoverMCP, n.guests(nil).MCPSessionID(id), id, cwd, set, guest, func() {
 		if claudePrewarm && !guest {
 			n.prewarmMCPDiscovery(id, true, localext.ClaudePrewarmQuery(id, cwd, set))
 		}
@@ -75,7 +75,7 @@ func (n *Node) offerOpeningTools(ctx context.Context, c net.Conn, req sockReques
 	}
 	id, assistant, rt := n.mcpSession(c, req)
 	id = n.canonicalAssistantSession(id)
-	guest, _, _, _, _ := n.guestSessionInfo(id, "")
+	guest, _, _, _, _ := n.guests(nil).Resolve(id, "")
 	if guest || !assistant || rt != nil && (n.runtimeCallerImpersonates(c, rt, id) || n.runtimeCallerImpersonates(c, rt, req.SessionID)) {
 		return reply
 	}

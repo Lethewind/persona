@@ -1891,6 +1891,33 @@ describe("covered and superseded hand-offs (#21809)", () => {
     expect(cards()[2]!.querySelector("[data-handoff-prerequisites]")).toBeNull();
   });
 
+  it.each([false, true])("follows the running summary after startup (completed prerequisite: %s)", async (after) => {
+    const id = "todo_build";
+    const title = "Build the example";
+    const plan: TaskPlan = { id: "plan-build", state: "started", created_at: at, conversation, tasks: [{
+      title, prompt: "Build", machine: agent.machine_id, cwd: agent.cwd, todo_id: id,
+      ...(after ? { after: ["todo_prepare"], prerequisites: [{ todo_id: "todo_prepare", title: "Prepare", done: true }] } : {}),
+    }] };
+    getFeedState().plans[plan.id] = plan;
+    const row = (running: boolean): Todo => ({
+      id, title, origin: conversation, plan_id: plan.id, created_at: at,
+      updated_at: running ? "2026-11-10T08:00:05Z" : at,
+      phase: "working",
+      ...(after ? { prerequisites: [{ todo_id: "todo_prepare", title: "Prepare", done: true }] } : {}),
+      working: running ? { reason: "running" } : { reason: "starting", since: at },
+    });
+    const item: FeedItem = { id: "ev-build", conversation, at, kind: "plan", ref: plan.id };
+    await show(item, [row(false)], []);
+    expect(getState().todos.find((r) => r.id === id)?.working?.reason).toBe("starting");
+    expect(cards()[0]?.textContent).toContain(t("assistant-tasks.starting_agent"));
+    await show(item, [row(true)], []);
+    const updated = getState().todos.find((r) => r.id === id);
+    expect(updated?.working?.reason).toBe("running");
+    expect(updated?.agents).toBeUndefined();
+    expect(cards()[0]?.textContent).not.toContain(t("assistant-tasks.starting_agent"));
+    expect(cards()[0]?.querySelector('[data-handoff-state="working"]')).not.toBeNull();
+  });
+
   it("renders waiting on prerequisites from plan data before todos load and truncates 4+ prerequisite titles with a full tooltip", async () => {
     const plan: TaskPlan = {
       id: "plan-many-prereqs",

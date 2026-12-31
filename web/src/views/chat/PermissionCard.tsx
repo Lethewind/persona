@@ -456,9 +456,15 @@ function MessagePreviewBlock({ ix, editedBody }: { ix: Interaction; editedBody?:
   if (!review) return null;
   const target = preview?.target_name?.trim() || preview?.target_id?.trim() || "";
   const mentions = (preview?.mentions ?? []).filter((m) => m.trim());
-  // After an edit the collapsed body shows the draft that will actually be submitted.
-  const body = editedBody ?? review.body;
-  const hasContent = Boolean(target || mentions.length || review.subject || review.attachments.length || body || review.blocked);
+  const replyPreview = preview?.reply_preview?.trim() || preview?.reply_to?.trim() || "";
+  // After an edit the collapsed body shows the draft that will actually be submitted; a blank edit falls back.
+  const edited = editedBody?.trim() ? editedBody : null;
+  const body = edited ?? review.body;
+  const hasContent = Boolean(target || mentions.length || review.subject || replyPreview || review.attachments.length || body || review.blocked);
+  const truncationReason = review.truncationReason ?? t("approval-action.message_preview_truncated_reason_unknown");
+  const truncationNotice = review.originalRunes !== null
+    ? t("approval-action.message_preview_truncated_meta", { reason: truncationReason, original: review.originalRunes })
+    : t("approval-action.message_preview_truncated_meta_unknown_length", { reason: truncationReason });
   if (!hasContent) return null;
   return (
     <div data-message-preview="" className="flex min-w-0 flex-col gap-1.5 rounded-control bg-inset px-2.5 py-2 shadow-hairline">
@@ -482,6 +488,12 @@ function MessagePreviewBlock({ ix, editedBody }: { ix: Interaction; editedBody?:
           <span className="min-w-0 break-words font-medium text-ink">{review.subject}</span>
         </p>
       )}
+      {replyPreview && (
+        <p data-message-preview-reply="" className="flex min-w-0 items-baseline gap-1.5 text-label text-ink-2">
+          <span className="shrink-0 text-submeta font-medium text-ink-3">{t("approval-action.message_preview_reply")}</span>
+          <span className="min-w-0 break-words text-ink">{replyPreview}</span>
+        </p>
+      )}
       {review.attachments.length > 0 && (
         <div data-message-preview-attachments="" className="flex min-w-0 flex-col gap-1">
           <span className="text-submeta font-medium text-ink-3">{t("approval-action.message_preview_attachments")}</span>
@@ -503,6 +515,14 @@ function MessagePreviewBlock({ ix, editedBody }: { ix: Interaction; editedBody?:
         <p data-message-preview-blocked="" data-message-preview-truncated={review.truncated || undefined}
           className="text-submeta leading-relaxed text-attention">
           {t(review.reasonKey)}
+        </p>
+      )}
+      {review.truncated && (
+        <p data-message-preview-truncated-note="" data-message-preview-truncation-reason={review.truncationReason ?? undefined}
+          data-message-preview-original-runes={review.originalRunes ?? undefined}
+          className="text-submeta leading-relaxed text-attention">
+          {truncationNotice}
+          {review.hasEditableDraft && !review.blocked && ` ${t("approval-action.message_preview_truncated_editable")}`}
         </p>
       )}
     </div>

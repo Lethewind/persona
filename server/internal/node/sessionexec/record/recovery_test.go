@@ -31,4 +31,8 @@ func TestRecoveryDeliveryRules(t *testing.T) {
 	if !changed || nextRec != "" || nextAwait {
 		t.Fatalf("context delivery = %q %v %v", nextRec, nextAwait, changed)
 	}
+	// A message that took the records of an earlier compaction along leaves those of a newer one.
+	if nextRec, _, _ := DeliverContext("newer", "block", "older", false); nextRec != "newer" {
+		t.Fatalf("a stale delivery left %q", nextRec)
+	}
 }

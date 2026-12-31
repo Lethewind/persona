@@ -32,14 +32,16 @@ type dispatchEntry struct{ dir, recv, name, expr string }
 // function of its package it hands the method name to, and the Request of the extension manager and of the devices,
 // which BusHub.request calls through its Options (assistant/main.go makes them with extmgr.New and devices.New). The
 // knowledge base's kb.* calls are its kernel module's since #22702, so its Request is no longer among them.
-// BusHub.request also hands the method name to components, which the walk does not follow out of its package: the
-// rulebooks' Request (before the kernel, #28167), the models' ModelsRequest (#24000) and the transcription for
-// extensions' Request (#7891).
+// The walk stays in each entry's package. Before the kernel, BusHub.request also calls Request on the rulebooks
+// (#28167), tonecards and health bridge (#28660). Other component entries cover ModelsRequest (#24000) and
+// transcription for extensions (#7891).
 var busDispatch = []dispatchEntry{
 	{"internal/assistant", "BusHub", "request", "method"},
 	{"internal/extmgr", "Manager", "Request", "method"},
 	{"internal/devices", "Devices", "Request", "method"},
 	{"internal/assistant/rulebooks", "Component", "Request", "method"},
+	{"internal/assistant/tonecards", "Component", "Request", "method"},
+	{"internal/assistant/healthtell", "Bridge", "Request", "method"},
 	{"internal/assistant/models", "Component", "ModelsRequest", "method"},
 	{"internal/assistant/exttranscribe", "Component", "Request", "method"},
 }
@@ -209,10 +211,18 @@ func TestModuleBusMethodsGuardFindsPlantedCases(t *testing.T) {
 		"devices.call",              // its comparison after the kernel
 		"extensions.accept",         // the extension manager's Request
 		"devices.hold_start",        // the devices' Request
+		"style.resolve",             // tonecards.Component.Request's four cases
+		"style.current",
+		"style.propose",
+		"style.proposal",
 	} {
 		if !slices.ContainsFunc(cases, func(c busCase) bool { return c.value == want && !c.prefix }) {
 			t.Errorf("the guard does not read %s among the central dispatch's cases", want)
 		}
+	}
+
+	if !slices.ContainsFunc(cases, func(c busCase) bool { return c.value == "host.health." && c.prefix }) {
+		t.Error("the guard does not read the host.health. prefix in healthtell.Bridge.Request")
 	}
 
 	read := func(path string) string {
@@ -248,6 +258,12 @@ func TestModuleBusMethodsGuardFindsPlantedCases(t *testing.T) {
 		{"a listed name the devices answer",
 			map[string]string{listed: "package assistantwire\n\nfunc init() { addModuleMethods(\"devices.hold_start\") }\n"},
 			"devices.hold_start is listed as a module's bus method"},
+		{"a listed name tonecards answers",
+			map[string]string{listed: "package assistantwire\n\nfunc init() { addModuleMethods(MethodStyleResolve) }\n"},
+			"style.resolve is listed as a module's bus method, and the central dispatch answers it"},
+		{"a new name under the health bridge prefix",
+			map[string]string{listed: "package assistantwire\n\nfunc init() { addModuleMethods(\"host.health.planted\") }\n"},
+			"host.health.planted is listed as a module's bus method, and the central dispatch answers it"},
 		{"a name listed twice", map[string]string{listed: "package assistantwire\n\nfunc init() { addModuleMethods(MethodInboxItem) }\n"},
 			"inbox.item is listed as a module's bus method twice"},
 		{"a case the guard cannot read", plant(busFile, httpCase, "\tcase plantedName():\n\t\treturn nil, nil\n"+httpCase),
@@ -260,6 +276,21 @@ func TestModuleBusMethodsGuardFindsPlantedCases(t *testing.T) {
 		if !slices.ContainsFunc(failures, func(f string) bool { return strings.Contains(f, c.want) }) {
 			t.Errorf("%s: the guard reports %q, want one with %q", c.name, failures, c.want)
 		}
+	}
+}
+
+// Tonecards takes exact names and the health bridge requires the dot after health.
+func TestModuleBusMethodsGuardAllowsNeighboringNames(t *testing.T) {
+	failures, err := checkModuleBusMethods(newSourceTree(map[string]string{
+		"internal/assistantwire/planted_methods.go": `package assistantwire
+func init() { addModuleMethods("style.resolve.extra", "host.healthier.state") }
+`,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range failures {
+		t.Error(f)
 	}
 }
 

@@ -46,16 +46,20 @@ import persona.core.designsystem.JIcon
 import persona.core.designsystem.JIconButton
 import persona.core.designsystem.JSidebarFooterActions
 import persona.core.designsystem.JSidebarNewChat
+import persona.core.designsystem.JSidebarStatusMark
+import persona.core.designsystem.JStatusDot
 import persona.core.designsystem.JTag
 import persona.core.designsystem.JSearchField
-import persona.core.designsystem.JStatusDot
 import persona.core.designsystem.LocalCompactSidebarHeader
 import persona.core.designsystem.PersonaTheme
+import persona.core.designsystem.SidebarRowMarkKind
 import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.foldToggle
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcon
+import persona.core.designsystem.resolveSidebarRowMarkKind
+import persona.core.domain.sort.isBackgroundOnly
 import persona.core.moduleapi.SecondaryAction
 import persona.core.moduleapi.SecondaryPlacementRegion
 import persona.core.moduleapi.rememberSecondaryPlacement
@@ -168,6 +172,15 @@ private fun NarrowMainChatButton(
     val mainEditTags = onEditTags?.takeIf { tagsPlacement.shown(SecondaryAction.MainEditTags) }
     val palette = PersonaTheme.palette
     val status = main?.conversationStatus()
+    val markKind = if (main != null && status != null) {
+        resolveSidebarRowMarkKind(
+            status = status,
+            backgroundOnly = main.isBackgroundOnly(),
+            backgroundWaiting = main.backgroundWaiting,
+        )
+    } else {
+        SidebarRowMarkKind.StatusDot
+    }
     val pending = main?.pendingInteractions ?: 0
     val title = stringResource(R.string.assistant_main_conversation)
     val actionsLabel = stringResource(R.string.assistant_conversation_actions)
@@ -207,12 +220,12 @@ private fun NarrowMainChatButton(
         }
         when {
             pending > 0 -> JBadge(pending, Modifier.align(Alignment.TopEnd))
-            status == Status.Working || status == Status.NeedsYou || status == Status.Unread -> JStatusDot(
+            status != null && (status == Status.Working || status == Status.NeedsYou || status == Status.Unread || markKind != SidebarRowMarkKind.StatusDot) -> JSidebarStatusMark(
                 status = status,
+                kind = markKind,
                 modifier = Modifier.align(Alignment.TopEnd).padding(top = Tokens.Space.xs, end = Tokens.Space.xs),
-                size = Tokens.Size.dotS,
-                spinning = status == Status.Working,
-                breathes = false,
+                dotSize = Tokens.Size.dotS,
+                iconSize = Tokens.Size.markXS,
             )
         }
     }

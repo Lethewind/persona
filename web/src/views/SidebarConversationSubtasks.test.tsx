@@ -269,9 +269,11 @@ describe("sidebar conversation subtask status indicators", () => {
 
     await renderSidebar("ux-dir");
 
-    // 2 running + 1 starting => spinning orange arc + count 3.
-    expect(statusMark("ux-dir").getAttribute("data-shape")).toBe("arc");
-    expect(statusMark("ux-dir").getAttribute("data-state")).toBe("working");
+    // 2 running + 1 starting => neutral breathing activity pulse (subtaskRunning) + count 3.
+    expect(statusMark("ux-dir").getAttribute("data-shape")).toBe("bg");
+    expect(statusMark("ux-dir").getAttribute("data-state")).toBe("bg_working");
+    expect(statusMark("ux-dir").getAttribute("style")).toContain("var(--ink-2)");
+    expect(statusMark("ux-dir").getAttribute("aria-label")).toBe(t("lib-state-labels.background"));
     expect(subtaskBadge("ux-dir")?.getAttribute("data-subtask-badge")).toBe("running");
     expect(subtaskBadge("ux-dir")?.textContent).toBe("3");
 

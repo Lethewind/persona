@@ -30,7 +30,7 @@ func decayTestConfig(t *testing.T, raw string) string {
 
 func seedDecayStats(t *testing.T, h *fakeHost, configFile string, source w.AttentionDecaySourceKey, kind w.NotificationKind) {
 	t.Helper()
-	recorder, err := attentiondecay.Open(configFile, decayEventStore{h.Store()}, func() time.Time { return decayTestNow })
+	recorder, err := attentiondecay.Open(configFile, attentiondecay.NewSettingsStore(h.Store()), func() time.Time { return decayTestNow })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestDecayEventStoreDeleteBeforeRetryAndCommitError(t *testing.T) {
 
 	t.Run("retry sees same two expired events without double counting", func(t *testing.T) {
 		st := &retryDecayStore{snapshots: []json.RawMessage{rawTwoExpired, rawTwoExpired}}
-		got, err := (decayEventStore{st}).DeleteBefore(t.Context(), cutoff)
+		got, err := attentiondecay.NewSettingsStore(st).DeleteBefore(t.Context(), cutoff)
 		if err != nil {
 			t.Fatalf("DeleteBefore err = %v", err)
 		}
@@ -261,7 +261,7 @@ func TestDecayEventStoreDeleteBeforeRetryAndCommitError(t *testing.T) {
 
 	t.Run("retry after concurrent prune reports zero and skips write", func(t *testing.T) {
 		st := &retryDecayStore{snapshots: []json.RawMessage{rawTwoExpired, rawNoneExpired}}
-		got, err := (decayEventStore{st}).DeleteBefore(t.Context(), cutoff)
+		got, err := attentiondecay.NewSettingsStore(st).DeleteBefore(t.Context(), cutoff)
 		if err != nil {
 			t.Fatalf("DeleteBefore err = %v", err)
 		}
@@ -276,7 +276,7 @@ func TestDecayEventStoreDeleteBeforeRetryAndCommitError(t *testing.T) {
 	t.Run("commit failure returns zero removed with error", func(t *testing.T) {
 		commitErr := errors.New("tx commit failed")
 		st := &retryDecayStore{snapshots: []json.RawMessage{rawTwoExpired}, commitErr: commitErr}
-		got, err := (decayEventStore{st}).DeleteBefore(t.Context(), cutoff)
+		got, err := attentiondecay.NewSettingsStore(st).DeleteBefore(t.Context(), cutoff)
 		if !errors.Is(err, commitErr) {
 			t.Fatalf("DeleteBefore err = %v, want %v", err, commitErr)
 		}

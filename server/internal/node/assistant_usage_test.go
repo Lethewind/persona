@@ -174,7 +174,7 @@ func TestCheckTurnUsageWaitsForAMessageOnItsWay(t *testing.T) {
 	const id = "11111111-2222-3333-4444-000000000006"
 	n, next := assistantNode(t), assistantNode(t) // the message comes on the next connection, which has a log of its own
 	residentOf(n, next)
-	next.share.Store(n.switches())
+	next.carriedBooks = n.books()
 	_, logs, proc := refusedTurn(t, n, id)
 	p := proc(exitWatched)
 	sendsStop(t, next, id)

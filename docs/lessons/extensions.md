@@ -379,6 +379,10 @@
   (#49987). Count the omitted entries tied with the last visible row before
   truncating. Test both a shared lead and a tie below a unique leader.
 
+- A change ranking keeps only the requested rows as it reads groups in
+  arbitrary order (#51798). Count a displaced row if it still ties with
+  the last row. Clear the count when a larger change moves the cutoff.
+
 - A rolling seven-day leader can have no usage since Monday's budget reset
   (#49235). Share the start of the week with the budget and check the total
   against its recorded usage. Test both sides of Monday midnight after a

@@ -729,13 +729,14 @@ test('failed initial prompt during session.start does not poison client_msg_id i
     if (method === 'session/new' && failFirstNew) {
       failFirstNew = false
       failedNativeId = result.sessionId
-      // Persist a native session whose first session/load fails, and end stdin so begin() must reload and fails.
+      // Persist a native session whose first session/load fails, and mark the worker non-writable
+      // (without closing the process before saved.save() completes) so begin() deterministically reloads and hits session/load.
       await writeFile(join(storageDir, `${result.sessionId}.json`), JSON.stringify({
         info: { sessionId: result.sessionId, cwd: params.cwd, updatedAt: new Date().toISOString() },
         updates: [],
         failLoad: true,
       }))
-      this.child.stdin.end()
+      this.writeFailed = true
     }
     return result
   })
@@ -967,13 +968,14 @@ test('failed initial prompt during session.start rolls back persisted identity f
     if (method === 'session/new' && failFirstNew) {
       failFirstNew = false
       failedNativeId = result.sessionId
-      // Persist an unprompted native session whose load fails, and end stdin so begin() fails after saved.save().
+      // Persist an unprompted native session whose load fails, and mark the worker non-writable
+      // (without closing the process before saved.save() completes) so begin() deterministically reloads and hits session/load.
       await writeFile(join(storageDir, `${result.sessionId}.json`), JSON.stringify({
         info: { sessionId: result.sessionId, cwd: params.cwd, updatedAt: new Date().toISOString() },
         updates: [],
         failLoad: true,
       }))
-      this.child.stdin.end()
+      this.writeFailed = true
     }
     return result
   })
@@ -1310,7 +1312,8 @@ test('interrupting session.start during initial reload stops replacement worker 
         updates: [sessionText('user_message_chunk', 'persisted')],
         holdLoad: true,
       }))
-      this.child.stdin.end()
+      // Force begin() -> loaded() to spawn a replacement worker without racing acp.closed before saved.save() completes.
+      this.writeFailed = true
     }
     return result
   })
@@ -1356,7 +1359,7 @@ test('interrupting session.start during initial reload stops replacement worker 
   assert.equal(node.last('runtime.sessions')?.sessions?.some((row) => row.session_id === requestedId), false)
 })
 
-test('seeded interleaving: session.start rollback across loaded() async checkpoints leaves no leaked worker or stale PID', { timeout: 20_000 }, async (t) => {
+test('seeded interleaving: session.start rollback across loaded() async checkpoints leaves no leaked worker or stale PID', { timeout: 40_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), 'hermes-rollback-interleave-'))
   const storage = join(root, 'profile')
   const cwd = join(root, 'workspace')
@@ -1392,7 +1395,8 @@ test('seeded interleaving: session.start rollback across loaded() async checkpoi
         info: { sessionId: result.sessionId, cwd: params.cwd, updatedAt: new Date().toISOString() },
         updates: [],
       }))
-      this.child.stdin.end()
+      // Force begin() -> loaded() to spawn a replacement worker without racing acp.closed before saved.save() completes.
+      this.writeFailed = true
     }
     return result
   })

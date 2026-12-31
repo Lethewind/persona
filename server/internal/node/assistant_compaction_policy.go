@@ -210,7 +210,9 @@ func (d *w12CompactionDeps) AssistantAgent(ctx context.Context, launcher string)
 	return d.n.assistantAgent(ctx, launcher)
 }
 
-func (d *w12CompactionDeps) ClaudeConfigPath(dir string) string { return d.n.assistantConfigPath(dir) }
+func (d *w12CompactionDeps) ClaudeConfigPath(dir string) string {
+	return d.n.profiles().ConfigPath(dir)
+}
 
 func (d *w12CompactionDeps) ClaudeStartDir() (string, bool) {
 	dir := d.n.claudeStartDir.Load()
@@ -377,7 +379,7 @@ func (d *w12CompactionSettingsDeps) MergeOwnSettings(doc nodeassistant.SettingsD
 
 func (d *w12CompactionSettingsDeps) Origin(id string) string { return d.n.assistantOrigin(id) }
 
-func (d *w12CompactionSettingsDeps) Visitor(id string) bool { return d.n.isVisitorSession(id) }
+func (d *w12CompactionSettingsDeps) Visitor(id string) bool { return d.n.sessionFlags().Visitor(id) }
 
 func (d *w12CompactionSettingsDeps) LocalMemoryOff(cwd string) bool {
 	return d.n.localMemoryOff(context.Background(), cwd)

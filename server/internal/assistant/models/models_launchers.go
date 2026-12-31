@@ -136,6 +136,7 @@ type LauncherView struct {
 	HeaderNames   []string `json:"header_names,omitempty"`
 	HasEnv        bool     `json:"has_env,omitempty"` // never the environment itself
 	Proxy         string   `json:"proxy,omitempty"`
+	ProxyMasked   bool     `json:"proxy_masked,omitempty"`
 	NoProxy       string   `json:"no_proxy,omitempty"`
 	TimeoutMS     int      `json:"timeout_ms,omitempty"`
 	CompactWindow int      `json:"compact_window,omitempty"`
@@ -204,7 +205,8 @@ func launcherView(l StoredLauncher) LauncherView {
 		SubagentModel: l.SubagentModel, CustomModel: l.CustomModel, CustomModelName: l.CustomModelName,
 		CustomModelDescription: l.CustomModelDescription, Args: l.Args, CodexProvider: l.CodexProvider, HasKey: l.KeySealed != "", Auth: l.Auth,
 		Models: l.Models, OpusModel: l.OpusModel, SonnetModel: l.SonnetModel, HaikuModel: l.HaikuModel, FableModel: l.FableModel,
-		SubagentForce: l.SubagentForce, HasHeaders: l.HeadersSealed != "", HasEnv: l.EnvSealed != "", Proxy: safeProxyForView(l.Proxy), NoProxy: l.NoProxy, TimeoutMS: l.TimeoutMS,
+		SubagentForce: l.SubagentForce, HasHeaders: l.HeadersSealed != "", HasEnv: l.EnvSealed != "", Proxy: safeProxyForView(l.Proxy),
+		ProxyMasked: l.Proxy != safeProxyForView(l.Proxy), NoProxy: l.NoProxy, TimeoutMS: l.TimeoutMS,
 		CompactWindow: l.CompactWindow, MaxContext: l.MaxContext, DisableOneMillionSuffix: l.DisableOneMillionSuffix, Effort: l.Effort, Origin: l.Source,
 		Channel: l.ChannelAlias, Local: l.Local, Program: l.Program,
 		Share: l.share(), ScopeMachines: l.ScopeMachines, RemoteBaseURL: l.RemoteBaseURL, MachineBaseURLs: l.MachineBaseURLs, Delivery: l.delivery(), OwnService: l.ownService(), LegacyScope: l.Share == "",

@@ -3,6 +3,7 @@ package node
 import (
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -15,12 +16,7 @@ func (n *Node) normalizeSessionRowModel(s *proto.Session) {
 		return
 	}
 	s.Model = strings.TrimSpace(s.Model)
-	if isBracketedModel(s.Model) {
+	if transcriptindex.IsBracketedModel(s.Model) {
 		s.Model = ""
 	}
-}
-
-// isBracketedModel: a stand-in marker such as "<synthetic>", not a model id.
-func isBracketedModel(id string) bool {
-	return strings.HasPrefix(id, "<") && strings.HasSuffix(id, ">")
 }

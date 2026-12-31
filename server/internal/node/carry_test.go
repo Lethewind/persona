@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -35,10 +36,7 @@ func carryTranscript(at time.Time, tag byte) []byte {
 	return b.Bytes()
 }
 
-// A scan carried to the next connection's Node goes on from its offset only while its path still holds the file it
-// read, as long as it was and starting with the same bytes; otherwise it starts over. Either way it then has what a
-// fresh scan of the file has. A carried scan of a deleted transcript, which the new Node has no quick meta for, is
-// pruned.
+// A scan carried to the next connection's Node resumes only while the path holds the same file and head bytes.
 func TestCarriedScanRevalidated(t *testing.T) {
 	now := time.Now()
 	src := carryTranscript(now, 'a')
@@ -78,22 +76,18 @@ func TestCarriedScanRevalidated(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, false},
-		{"rewritten in place, same size", func(t *testing.T, path string) {
-			writeFile(t, path, string(carryTranscript(now, 'b')))
-		}, false},
+		{"rewritten in place, same size", func(t *testing.T, path string) { writeFile(t, path, string(carryTranscript(now, 'b'))) }, false},
 		{"same bytes, another inode", func(t *testing.T, path string) { replace(t, path, append(bytes.Clone(src), more...)) }, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "s.jsonl")
 			writeFile(t, path, string(src))
-			n1 := &Node{}
+			n1, n2, carry := &Node{}, &Node{}, &transcriptindex.Carry[quickMeta, *bgScan]{}
 			if tasks, _, _, _ := n1.backgroundTasks(path); len(tasks) != 1 {
 				t.Fatalf("first connection: %d background tasks, want 1", len(tasks))
 			}
-			carry := &bgCarry{}
 			n1.handOverBgScans(carry)
 			c.change(t, path)
-			n2 := &Node{}
 			n2.adoptBgScans(carry)
 			sc := n2.transcriptMetaCache.Scans().Value(path)
 			if sc == nil || sc.off != int64(len(src)) {
@@ -103,7 +97,10 @@ func TestCarriedScanRevalidated(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			st, _ := f.Stat()
+			st, err := f.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
 			sc.mu.Lock()
 			sc.checkCarried(f, st)
 			kept := sc.off == int64(len(src))
@@ -119,56 +116,80 @@ func TestCarriedScanRevalidated(t *testing.T) {
 			}
 		})
 	}
-
 	t.Run("deleted", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "s.jsonl")
 		writeFile(t, path, string(src))
-		n1 := &Node{}
-		n1.backgroundTasks(path)
-		carry := &bgCarry{}
+		n1, n2, carry := &Node{}, &Node{}, &transcriptindex.Carry[quickMeta, *bgScan]{}
+		n1.meta(path, mustStat(t, path))
 		n1.handOverBgScans(carry)
 		if err := os.Remove(path); err != nil {
 			t.Fatal(err)
 		}
-		n2 := &Node{}
 		n2.adoptBgScans(carry)
 		n2.pruneGoneMetas(nil)
-		if n2.transcriptMetaCache.Scans().Len() != 0 {
-			t.Fatalf("a deleted transcript's carried scan stays: %d entries", n2.transcriptMetaCache.Scans().Len())
+		if n2.transcriptMetaCache.Scans().Len() != 0 || n2.transcriptMetaCache.Metas().Len() != 0 {
+			t.Fatalf("deleted carried entries stay: scans=%d metas=%d", n2.transcriptMetaCache.Scans().Len(), n2.transcriptMetaCache.Metas().Len())
 		}
 	})
 }
 
-// A resident node's next connection goes on with the last one's background-task scans: its first use of the
-// transcript's meta has the background task, and the scan is the one the last connection made. A read from the start
-// of this transcript (8 KiB, bgSyncLimit 1 KiB here) runs off the list's path and initially returns pending.
+func mustStat(t *testing.T, path string) os.FileInfo {
+	t.Helper()
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st
+}
+
+// Carried quick metas are reused on reconnect when size+mtime match, and zeroed readAt forces a re-read on change.
+func TestCarriedQuickMetaReuseAndInvalidation(t *testing.T) {
+	path, now := filepath.Join(t.TempDir(), "s.jsonl"), time.Now().Truncate(time.Second)
+	writeFile(t, path, string(carryTranscript(now, 'a')))
+	st := mustStat(t, path)
+	n1, n2, carry := &Node{}, &Node{}, &transcriptindex.Carry[quickMeta, *bgScan]{}
+	if m1 := n1.metaQuick(path, st); m1.cwd != "/work/carry" || m1.readAt.IsZero() {
+		t.Fatalf("unexpected initial quickMeta: cwd=%q readAt=%v", m1.cwd, m1.readAt)
+	}
+	n1.handOverBgScans(carry)
+	n2.adoptBgScans(carry)
+	if adopted, ok := n2.transcriptMetaCache.Metas().Get(path); !ok || !adopted.readAt.IsZero() {
+		t.Fatalf("carried quickMeta must be present with zero readAt: ok=%v readAt=%v", ok, adopted.readAt)
+	}
+	if m2 := n2.metaQuick(path, st); m2.cwd != "/work/carry" || !m2.readAt.IsZero() {
+		t.Fatalf("unchanged file was re-read instead of reusing carried quickMeta: cwd=%q readAt=%v", m2.cwd, m2.readAt)
+	}
+	appended := fmt.Sprintf(`{"type":"assistant","uuid":"a9","timestamp":%q,"message":{"role":"assistant","content":[{"type":"text","text":"after reconnect"}]}}`+"\n", now.Add(time.Second).UTC().Format(time.RFC3339))
+	writeFile(t, path, string(carryTranscript(now, 'a'))+appended)
+	st2 := mustStat(t, path)
+	if m3 := n2.metaQuick(path, st2); m3.lastText != "after reconnect" || m3.size != st2.Size() || m3.readAt.IsZero() {
+		t.Fatalf("changed file reused stale carried quickMeta: lastText=%q size=%d/%d readAt=%v", m3.lastText, m3.size, st2.Size(), m3.readAt)
+	}
+}
+
+// A resident node's next connection carries background scans and quick metas across reconnects.
 func TestAttachCarriesBackgroundScans(t *testing.T) {
 	home := shortHome(t)
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	for _, k := range []string{"CLAUDE_CONFIG_DIR", "CODEX_CONFIG_DIR", "HERDR_CONFIG_PATH", "XDG_CONFIG_HOME"} {
+		t.Setenv(k, "")
+	}
 	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
-	t.Setenv("CODEX_CONFIG_DIR", "")
-	t.Setenv("HERDR_CONFIG_PATH", "")
-	t.Setenv("XDG_CONFIG_HOME", "")
-	t.Setenv("PATH", os.Getenv("PATH")) // New puts ~/.local/bin and the like in front
+	t.Setenv("PATH", os.Getenv("PATH"))
 	defer func(v int64) { bgSyncLimit = v }(bgSyncLimit)
 	bgSyncLimit = 1 << 10
 	const id = "c0ffee00-0000-4000-8000-000000000001"
 	path := filepath.Join(home, ".claude", "projects", "-work-carry", id+".jsonl")
 	writeFile(t, path, string(carryTranscript(time.Now(), 'a')))
-
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var mu sync.Mutex
 	var nodes []*Node
-	extra := make(chan net.Conn)
-	done := make(chan error, 1)
+	extra, done := make(chan net.Conn), make(chan error, 1)
 	go func() {
 		done <- attachTestResident(ctx, func() (*Node, error) {
 			n, err := New("test")
 			if err == nil {
-				testSetScan(
-					// Only the fixture's transcripts participate, regardless of agents running on this machine.
-					n, func() map[int]claude.ProcEnv { return nil })
+				testSetScan(n, func() map[int]claude.ProcEnv { return nil })
 				n.codices.scan = func() []codexProcess { return nil }
 				n.codices.checked = func() ([]codexProcess, bool) { return nil, true }
 				mu.Lock()
@@ -184,7 +205,6 @@ func TestAttachCarriesBackgroundScans(t *testing.T) {
 			t.Errorf("Attach: %v", err)
 		}
 	}()
-	// connect is the hub on a new connection: state.load answers with no sessions, everything else with {}.
 	connect := func() (*rpc.Peer, net.Conn) {
 		a, b := net.Pipe()
 		hub := rpc.New("h", a)
@@ -198,19 +218,18 @@ func TestAttachCarriesBackgroundScans(t *testing.T) {
 		}
 		return hub, a
 	}
-	// listed checks discovery through the hub, then the background state on this connection. The shared offline list
-	// can already hold the previous node's row without having read this node's meta at all.
+	nodeOf := func(i int) *Node {
+		mu.Lock()
+		defer mu.Unlock()
+		return nodes[i]
+	}
 	listed := func(hub *rpc.Peer, i int, readMeta bool) bool {
 		t.Helper()
-		offlineCache.Lock() // the transcript's row is read again for every list, not taken from the last 20 s
+		offlineCache.Lock()
 		offlineCache.at = time.Time{}
 		offlineCache.Unlock()
 		if i == 1 {
-			// An in-flight poll from the old connection can refill the shared cache before the new list arrives.
-			mu.Lock()
-			previous := nodes[0]
-			mu.Unlock()
-			previous.appendOffline(nil, nil)
+			nodeOf(0).appendOffline(nil, nil)
 		}
 		var reply struct {
 			Sessions []proto.Session `json:"sessions"`
@@ -221,32 +240,14 @@ func TestAttachCarriesBackgroundScans(t *testing.T) {
 		if !slices.ContainsFunc(reply.Sessions, func(s proto.Session) bool { return s.SessionID == id }) {
 			t.Fatalf("%s is not listed", id)
 		}
-		mu.Lock()
-		n := nodes[i]
-		mu.Unlock()
-		n.mu.Lock()
+		n := nodeOf(i)
 		m := n.transcriptMetaCache.Metas().Value(path)
-		n.mu.Unlock()
-		// Discovery can reuse a cached offline row. Only a metadata read
-		// observes the completion of a scan that initially returned pending.
 		if readMeta {
-			st, err := os.Stat(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m = n.meta(path, st)
+			m = n.meta(path, mustStat(t, path))
 		}
 		return !m.bgWait && len(m.bg) == 1 && strings.Contains(m.bg[0].Command, "sleep 600")
 	}
-	scanOf := func(i int) *bgScan {
-		mu.Lock()
-		n := nodes[i]
-		mu.Unlock()
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		return n.transcriptMetaCache.Scans().Value(path)
-	}
-
+	scanOf := func(i int) *bgScan { return nodeOf(i).transcriptMetaCache.Scans().Value(path) }
 	hub, conn := connect()
 	if listed(hub, 0, false) {
 		t.Fatal("first connection: the first list has the task before any read of the transcript")
@@ -254,20 +255,16 @@ func TestAttachCarriesBackgroundScans(t *testing.T) {
 	waitFor(t, "the first connection's read of the transcript", func() bool { return listed(hub, 0, true) })
 	first := scanOf(0)
 	conn.Close()
-
 	hub, conn = connect()
 	defer conn.Close()
-	if !listed(hub, 1, true) {
-		t.Fatal("second connection: first use of the transcript's meta lacks the carried background task")
-	}
-	if sc := scanOf(1); sc != first {
-		t.Fatal("second connection: not the first connection's scan")
+	if !listed(hub, 1, true) || scanOf(1) != first {
+		t.Fatal("second connection: missing carried background task or scan")
 	}
 }
 
 // Concurrent reconnects handing carry maps across one resident bundle must stay race-free.
 func TestCarryConcurrentReconnects(t *testing.T) {
-	c := &connectionCarry{bg: &bgCarry{}, finished: &finishedCarry{}}
+	c := &connectionCarry{bg: &transcriptindex.Carry[quickMeta, *bgScan]{}, finished: &finishedCarry{}}
 	var wg sync.WaitGroup
 	for range 32 {
 		wg.Add(1)
@@ -275,6 +272,7 @@ func TestCarryConcurrentReconnects(t *testing.T) {
 			defer wg.Done()
 			for range 50 {
 				old := &Node{finishedSince: map[string]finishedClock{"p": {since: time.Now()}}, blockedAt: map[string]time.Time{"b": time.Now()}, agentTerms: map[string]string{"t": "s"}}
+				old.transcriptMetaCache.Metas().Put("s.jsonl", quickMeta{size: 42, readAt: time.Now()})
 				c.handOver(old)
 				next := &Node{state: newRecords()}
 				c.adopt(next)

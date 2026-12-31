@@ -3,10 +3,9 @@ package logicalhistory
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/db"
 	"sync"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/db"
 )
 
 // Execution leases (#18578). A logical conversation's execution authority used to be a FOR SHARE transaction held
@@ -46,10 +45,10 @@ type HeldLease struct {
 }
 
 func (c *Component) leaseHolder() string {
-	if c.w.Epoch() == "" {
+	if c.devices.Epoch() == "" {
 		return "manager"
 	}
-	return "manager:" + c.w.Epoch()
+	return "manager:" + c.devices.Epoch()
 }
 
 // AcquireLogicalLease takes an execution lease at epoch and starts its heartbeat. The returned conversation is the

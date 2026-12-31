@@ -138,7 +138,9 @@ func HealthReportsDirOf(home, space string) (string, error) {
 func healthReportTitle(name string) string {
 	stem := strings.TrimSuffix(name, filepath.Ext(name))
 	if found := uploadStamp.FindStringSubmatch(stem); found != nil {
-		return strings.TrimSuffix(stem, found[0])
+		if title := strings.TrimSuffix(stem, found[0]); title != "" {
+			return title
+		}
 	}
 	return stem
 }

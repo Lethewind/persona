@@ -61,7 +61,11 @@ func (n *Node) claudeAssistantHistory(q historywire.Query, ownedOnly bool) ([]se
 	state := historywire.SourceState{Source: historywire.SourceClaude, Honored: true, Complete: true}
 	own := n.lazyOwnPersona()
 	keep := n.listPolicy.KeepSnapshot()
-	var out []sessionhistory.Item[historywire.Row]
+	type cand struct {
+		path, base string
+		st         os.FileInfo
+	}
+	newest := map[string]cand{} // an older copy in another config directory is the same session
 	for _, p := range n.globProjects("*", "*.jsonl") {
 		id := strings.TrimSuffix(filepath.Base(p), ".jsonl")
 		if !validID(id) {
@@ -78,36 +82,36 @@ func (n *Node) claudeAssistantHistory(q historywire.Query, ownedOnly bool) ([]se
 		if ownedOnly && !n.state.OwnsLaunch(id) {
 			continue
 		}
-		m := n.meta(p, st)
-		updated := lastUsed(m, st)
+		if c, ok := newest[id]; ok && !st.ModTime().After(c.st.ModTime()) {
+			continue
+		}
+		newest[id] = cand{path: p, base: base, st: st}
+	}
+	var out []sessionhistory.Item[historywire.Row]
+	for id, c := range newest {
+		m := n.metaQuick(c.path, c.st)
+		updated := lastUsed(m, c.st)
 		if !q.In(updated) {
 			continue
 		}
 		cwd := n.assistantHome(id, m.cwd)
 		if !identity.IsAssistantDir(cwd) && !identity.InSpace(cwd) {
-			if dir := n.assistantDirOfProject(base); dir != "" {
+			if dir := n.assistantDirOfProject(c.base); dir != "" {
 				cwd = dir
 			} else {
 				cwd = identity.AssistantDir(n.home)
 			}
 		}
-		if !n.sessionScopeAllows(cwd) || n.restBlocked(id, cwd, keep) {
-			continue
-		}
-		if n.foreignAssistantRow(id, "", cwd, own) {
+		if !n.sessionScopeAllows(cwd) || n.restBlocked(id, cwd, keep) || n.foreignAssistantRow(id, "", cwd, own) {
 			continue
 		}
 		s := proto.Session{
 			SessionID: id, Title: m.title, Cwd: cwd, Status: proto.StatusOffline, Model: m.model,
 			Agent: "claude", AgentSurface: m.surface, LastText: snippet(m.lastText), UpdatedAt: updated,
-			Rev: st.Size(), Assistant: true, Capabilities: &proto.SessionCapabilities{Read: true},
+			Rev: c.st.Size(), Assistant: true, Capabilities: &proto.SessionCapabilities{Read: true},
 		}
 		untitled(&s, m)
-		var r historywire.Row
-		r.Session = s
-		r.Source = historywire.SourceClaude
-		r.ActiveAt = updated
-		out = append(out, n.historyItem(r))
+		out = append(out, n.historyItem(historywire.Row{Session: s, Source: historywire.SourceClaude, ActiveAt: updated}))
 	}
 	return sessionhistory.Sorted(out), state
 }
@@ -140,7 +144,10 @@ func (n *Node) codexAssistantHistory(q historywire.Query, ownedOnly bool) ([]ses
 			continue
 		}
 		archived := filepath.Base(filepath.Dir(path)) == "archived_sessions"
-		m := n.meta(path, st)
+		if !q.Since.IsZero() && st.ModTime().Before(q.Since.Truncate(time.Millisecond)) {
+			continue
+		}
+		m := n.metaQuick(path, st)
 		updated := lastUsed(m, st)
 		if !q.In(updated) {
 			continue
@@ -158,11 +165,7 @@ func (n *Node) codexAssistantHistory(q historywire.Query, ownedOnly bool) ([]ses
 			Capabilities: &proto.SessionCapabilities{Read: true},
 		}
 		untitled(&s, m)
-		var r historywire.Row
-		r.Session = s
-		r.Source = historywire.SourceCodex
-		r.ActiveAt = updated
-		out = append(out, n.historyItem(r))
+		out = append(out, n.historyItem(historywire.Row{Session: s, Source: historywire.SourceCodex, ActiveAt: updated}))
 	}
 	return sessionhistory.Sorted(out), state
 }

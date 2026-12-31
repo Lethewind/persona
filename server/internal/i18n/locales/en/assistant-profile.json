@@ -1,4 +1,5 @@
 {
+  "command_gate_rejected": "Assistant couldn't load the updated settings. The previous command rules still apply. Check and save the settings again before restarting Assistant.",
   "bad_labs_seen_id": "Use 1–64 lowercase letters, digits, hyphens or underscores for each experiment ID. Start with a letter or digit.",
   "too_many_labs_seen": "The seen list holds up to 64 Labs experiments.",
   "tasks_kernel_graduated": "Tasks are now a standard feature and stay on.",

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { stateColor } from "../lib/format";
 import type { AgentState } from "../lib/types";
-import { Button, Collapse, copyText, Dialog, IconButton, Loading, Menu, Pill, StatePill, useMenu, type MenuItem } from "./atoms";
+import { Button, Collapse, copyText, Dialog, hasTextSize, IconButton, Kbd, Loading, Menu, Pill, StatePill, textSize, useMenu, type MenuItem } from "./atoms";
 import { markOf } from "./StatusMark";
 import { STATE_LABEL } from "../lib/state-labels";
 
@@ -156,7 +156,7 @@ describe("dialog", () => {
   it("sizes its body a step under the title, so words that set no size never read larger than it", () => {
     const html = renderDialog();
     // the title is 14 px semibold; the body's own default is text-meta (13 px), not the page's 16 px
-    expect(html).toMatch(/<h2 [^>]*class="text-\[14px\] font-semibold/);
+    expect(html).toMatch(/<h2 [^>]*class="text-body font-semibold/);
     expect(html).toMatch(/<div data-dialog-body="true" class="[^"]*\btext-meta\b/);
   });
 
@@ -352,5 +352,49 @@ describe("Button dark-mode disabled tones", () => {
     expect(pill).not.toMatch(/(?:^|["\s])h-5(?:["\s]|$)/);
     expect(state).toContain("min-h-5");
     expect(state).not.toMatch(/(?:^|["\s])h-5(?:["\s]|$)/);
+  });
+});
+
+// #51485: the shared primitives sit on the integer type ladder (13 / 12 / 11 px), and a caller's size replaces theirs.
+const classOf = (html: string, tag: string) => html.match(new RegExp(`<${tag}[^>]*class="([^"]*)"`))?.[1] ?? "";
+const sizes = (cls: string) => cls.split(/\s+/).filter((c) => hasTextSize(c));
+
+describe("type ladder of the core primitives", () => {
+  it("tells a font-size class from a color or a variant", () => {
+    for (const c of ["text-xs", "text-sm", "text-meta", "text-label", "text-submeta", "text-body", "text-tree-row", "text-card-title", "text-[12px]", "text-[length:13px]", "text-sm/6", "!text-xs"]) expect(hasTextSize(c), c).toBe(true);
+    for (const c of ["text-ink", "text-ink-3", "text-red", "text-center", "text-left", "sm:text-sm", "max-sm:text-xs", "text-status-needs-ink", undefined]) expect(hasTextSize(c), String(c)).toBe(false);
+    expect(textSize("text-meta", "px-4 text-ink")).toBe("text-meta");
+    expect(textSize("text-meta", "px-4 text-xs")).toBe("");
+  });
+
+  it("draws a button at 13 px and a compact one at 12 px, never a half pixel", () => {
+    expect(sizes(classOf(renderToStaticMarkup(<Button>Save</Button>), "button"))).toEqual(["text-meta"]);
+    expect(sizes(classOf(renderToStaticMarkup(<Button size="sm">Retry</Button>), "button"))).toEqual(["text-label"]);
+    expect(sizes(classOf(renderToStaticMarkup(<Button href="https://example.com">Open</Button>), "a"))).toEqual(["text-meta"]);
+  });
+
+  it("lets a caller's size replace the button's own instead of colliding with it", () => {
+    expect(sizes(classOf(renderToStaticMarkup(<Button className="text-xs">Save</Button>), "button"))).toEqual(["text-xs"]);
+    expect(sizes(classOf(renderToStaticMarkup(<Button size="sm" className="mt-2 text-submeta">Retry</Button>), "button"))).toEqual(["text-submeta"]);
+    // a color is not a size: the base size stays
+    expect(sizes(classOf(renderToStaticMarkup(<Button className="text-red">Delete</Button>), "button"))).toEqual(["text-meta"]);
+  });
+
+  it("gives every menu row one 13 px size, embedded or not, and 11 px for its badge, hint and key", () => {
+    vi.stubGlobal("document", { body: {} });
+    const item: MenuItem = { key: "a", label: "Archive", badge: 2, hint: "3", accel: "A", onSelect: () => {} };
+    for (const embedded of [undefined, "Choices"]) {
+      const html = renderToStaticMarkup(<Menu anchor={null} onClose={() => {}} items={[item]} embedded={embedded} />);
+      const row = html.match(/<button[^>]*class="([^"]*relative z-10 flex w-full[^"]*)"/)?.[1] ?? "";
+      expect(row, `embedded: ${embedded}`).not.toBe("");
+      expect(sizes(row), `embedded: ${embedded}`).toEqual(["text-meta"]);
+      expect(classOf(html, "span data-menu-badge")).toContain("text-submeta");
+    }
+    const html = renderToStaticMarkup(<Menu anchor={null} onClose={() => {}} items={[item]} />);
+    expect(html).not.toMatch(/text-\[(?:\d+\.5|10|9|8)px\]/);
+  });
+
+  it("floors key caps at 11 px", () => {
+    expect(sizes(classOf(renderToStaticMarkup(<Kbd>K</Kbd>), "kbd"))).toEqual(["text-submeta"]);
   });
 });

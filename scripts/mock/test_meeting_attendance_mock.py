@@ -23,7 +23,7 @@ def start(env):
     process = subprocess.Popen(["python3", "-I", str(Path(__file__).with_name("mock_hub.py"))],
                                env=dict(os.environ, PORT=str(port), **env), stdout=log, stderr=log)
     base = f"http://127.0.0.1:{port}"
-    for _ in range(100):
+    for _ in range(200):
         if process.poll() is not None:
             log.close()
             raise RuntimeError("mock hub exited before startup")
@@ -35,7 +35,10 @@ def start(env):
             time.sleep(0.1)
     else:
         process.kill()
-        process.wait(timeout=5)
+        try:
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            pass
         log.close()
         raise RuntimeError("mock hub startup timed out")
 

@@ -132,6 +132,7 @@ describe("requests", () => {
   it("writes a channel with its revision and never the secrets it did not type nor the read-only fields", async () => {
     const stored = { name: "gw", base_url: "https://gw.example", endpoints: [{ protocol: "openai_responses" }], aliases: [{ launcher: "gw-codex", spec: { runtime: "codex", channel: "gw" } }], has_key: true, has_headers: true, rev: "r1", updated: "2026-11-27T00:00:00Z" };
     expect(writableChannel({ ...stored, api_key: "", headers: " " })).toEqual({ name: "gw", base_url: "https://gw.example", endpoints: [{ protocol: "openai_responses" }] });
+    expect(writableChannel({ ...stored, api_key: "", headers: " " }, false)).not.toHaveProperty("proxy_changed");
     await saveExecutionChannel({ ...stored, api_key: " sk-test " }, 3);
     expect(calls[0]).toMatchObject({ method: "PUT", body: { name: "gw", api_key: "sk-test", revision: 3 } });
     expect(calls[0].url).toMatch(/\/execution\/channels\/gw$/);
@@ -144,6 +145,23 @@ describe("requests", () => {
     await rollbackExecutionChannels();
     expect(calls.slice(2).map((c) => c.body)).toEqual([{ revision: 2 }, {}]);
     expect(calls[2].url).toMatch(/\/execution\/channels\/rollback$/);
+  });
+
+  it("sends the unchanged view proxy for N-1 hubs and marks explicit edits", () => {
+    const channel = { name: "gw", base_url: "https://gw.example", endpoints: [{ protocol: "openai_responses" }], proxy: "http://proxy.example:8080" };
+    expect(writableChannel(channel)).toMatchObject({ proxy: "http://proxy.example:8080", proxy_changed: false });
+    expect(writableChannel(channel, false)).toMatchObject({ proxy: "http://proxy.example:8080", proxy_changed: false });
+    expect(writableChannel({ ...channel, proxy: "" }, true)).toMatchObject({ proxy: "", proxy_changed: true });
+    expect(writableChannel({ ...channel, proxy: "http://new.example:8080" }, true)).toMatchObject({ proxy: "http://new.example:8080", proxy_changed: true });
+  });
+
+  it("drops an empty proxy for a newly created channel but sends a filled one explicitly", () => {
+    const channel = { name: "gw", base_url: "https://gw.example", endpoints: [{ protocol: "openai_responses" }] };
+    expect(writableChannel(channel, false, false)).not.toHaveProperty("proxy");
+    expect(writableChannel({ ...channel, proxy: "http://proxy.example:8080" }, true, false)).toMatchObject({
+      proxy: "http://proxy.example:8080",
+      proxy_changed: true,
+    });
   });
 
   it("reads and restores a chat's last working setup, null where the hub keeps none", async () => {

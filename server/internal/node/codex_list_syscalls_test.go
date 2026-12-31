@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -252,18 +253,10 @@ func TestCodexSessionsInEarlySkipsDBGuardians(t *testing.T) {
 	n.codices.threads[normalID] = codexSource{home: home, thread: normalID}
 	n.codices.mu.Unlock()
 
-	guardianRow := codexAppThread{ID: guardianID, Source: `{"subagent":{"other":"guardian"}}`, Cwd: t.TempDir(), UpdatedAtMs: time.Now().UnixMilli()}
-	guardianRow.parsedOrigin, guardianRow.originParsed = guardianRow.computeOrigin(), true
-	normalRow := codexAppThread{ID: normalID, Source: "vscode", Title: "normal-chat", Cwd: t.TempDir(), UpdatedAtMs: time.Now().UnixMilli()}
-	normalRow.parsedOrigin, normalRow.originParsed = normalRow.computeOrigin(), true
-	codexAppDBs.Lock()
-	codexAppDBs.byHome[home] = &codexAppDB{at: time.Now(), byID: map[string]codexAppThread{guardianID: guardianRow, normalID: normalRow}}
-	codexAppDBs.Unlock()
-	t.Cleanup(func() {
-		codexAppDBs.Lock()
-		delete(codexAppDBs.byHome, home)
-		codexAppDBs.Unlock()
-	})
+	guardianRow := appdb.Thread{ID: guardianID, Source: `{"subagent":{"other":"guardian"}}`, Cwd: t.TempDir(), UpdatedAtMs: time.Now().UnixMilli()}
+	normalRow := appdb.Thread{ID: normalID, Source: "vscode", Title: "normal-chat", Cwd: t.TempDir(), UpdatedAtMs: time.Now().UnixMilli()}
+	seedCodexAppRows(home, map[string]appdb.Thread{guardianID: guardianRow, normalID: normalRow}, nil, nil)
+	t.Cleanup(func() { appdb.StateRows.Invalidate(home) })
 
 	pass := newListRound()
 	pass.rollouts.paginated[home] = nil
@@ -435,9 +428,7 @@ func TestSessionListPollArchiveStatCompressedRollouts(t *testing.T) {
 	}
 	n.codices.mu.Lock()
 	n.codices.liveRollouts = map[string]string{heldID: codexHolderCLI}
-	n.codices.index.mu.Lock()
-	n.codices.index.homes = map[string]*codexHomeScan{home: {fresh: at, ok: true}}
-	n.codices.index.mu.Unlock()
+	primeCodexHome(n.codices.index, home, true, false, time.Hour)
 	n.codices.mu.Unlock()
 
 	wantRows := n.sessionListIn(context.Background(), false, nil)
@@ -653,9 +644,7 @@ func BenchmarkCodexListSteadyStateCompressed(b *testing.B) {
 	if err := os.Chtimes(lockDir, old, old); err != nil {
 		b.Fatal(err)
 	}
-	n.codices.index.mu.Lock()
-	n.codices.index.homes = map[string]*codexHomeScan{home: {fresh: at, ok: true}}
-	n.codices.index.mu.Unlock()
+	primeCodexHome(n.codices.index, home, true, false, time.Hour)
 
 	for _, mode := range []struct {
 		name string

@@ -9,7 +9,7 @@ import (
 )
 
 func (n *Node) terminalModesRow(s *proto.Session, m quickMeta) {
-	confirmed, at := n.switches().ProjectEffort(s)
+	confirmed, at := n.books().Picks().ProjectEffort(s)
 	s.PermissionMode, s.Effort = n.currentModesWithEffort(s.SessionID, m, confirmed, at)
 }
 func (p terminalEditPort) ModelArg(launcher, model string) string {
@@ -35,15 +35,15 @@ func (p terminalEditPort) ConfirmModelEffort(id, effort string) {
 	if n.state != nil {
 		n.state.ConfirmModelEffort(id, effort)
 	}
-	if serving := n.switches().serving(); serving != nil && serving != n {
-		serving.notifySessionsSoon()
+	if serving := n.books().Switches().Serving(); serving != nil && serving != (switchConnection{n}) {
+		serving.NotifySessionsSoon()
 	}
 }
 
 func (p terminalEditPort) NotifyEffortChange() {
 	n := p.n
-	if serving := n.switches().serving(); serving != nil {
-		serving.notifySessionsSoon()
+	if serving := n.books().Switches().Serving(); serving != nil {
+		serving.NotifySessionsSoon()
 	} else {
 		n.notifySessionsSoon()
 	}

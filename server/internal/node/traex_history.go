@@ -3,6 +3,7 @@ package node
 import (
 	"cmp"
 	"context"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"os"
 
 	"github.com/nwverse/persona/server/internal/host"
@@ -22,7 +23,7 @@ const traexAgent = string(proto.DriverFamilyTraex)
 // TRAE CLI 0.215 stores new conversations in state_<n>.sqlite and thread_history_<n>.sqlite, without a rollout.
 // Reuse the paginated Codex reader: both CLIs store the same ThreadItems. Writer locks still identify the exact
 // process and conversation. Subagent histories never become independent terminal conversations.
-func (n *Node) traexThreads() map[string]codexAppThread {
+func (n *Node) traexThreads() map[string]appdb.Thread {
 	return traexThreadsForHome(n.traexHome())
 }
 
@@ -32,18 +33,18 @@ var traexThreadsForHome = codexPaginatedThreads
 // traexThreadIn is n.traexThread with the home's paginated snapshot memoized once per list pass (listRound): many
 // rows asking for a TRAE id then take one snapshot instead of re-acquiring its lock and map each time. A nil pass
 // resolves the snapshot directly, exactly as n.traexThread does.
-func (n *Node) traexThreadIn(id string, pass *rolloutRound) (codexAppThread, bool) {
+func (n *Node) traexThreadIn(id string, pass *rolloutRound) (appdb.Thread, bool) {
 	t, ok := pass.paginatedThreadOf(codexSource{home: n.traexHome(), thread: id})
 	if !ok {
-		return codexAppThread{}, false
+		return appdb.Thread{}, false
 	}
-	t.includeRunning, t.rebuildOnChange = true, true
+	t.IncludeRunning, t.RebuildOnChange = true, true
 	return t, traex.Conversation(traex.Thread{ID: t.ID, Source: t.Source})
 }
 
-func (n *Node) traexThread(id string) (codexAppThread, bool) {
+func (n *Node) traexThread(id string) (appdb.Thread, bool) {
 	t, ok := n.traexThreads()[id]
-	t.includeRunning, t.rebuildOnChange = true, true
+	t.IncludeRunning, t.RebuildOnChange = true, true
 	return t, ok && traex.Conversation(traex.Thread{ID: t.ID, Source: t.Source})
 }
 
@@ -63,7 +64,7 @@ func (n *Node) traexSessionsIn(seen map[string]bool, pass *listRound) []proto.Se
 		if seen[id] || !traex.Conversation(traex.Thread{ID: t.ID, Source: t.Source}) {
 			continue
 		}
-		s := traex.OfflineSession(id, t.Title, t.Cwd, t.Model, t.Effort, codexdaemon.RouteTerminal, t.updated())
+		s := traex.OfflineSession(id, t.Title, t.Cwd, t.Model, t.Effort, codexdaemon.RouteTerminal, t.Updated())
 		if p := n.traexPathIn(id, pass.rolloutFacts()); p != "" {
 			if st, err := pass.files().stat(p); err == nil {
 				m := n.meta(p, st)
@@ -95,7 +96,7 @@ func (n *Node) traexHistory(q historywire.Query, ownedOnly bool) []sessionhistor
 		if !traex.Conversation(traex.Thread{ID: t.ID, Source: t.Source}) {
 			continue // subagent histories never become independent terminal conversations
 		}
-		updated := t.updated()
+		updated := t.Updated()
 		var lastText string
 		var rev int64
 		if p := n.traexPath(id); p != "" {
@@ -127,7 +128,7 @@ func (n *Node) traexHistory(q historywire.Query, ownedOnly bool) []sessionhistor
 }
 
 // traexHistoryThreads returns the paginated TRAE threads including archived ones for the history scan.
-func (n *Node) traexHistoryThreads(home string) map[string]codexAppThread {
+func (n *Node) traexHistoryThreads(home string) map[string]appdb.Thread {
 	if db := codexAppDBPath(home); db != "" {
 		if rows, err := readCodexThreads(context.Background(), db, "history_mode = 'paginated'"); err == nil {
 			for id, row := range rows {
@@ -208,7 +209,7 @@ func (r traexPaneRow) modes() {
 	s.Title, s.Model = cmp.Or(s.Title, t.Title), cmp.Or(s.Model, t.Model)
 	// Projected history with no turns yet has a synthetic file mtime; keep the database timestamp.
 	synthetic := r.meta.activity.IsZero() && r.path != ""
-	if updated := t.updated(); !updated.IsZero() && (synthetic || s.UpdatedAt.IsZero() || updated.After(s.UpdatedAt)) {
+	if updated := t.Updated(); !updated.IsZero() && (synthetic || s.UpdatedAt.IsZero() || updated.After(s.UpdatedAt)) {
 		s.UpdatedAt = updated
 	}
 }

@@ -208,7 +208,7 @@ func TestRapidOpaqueTranscriptCacheOracle(t *testing.T) {
 		unknownID := codexhome.SourceID(home, "bbbbbbbb-0000-4000-8000-000000000002", legacy)
 
 		var scanCalls int
-		lookup := NewOpaqueLookup(map[string]OpaqueEntry{}, nil,
+		lookup := NewOpaqueLookup(
 			WithOpaqueClock(func() time.Time { return fs.now }),
 			WithOpaqueTTL(ttl),
 			WithOpaqueGlob(fs.glob),
@@ -308,7 +308,7 @@ func TestOpaqueTranscriptCacheOracleEqualMtimeTieBreak(t *testing.T) {
 	rawID := "aaaaaaaa-0000-4000-8000-000000000001"
 	id := codexhome.SourceID(home, rawID, legacy)
 
-	lookup := NewOpaqueLookup(map[string]OpaqueEntry{}, nil,
+	lookup := NewOpaqueLookup(
 		WithOpaqueClock(func() time.Time { return fs.now }),
 		WithOpaqueTTL(time.Minute),
 		WithOpaqueGlob(fs.glob),

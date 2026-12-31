@@ -483,7 +483,8 @@ func TestResendLongAfterWaitsForItsTurn(t *testing.T) {
 		t.Fatalf("started_at %v: not the resend's", sent["started_at"])
 	}
 	hub.waitSent(1)
-	time.Sleep(2500 * time.Millisecond) // a few checks: its message is there, not answered yet
+	pokeAndFinish(t, hub, "checks of the unanswered run") // its message is there, not answered yet
+	pokeAndFinish(t, hub, "more checks of the unanswered run")
 	if n := up.count(said); n != 0 {
 		t.Fatalf("answered before its turn (%d said)", n)
 	}

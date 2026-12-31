@@ -36,6 +36,7 @@ type appServer struct {
 	settled []string                 // the parameters of each thread/settings/update
 	skills  []map[string]any         // what skills/list finds
 	says    map[string]any           // by method: the whole answer, {"error": …} or {"result": …}, instead of the usual one
+	samples int                      // how often it was asked what the user may say next
 	drops   map[string]bool          // the methods that close the connection instead of an answer
 	holds   map[string]chan struct{} // the methods answered only once the channel is closed
 }
@@ -170,6 +171,8 @@ func (s *appServer) answer(method string, params json.RawMessage) (answer map[st
 		s.moves = append(s.moves, method+" "+string(params))
 	case "thread/resume":
 		s.resumed = append(s.resumed, string(params))
+	case "thread/sample":
+		s.samples++
 	case "thread/settings/update":
 		s.settled = append(s.settled, string(params))
 	}

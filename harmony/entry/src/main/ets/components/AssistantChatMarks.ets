@@ -1,6 +1,9 @@
 import { LengthMetrics } from '@kit.ArkUI';
+import { sidebarChatStatusLabelKey } from '../core/SidebarChatStatus';
+import { BackgroundPulseMark } from '../design/BackgroundPulseMark';
 import { Colors } from '../design/Colors';
 import { PhoneStyle } from '../design/PhoneStyle';
+import { tr } from '../design/Strings';
 import { Symbols } from '../design/Symbols';
 import { Tokens } from '../design/Tokens';
 import { assistantChatTitleParts } from '../models/AssistantRecentChats';
@@ -53,12 +56,28 @@ export struct AssistantChatTitle {
 export struct AssistantChatStateMark {
   @Require @Param state: string;
   @Param identity: string = '';
+  @Local private env: NativeEnvironment = nativeEnvironment;
   build() {
     if (this.state === 'working') LoadingProgress()
-      .width(PhoneStyle.sidebarMetric(13,nativeEnvironment.fontScale)).aspectRatio(1)
+      .width(PhoneStyle.sidebarMetric(13,this.env.fontScale)).aspectRatio(1)
       .color(Colors.workingMark).accessibilityLevel('no').id(this.identity+'.working')
+    else if (this.state === 'background_working') Row() {
+      BackgroundPulseMark({
+        markSize: PhoneStyle.sidebarMetric(13, this.env.fontScale),
+        tint: Colors.secondary
+      })
+    }
+      .accessibilityLevel('no')
+      .accessibilityText(tr(sidebarChatStatusLabelKey('background_working')))
+      .id(this.identity + '.background_working')
+    else if (this.state === 'background_waiting') SymbolGlyph(Symbols.waiting)
+      .fontSize(String(PhoneStyle.sidebarMetric(13, this.env.fontScale)) + 'vp')
+      .fontColor([Colors.secondary])
+      .accessibilityLevel('no')
+      .accessibilityText(tr(sidebarChatStatusLabelKey('background_waiting')))
+      .id(this.identity + '.background_waiting')
     else if (this.state === 'needs_you' || this.state === 'unread') Circle()
-      .width(PhoneStyle.sidebarMetric(8,nativeEnvironment.fontScale)).aspectRatio(1)
+      .width(PhoneStyle.sidebarMetric(8,this.env.fontScale)).aspectRatio(1)
       .fill(this.state === 'needs_you' ? Colors.needsMark : Colors.unreadMark).accessibilityLevel('no').id(this.identity+'.'+this.state)
   }
 }

@@ -58,23 +58,29 @@ FAKE_XCODE = textwrap.dedent('''\
         device["state"] = "Booted"
         (root / "state.json").write_text(json.dumps(state))
         bundle = Path(args[args.index("-resultBundlePath") + 1])
-        (root / "probe.pid").write_text(str(os.getpid()))
         if bundle.name == "ios-regular-readiness.xcresult":
             (root / "regular-probe-started").write_text("yes")
             if os.environ.get("REGULAR_PROBE_HANG") == "1":
                 def stop(*_):
-                    (root / "regular-probe.stopped").write_text("terminated")
+                    tmp = root / "regular-probe.stopped.tmp"
+                    tmp.write_text("terminated")
+                    tmp.replace(root / "regular-probe.stopped")
                     sys.exit(143)
                 signal.signal(signal.SIGTERM, stop)
+                (root / "probe.pid").write_text(str(os.getpid()))
                 signal.pause()
             if os.environ.get("REGULAR_PROBE_STATUS", "0") != "0":
                 sys.exit(int(os.environ["REGULAR_PROBE_STATUS"]))
         if os.environ.get("PROBE_HANG") == "1":
             def stop(*_):
-                (root / "probe.stopped").write_text("terminated")
+                tmp = root / "probe.stopped.tmp"
+                tmp.write_text("terminated")
+                tmp.replace(root / "probe.stopped")
                 sys.exit(143)
             signal.signal(signal.SIGTERM, stop)
+            (root / "probe.pid").write_text(str(os.getpid()))
             signal.pause()
+        (root / "probe.pid").write_text(str(os.getpid()))
         if os.environ.get("PROBE_STATUS", "0") != "0":
             sys.exit(int(os.environ["PROBE_STATUS"]))
         bundle = Path(args[args.index("-resultBundlePath") + 1])
@@ -107,13 +113,16 @@ FAKE_XCRUN_WRAPPER = textwrap.dedent('''\
     args = sys.argv[1:]
     root = Path(os.environ["FAKE"])
     if args[:1] == ["xcresulttool"]:
-        (root / "result.pid").write_text(str(os.getpid()))
         if os.environ.get("REGULAR_PROBE_HANG") == "1" or os.environ.get("RESULT_HANG") == "1":
             def stop(*_):
-                (root / "result.stopped").write_text("terminated")
+                tmp = root / "result.stopped.tmp"
+                tmp.write_text("terminated")
+                tmp.replace(root / "result.stopped")
                 sys.exit(143)
             signal.signal(signal.SIGTERM, stop)
+            (root / "result.pid").write_text(str(os.getpid()))
             signal.pause()
+        (root / "result.pid").write_text(str(os.getpid()))
         if args[1:3] == ["test-results", "tests"] or args[2:4] == ["test-results", "tests"]:
             bundle = Path(args[args.index("--path") + 1])
             if bundle.name == "ios-unit.xcresult":

@@ -884,8 +884,6 @@
   "item_tasks_board_find_desc": "Filter tasks on the board by keyword.",
   "item_tasks_direction_okr": "Direction OKR & attribution board",
   "item_tasks_direction_okr_desc": "Show current objectives, trend chart, attribution breakdown, and guidance in a direction's overview.",
-  "item_tasks_direction_okr_collection": "Manual OKR measurement action",
-  "item_tasks_direction_okr_collection_desc": "Show collection status and a button to request a fresh measurement from the direction's dedicated schedule.",
   "item_tasks_delete": "Delete Task",
   "item_tasks_delete_desc": "Permanently delete this task after confirmation.",
   "item_tasks_done_check": "Done Check",

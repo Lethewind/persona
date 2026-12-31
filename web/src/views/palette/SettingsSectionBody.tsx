@@ -471,12 +471,12 @@ export function SettingRowBody({ row }: { row: SettingRow }) {
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate text-meta font-medium text-ink">{row.title}</span>
-        <span className="block truncate text-submeta text-ink-3">{row.subtitle}</span>
+        <span className="block truncate text-label text-ink-3">{row.subtitle}</span>
       </span>
       {quick && (
         <span
           data-setting-state={quick.kind === "toggle" ? (quick.state.isOn ? "on" : "off") : "value"}
-          className={`shrink-0 rounded-chip px-1.5 py-0.5 text-submeta font-medium ${pillClass}`}
+          className={`shrink-0 rounded-chip px-1.5 py-0.5 text-label font-medium ${pillClass}`}
         >
           {quick.state.valueLabel}
         </span>

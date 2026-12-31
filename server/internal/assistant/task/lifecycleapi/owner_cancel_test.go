@@ -232,9 +232,17 @@ func TestServeDeleteOwnerCancelContract(t *testing.T) {
 			wantDec  string
 			wantVer  *int64
 		}{
+			{name: "ordinary_delete", target: "/api/v1/todos/t1", wantCode: 200},
 			{name: "query_owner_device", target: "/api/v1/todos/t1?owner_cancel_decision_id=dec_1&expected_version=2", ownerDev: true, wantCode: 200, wantDec: "dec_1", wantVer: ptrInt64(2)},
 			{name: "body_owner_device", target: "/api/v1/todos/t1", body: `{"owner_cancel_decision_id":"dec_2","expected_version":5}`, ownerDev: true, wantCode: 200, wantDec: "dec_2", wantVer: ptrInt64(5)},
 			{name: "matching_query_and_body", target: "/api/v1/todos/t1?owner_cancel_decision_id=dec_1&expected_version=2", body: `{"owner_cancel_decision_id":"dec_1","expected_version":2}`, ownerDev: true, wantCode: 200, wantDec: "dec_1", wantVer: ptrInt64(2)},
+			{name: "matching_repeats", target: "/api/v1/tasks/t1?owner_cancel_decision_id=dec_1&owner_cancel_decision_id=+dec_1+&expected_version=02&expected_version=2", body: `{"owner_cancel_decision_id":"dec_1","expected_version":2}`, ownerDev: true, wantCode: 200, wantDec: "dec_1", wantVer: ptrInt64(2)},
+			{name: "conflicting_repeated_decision", target: "/api/v1/todos/t1?owner_cancel_decision_id=dec_1&owner_cancel_decision_id=dec_2&owner_cancel_decision_id=dec_1", body: `{"owner_cancel_decision_id":"dec_1"}`, ownerDev: true, wantCode: 400},
+			{name: "conflicting_repeated_version", target: "/api/v1/tasks/t1?owner_cancel_decision_id=dec_1&expected_version=0&expected_version=2", ownerDev: true, wantCode: 400},
+			{name: "malformed_later_version", target: "/api/v1/todos/t1?owner_cancel_decision_id=dec_1&expected_version=2&expected_version=bad", ownerDev: true, wantCode: 400},
+			{name: "negative_later_version", target: "/api/v1/todos/t1?owner_cancel_decision_id=dec_1&expected_version=2&expected_version=-1", ownerDev: true, wantCode: 400},
+			{name: "blank_cannot_hide_decision", target: "/api/v1/todos/t1?owner_cancel_decision_id=&owner_cancel_decision_id=dec_1", wantCode: 403},
+			{name: "blank_cannot_hide_version", target: "/api/v1/todos/t1?expected_version=&expected_version=0", ownerDev: true, wantCode: 400},
 			{name: "conflicting_decision_id", target: "/api/v1/todos/t1?owner_cancel_decision_id=dec_1", body: `{"owner_cancel_decision_id":"dec_2"}`, ownerDev: true, wantCode: 400},
 			{name: "conflicting_expected_version", target: "/api/v1/todos/t1?owner_cancel_decision_id=dec_1&expected_version=1", body: `{"expected_version":2}`, ownerDev: true, wantCode: 400},
 			{name: "expected_version_without_decision", target: "/api/v1/todos/t1?expected_version=2", ownerDev: true, wantCode: 400},
@@ -244,9 +252,11 @@ func TestServeDeleteOwnerCancelContract(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				var gotDec string
 				var gotVer *int64
+				var deleteCalls int
 				h := lifecycleapi.ServeDelete(
 					func(context.Context, http.ResponseWriter) bool { return true },
 					func(ctx context.Context, w http.ResponseWriter, _ *http.Request, _ string) error {
+						deleteCalls++
 						gotDec = lifecycleapi.OwnerCancelDecision(ctx)
 						gotVer = lifecycleapi.OwnerCancelExpectedVersion(ctx)
 						w.WriteHeader(http.StatusOK)
@@ -265,6 +275,13 @@ func TestServeDeleteOwnerCancelContract(t *testing.T) {
 				req.SetPathValue("id", "t1")
 				rec := httptest.NewRecorder()
 				h(rec, req)
+				wantCalls := 0
+				if tc.wantCode == http.StatusOK {
+					wantCalls = 1
+				}
+				if deleteCalls != wantCalls {
+					t.Errorf("delete called %d times, want %d", deleteCalls, wantCalls)
+				}
 				if rec.Code != tc.wantCode {
 					t.Fatalf("status=%d body=%s, want %d", rec.Code, rec.Body.String(), tc.wantCode)
 				}

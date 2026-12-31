@@ -1,8 +1,6 @@
 package node
 
 import (
-	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
-
 	"maps"
 	"path/filepath"
 	"strings"
@@ -11,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orca"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
@@ -98,7 +97,7 @@ func TestOrcaAfterARebootAPersonaAgentIsShownAsItIs(t *testing.T) {
 	if err := pick(t, n, map[string]any{"launcher": "work", "from": "work"}); err != nil {
 		t.Fatalf("moving it back to its launcher: %v", err)
 	}
-	if ps := n.pendingSwitch(sidA); ps == nil || ps.Launcher != "work" {
+	if ps := n.switching().Pending(sidA); ps == nil || ps.Launcher != "work" {
 		t.Fatalf("no switch back to its launcher waits: %+v", ps)
 	}
 	writeClaudePID(t, home, oursPID, sidA) // read only while that pid runs

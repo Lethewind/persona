@@ -543,6 +543,7 @@ internal/outboundhookwire core-capability pure outbound hook DTOs, enums and Pro
 internal/outboxcli legacy
 internal/pageruntime legacy
 internal/passwordpake legacy
+internal/permissionmodel core-capability 3+1 orthogonal permission policy engine and formal model core (RFC issue-51621)
 internal/pgdocker legacy
 internal/pinneddial legacy
 internal/preview legacy

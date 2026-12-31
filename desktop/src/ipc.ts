@@ -1,4 +1,5 @@
-import type { DesktopHubGroup, DesktopSwitchHubResult, DesktopSwitchHubOptions, DesktopHubRosterEntry } from "../../spec/desktop-bridge.js";
+import type { DesktopHubGroup, DesktopSwitchHubResult, DesktopSwitchHubOptions, DesktopHubRosterEntry, DesktopPortTunnelResult } from "../../spec/desktop-bridge.js";
+import { parsePortTunnelRequest } from "./port-tunnel.js";
 import { app, Notification, shell } from "electron";
 import { DesktopDictation, dictationHelperPath } from "./dictation.js";
 import { DesktopMeetingTranscription, meetingTranscriptionHelperPath } from "./meeting-transcription.js";
@@ -102,6 +103,13 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
   readonly ring: { readonly ring: (value: unknown) => void; readonly stop: (id: unknown) => void; readonly stopAll: () => void };
   /** Electron Tier 1 native HTML sandbox controller (ADR-2); omitted defaults fail closed (`verified: false`). */
   readonly htmlSandbox?: DesktopHtmlSandboxIPC;
+  /** Desktop automatic loopback port tunnel; only the foreground Hub window may open one. */
+  readonly portTunnel?: {
+    readonly open: (value: unknown) => Promise<DesktopPortTunnelResult>;
+    readonly close: (value: unknown) => void;
+    readonly closeIfUnused?: (value: unknown) => void;
+    readonly closeAll: () => void;
+  };
   /** macOS Cmd+W close-request coordinator for this Hub view. */
   readonly closeRequest?: {
     readonly handleReply: (requestId: unknown, handled: unknown) => void;
@@ -180,7 +188,7 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
     }
   };
   // A document that goes (navigated away, crashed, closed) takes its dictation, meeting transcription, calls, recordings and detached HTML views with it.
-  const cleanupDictation = () => { cancelDictation(); meetingTranscription.cancel(); deps.live.clear(); deps.ring.stopAll(); deps.htmlSandbox?.closeAll(); deps.closeRequest?.cancel(false); };
+  const cleanupDictation = () => { cancelDictation(); meetingTranscription.cancel(); deps.live.clear(); deps.ring.stopAll(); deps.htmlSandbox?.closeAll(); deps.portTunnel?.closeAll(); deps.closeRequest?.cancel(false); };
   const onBackground = () => {
     deps.closeRequest?.cancel(false);
     if (disposed) {
@@ -249,7 +257,7 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
   (window as unknown as NodeJS.EventEmitter).on("desktop-background", onBackground);
   const onQuit = (event: Electron.Event) => { if (!event.defaultPrevented) cleanupDictation(); }; // kept on: nothing ends
   app.on("before-quit", onQuit);
-  const handlers = ["desktop:switch-hub", "desktop:hub-sign-in-take", "desktop:hub-sign-in-forget", "desktop:pair-hub", "desktop:dictation-start", "desktop:meeting-transcribe-start", "desktop:login-get", "desktop:login-set", "desktop:island-get", "desktop:island-set", "desktop:html-sandbox-open", "desktop:html-sandbox-update", "desktop:html-sandbox-close", "desktop:open-external-url"];
+  const handlers = ["desktop:switch-hub", "desktop:hub-sign-in-take", "desktop:hub-sign-in-forget", "desktop:pair-hub", "desktop:dictation-start", "desktop:meeting-transcribe-start", "desktop:login-get", "desktop:login-set", "desktop:island-get", "desktop:island-set", "desktop:html-sandbox-open", "desktop:html-sandbox-update", "desktop:html-sandbox-close", "desktop:open-external-url", "desktop:port-tunnel-open", "desktop:port-tunnel-close", "desktop:port-tunnel-close-if-unused"];
   const listeners: Array<[string, Parameters<typeof ipc.on>[1]]> = [];
   const listen = (name: string, handler: Parameters<typeof ipc.on>[1]) => {
     listeners.push([name, handler]);
@@ -275,6 +283,7 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
   ipc.handle("desktop:hub-sign-in-forget", async (event, rejectedToken: unknown) => {
     if (!authorized(event) || (rejectedToken !== undefined && typeof rejectedToken !== "string")) return;
     await deps.hubSession?.forget(rejectedToken);
+    deps.portTunnel?.closeAll();
   });
   ipc.handle("desktop:pair-hub", (event, link: unknown, options: unknown) => {
     if (!foregroundAuthorized(event) || typeof link !== "string" || !deps.hubSession) return { ok: false, error: "unavailable" };
@@ -292,6 +301,25 @@ export function installDesktopIPC(window: BrowserWindow, deps: {
     } catch {
       return { ok: false, error: "failed" as const };
     }
+  });
+  ipc.handle("desktop:port-tunnel-open", async (event, request: unknown): Promise<DesktopPortTunnelResult> => {
+    if (!foregroundAuthorized(event)) return { ok: false, reason: "denied" };
+    if (!deps.portTunnel) return { ok: false, reason: "unavailable" };
+    const parsed = parsePortTunnelRequest(request);
+    if (!parsed) return { ok: false, reason: "invalid" };
+    return deps.portTunnel.open(parsed);
+  });
+  ipc.handle("desktop:port-tunnel-close", (event, request: unknown) => {
+    if (!authorized(event) || !deps.portTunnel) return;
+    const parsed = parsePortTunnelRequest(request);
+    if (!parsed) return;
+    deps.portTunnel.close(parsed);
+  });
+  ipc.handle("desktop:port-tunnel-close-if-unused", (event, request: unknown) => {
+    if (!authorized(event) || !deps.portTunnel?.closeIfUnused) return;
+    const parsed = parsePortTunnelRequest(request);
+    if (!parsed) return;
+    deps.portTunnel.closeIfUnused(parsed);
   });
   listen("desktop:hub-roster", (event, report: unknown) => { if (authorized(event)) deps.setHubRoster?.(report); });
   listen("desktop:hub-rosters", event => { event.returnValue = authorized(event) ? deps.hubRosters?.() ?? [] : []; });

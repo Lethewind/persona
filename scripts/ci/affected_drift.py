@@ -118,7 +118,7 @@ def ALLOWED_ROWS(lane_paths):
     ("server", "ci", ("scripts/ci/*", "scripts/test/go_trimpath.sh", ".github/workflows/*"),
      "the lane's own runner and workflow: their unittests run instead"),
     ("web", "ci", ("scripts/ci/web.sh", ".github/workflows/*"), "the lane's own runner and workflow"),
-    ("runtimes", "ci", ("scripts/ci/runtimes.sh", "scripts/ci/opencode-contract.mjs", ".github/workflows/*"), "the lane's own runner and workflow"),
+    ("runtimes", "ci", ("scripts/ci/runtimes.sh", "scripts/ci/opencode-contract.mjs", "scripts/ci/node-test-shard-hook.mjs", ".github/workflows/*"), "the lane's own runner and workflow"),
     # CI's selection itself changed: CI runs every lane.
     ("server", "ci", tuple(lane_paths.SHARED), "CI's selection itself: every lane runs"),
     ("web", "ci", tuple(lane_paths.SHARED), "CI's selection itself: every lane runs"),

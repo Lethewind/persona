@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { contrast, pageToken } from "./extension-theme";
+import { contrast } from "./extension-theme";
+import { pageToken } from "./page-token";
 import {
   ACCENT_PRESETS, accentChoice, accentCSS, accentTokens, applyLook, DEFAULT_GLASS_TRANSLUCENCY, glassTranslucency, personaAccent,
   PRESET_COLORS, replyHighlight, REPLY_HIGHLIGHT_KEY, REPLY_HIGHLIGHTS, savedPersonaAccent, setAccentChoice, setExtensionThemeActive, setGlassTranslucency, setPersonaAccent,

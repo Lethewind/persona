@@ -83,6 +83,12 @@ func WithTerminalHeaders(ctx context.Context) context.Context {
 	return context.WithValue(ctx, terminalHeadersKey{}, true)
 }
 
+// TerminalHeaders reports whether ctx opted into the compact terminal state projection.
+func TerminalHeaders(ctx context.Context) bool {
+	v, _ := ctx.Value(terminalHeadersKey{}).(bool)
+	return v
+}
+
 // TodoTerminalHeader is present only for legacy rows (both axes empty) and
 // complete, idle terminal states. Partial axes need the full restore path.
 type TodoTerminalHeader struct {

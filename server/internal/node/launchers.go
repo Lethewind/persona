@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 
 	"github.com/nwverse/persona/server/internal/node/workspace"
@@ -481,7 +482,7 @@ func (n *Node) inferLauncher(id string) string {
 // name the directory.
 func (n *Node) profileLauncher(id string) string {
 	profile := claude.TranscriptProfile(n.claudeTranscript(id, true))
-	if profile == "" || sameScopePath(profile, filepath.Join(n.home, ".claude")) {
+	if profile == "" || nodeassistant.SameScopePath(profile, filepath.Join(n.home, ".claude")) {
 		return ""
 	}
 	return matchLauncherByConfigDir(slices.Concat(n.cachedLaunchers(), n.managedInferLaunchers()), profile)

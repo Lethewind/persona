@@ -413,13 +413,14 @@ func classifySendError(err error) (string, string) {
 	var pe *platformError
 	if errors.As(err, &pe) {
 		switch {
-		case pe.status >= 500:
+		case pe.transport:
 			return segUnknown, pe.Error()
-		case pe.code == codeMessageBeingSent:
+		case pe.status >= 500 || pe.code == codeMessageBeingSent || pe.code == codePlatformInternalError:
 			return segUnknown, pe.Error()
-		case pe.status == http.StatusTooManyRequests || pe.code == 99991400 || pe.code == 230020:
-			return segFailed, pe.Error()
-		case pe.status >= 400:
+		case pe.status == http.StatusTooManyRequests ||
+			pe.code == 99991400 || pe.code == 230020 || pe.code == codeOpRateLimited ||
+			pe.status >= 400 ||
+			(pe.status >= 200 && pe.status < 300 && pe.code != 0):
 			return segFailed, pe.Error()
 		}
 	}
@@ -440,7 +441,11 @@ func (e *platformError) Error() string {
 	return fmt.Sprintf("lark bot: HTTP %d code %d: %s", e.status, e.code, e.msg)
 }
 
-const codeMessageBeingSent = 230049
+const (
+	codeMessageBeingSent      = 230049
+	codeOpRateLimited         = 230429
+	codePlatformInternalError = 99991500
+)
 
 type feishuAPI struct {
 	domain   string
@@ -556,8 +561,8 @@ func (a *feishuAPI) updateCardMessage(ctx context.Context, messageID, cardJSON s
 }
 
 func clip(s string, n int) string {
-	if len(s) <= n {
-		return s
+	if n <= 0 {
+		return ""
 	}
-	return s[:n]
+	return truncateUTF8Bytes(s, n)
 }

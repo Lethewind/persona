@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
@@ -587,7 +588,7 @@ func TestCodexWaitPromotionToARevokedGuest(t *testing.T) {
 	n, _, _, _ := codexWaitHerdr(t)
 	id := startWaiting(t, n).SessionID
 	w := n.panes.View().WaitByID(id)
-	n.state.RevokeGuest(startThread, guestMeeting, "")
+	n.state.RevokeGuest(startThread, sessionassistant.GuestMeeting, "")
 	saved := map[string]recordtest.Row{}
 	recordtest.OnSave(n.state, func(id string, v recordtest.Row) { saved[id] = v })
 	tok := bindReadonlyReport(t, n, "w1:p2", w.ID())

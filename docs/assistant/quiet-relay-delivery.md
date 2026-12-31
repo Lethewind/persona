@@ -1,6 +1,6 @@
 # Delivering kept relays
 
-`conversation_send` defaults to `wake: true`: an idle recipient wakes; a busy recipient queues the message behind its active turn without interruption. Use this default for requests needing a reply or action. `wake: false` is only for acknowledgements and information needing neither: it never wakes an idle recipient. Use `wake_by` for a deadline fallback.
+`conversation_send` defaults to `wake: true`: an idle recipient wakes; a busy recipient queues the message behind its active turn without interruption. Use this default for requests needing a reply or action. `wake: false` is only for acknowledgements and information needing neither: it never wakes an idle recipient. Use `wake_by` for a deadline fallback. If another conversation handed you the owner's request and still needs an answer, send the answer without `wake: false` or `wake_by` and skip acknowledgements and FYIs.
 
 The Web queue summary offers **Deliver now** when quiet or deferred messages are waiting and the owner can edit, is online, and the conversation is not compacting. The button submits no message text and does not manufacture an owner message. It has an in-flight guard and reports queue admission or failure; failure leaves the messages visible. A late response from a different conversation cannot show a toast in the current conversation.
 

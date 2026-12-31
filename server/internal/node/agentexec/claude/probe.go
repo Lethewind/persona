@@ -79,25 +79,41 @@ func probeMissWord(line string) string {
 	return ""
 }
 
-func claudeMissingFromLines(lines []string, exit127 bool) bool {
+// MissingFromLines reports whether stderr/stdout lines from running launcher indicate that the Claude Code CLI itself
+// is missing (as opposed to another custom launcher or an unrelated command-not-found line from shell startup files).
+func MissingFromLines(launcher string, lines []string, exit127 bool) bool {
 	for _, l := range lines {
 		if strings.Contains(l, "claude not found in PATH") {
 			return true
 		}
 	}
-	foundClaude, other := false, false
+	if launcher != "" {
+		mark := "personad launch " + launcher + ": cannot run its program "
+		for _, l := range lines {
+			if strings.Contains(l, mark) {
+				return false
+			}
+		}
+	}
+	code, other := "", false
 	for _, l := range lines {
 		word := probeMissWord(l)
 		switch {
 		case word == "":
 		case filepath.Base(word) == "claude":
-			foundClaude = true
+			code = "claude"
+		case launcher != "" && word == launcher:
+			code = "launcher"
 		default:
 			other = true
 		}
 	}
-	if foundClaude {
-		return true
+	if code != "" {
+		return code == "claude"
 	}
-	return exit127 && !other
+	return exit127 && !other && (launcher == "" || launcher == "claude")
+}
+
+func claudeMissingFromLines(lines []string, exit127 bool) bool {
+	return MissingFromLines("claude", lines, exit127)
 }

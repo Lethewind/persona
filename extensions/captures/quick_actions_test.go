@@ -74,3 +74,33 @@ func TestCaptureQuickSnapshotHasCountsAndNoSensitiveText(t *testing.T) {
 		t.Fatalf("snapshot leaked content: %q", raw)
 	}
 }
+
+func TestCaptureQuickPrepareConflictKeepsTheOriginalAndExecuteRechecks(t *testing.T) {
+	store := newFixtureStore()
+	service := newTestService(t, store)
+	ctx := context.Background()
+
+	// Prepare before the first execute is a dry run and creates nothing.
+	prepared, err := service.quickSave(ctx, captureQuickRequest("prepare", "operation-quick-conflict", "same text", "full"))
+	if err != nil || prepared.Quick.Receipt != nil {
+		t.Fatalf("prepare first = %+v err=%v", prepared, err)
+	}
+	if store.count(testScope) != 0 {
+		t.Fatalf("prepare created rows: %d", store.count(testScope))
+	}
+
+	executed, err := service.quickSave(ctx, captureQuickRequest("execute", "operation-quick-conflict", "same text", "full"))
+	if err != nil || executed.Quick.Receipt == nil || executed.Quick.Receipt.Duplicate {
+		t.Fatalf("execute = %+v err=%v", executed, err)
+	}
+	// Once the row exists, prepare and execute with changed content both conflict, preserving content validation.
+	if _, err := service.quickSave(ctx, captureQuickRequest("prepare", "operation-quick-conflict", "changed text", "full")); err == nil {
+		t.Fatal("prepare accepted different content for one operation")
+	}
+	if _, err := service.quickSave(ctx, captureQuickRequest("execute", "operation-quick-conflict", "other text", "full")); err == nil {
+		t.Fatal("execute accepted changed content after commit")
+	}
+	if store.count(testScope) != 1 {
+		t.Fatalf("replays must keep one row: %d", store.count(testScope))
+	}
+}

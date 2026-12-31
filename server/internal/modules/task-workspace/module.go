@@ -71,26 +71,13 @@ func (m Module) Register(h modapi.Host) error {
 	if err := addWorkspaceRoutes(h, config, governance, governanceRoutes(governance)); err != nil {
 		return err
 	}
+	// The OKR write/collection feature is retired: the four record collections stay frozen and only the read board
+	// route/tool remain. The direction port supplies tenure resolution; the lead authority guards the read tool.
 	okr := newOKRStore(h.Records())
-	okr.directionsRequired = true
 	if config != nil {
 		okr.directions = config
-		if lister, ok := config.(okrDirectionLister); ok {
-			okr.directionLister = lister
-		}
-		// The frozen WorkspaceConfigPort keeps its method set; the live-seat verifier is an
-		// optional narrow capability the manager implements on the same workspace port.
 		if authority, ok := config.(modapi.WorkspaceLeadAuthority); ok {
 			okr.lead = authority
-		}
-	}
-	// Owner approval for proposal decisions uses the governance confirmation seam when present.
-	okr.confirmer = governance
-	if schedules := h.Schedules(); schedules != nil {
-		okr.schedules = schedules
-		okr.owned = schedules
-		if err := schedules.RegisterSlot(okrCollectionSlot, okr); err != nil {
-			return err
 		}
 	}
 	if err := addWorkspaceRoutes(h, config, okr, okrRoutes(okr)); err != nil {
@@ -128,11 +115,6 @@ func (m Module) Register(h modapi.Host) error {
 			return err
 		}
 	}
-	if okr.owned != nil {
-		if err := h.AddBackgroundJob(okrCollectionReconcileJob, okr.runCollectionReconcile); err != nil {
-			return err
-		}
-	}
 	if err := registerProgress(h, words, config); err != nil {
 		return err
 	}
@@ -141,10 +123,6 @@ func (m Module) Register(h modapi.Host) error {
 
 // ownerWordsTriageJob is the background job that runs the triage of the owner's words.
 const ownerWordsTriageJob = "owner-words-triage"
-
-// okrCollectionReconcileJob sweeps owned collection tasks into the state the
-// active tenure, cycle and grant imply.
-const okrCollectionReconcileJob = "okr-collection-reconcile"
 
 // roleHeader is the hub-relayed caller role header (matches assistantwire.RoleHeader;
 // task-workspace reaches Persona only through modapi).

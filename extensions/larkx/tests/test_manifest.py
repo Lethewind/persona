@@ -15,7 +15,7 @@ class ManifestTest(unittest.TestCase):
         cls.manifest = json.loads(path.read_text(encoding="utf-8"))
 
     def test_release_version(self):
-        self.assertEqual(self.manifest["version"], "0.33.1")
+        self.assertEqual(self.manifest["version"], "0.34.1")
 
     def test_persona_floor_supports_configuration_sections(self):
         requirement = self.manifest["engines"].get("persona", "")

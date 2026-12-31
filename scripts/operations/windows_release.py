@@ -31,13 +31,15 @@ GZIP = re.compile(r"(personad|persona-node|persona-link)-(windows)-(amd64|arm64)
 MAX_BINARY_SIZE = 512 * 1024 * 1024
 PE_HEADER_CAPTURE_BYTES = 1 << 20
 COMMAND_TIMEOUT = 20
+PE_SUBSYSTEM_WINDOWS_GUI = 2
+PE_SUBSYSTEM_WINDOWS_CUI = 3
 
 
 class WindowsReleaseError(ValueError):
     """A release-check failure whose message contains no machine paths or command output."""
 
 
-def check_pe_header(header, target):
+def check_pe_header(header, target, program):
     if len(header) < 64 or header[:2] != b"MZ":
         raise WindowsReleaseError("Windows executable has no PE header")
     offset = int.from_bytes(header[60:64], "little")
@@ -45,6 +47,18 @@ def check_pe_header(header, target):
     if (offset < 64 or offset + 6 > len(header) or header[offset:offset + 4] != b"PE\0\0"
             or int.from_bytes(header[offset + 4:offset + 6], "little") != machine):
         raise WindowsReleaseError("Windows executable PE architecture differs from the archive")
+    if offset + 4 + 20 + 70 > len(header):
+        raise WindowsReleaseError("Windows executable PE optional header is truncated")
+    subsystem = int.from_bytes(header[offset + 4 + 20 + 68:offset + 4 + 20 + 70], "little")
+    expected_subsystem = (
+        PE_SUBSYSTEM_WINDOWS_GUI if program == "persona-link-service.exe"
+        else PE_SUBSYSTEM_WINDOWS_CUI
+    )
+    if subsystem != expected_subsystem:
+        kind = "GUI" if expected_subsystem == PE_SUBSYSTEM_WINDOWS_GUI else "console"
+        raise WindowsReleaseError(
+            "Windows executable PE subsystem is %d, expected %d (%s)" % (subsystem, expected_subsystem, kind)
+        )
 
 
 def report_name(name):
@@ -127,7 +141,7 @@ def inspect_archive(path, version, destination=None):
                         output.close()
                 if size != entry.file_size:
                     raise WindowsReleaseError("Windows executable size differs from ZIP entry")
-                check_pe_header(header, target)
+                check_pe_header(header, target, program)
                 members[program] = {"size": size, "sha256": digest.hexdigest()}
         if fingerprint(path) != before:
             raise WindowsReleaseError("Windows archive changed during verification")
@@ -222,7 +236,7 @@ def inspect_gzip(path, program, target, destination=None):
                 output.close()
         if not 0 < size <= MAX_BINARY_SIZE:
             raise WindowsReleaseError("Invalid Windows executable size")
-        check_pe_header(header, target)
+        check_pe_header(header, target, program + ".exe")
         if fingerprint(path) != before:
             raise WindowsReleaseError("Windows executable archive changed during verification")
     except BaseException:

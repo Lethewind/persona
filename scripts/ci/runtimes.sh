@@ -57,9 +57,14 @@ if total < 1 or index < 1 or index > total:
 
 # Measured CI durations (seconds) for the heaviest Antigravity test files so LPT balances real wall-clock
 # load instead of line count (for example, desktop.test.js is ~9k lines / ~12s while queue-handoff.test.js
-# is ~8k lines / ~155s and node-program.test.js is ~100 lines / ~31s).
+# is ~8k lines / ~220s and node-program.test.js is ~100 lines / ~31s).
+#
+# queue-handoff.test.js alone exceeds 200s serially inside a single node:test worker, so when sharded across
+# N >= 3 shards its top-level tests are split evenly across all N shards via node-test-shard-hook.mjs, and the
+# remaining test files are LPT-partitioned across the N shards. Every file and every top-level test runs in
+# exactly one shard (100% coverage, zero overlap).
+SPLIT_FILE = "test/queue-handoff.test.js"
 KNOWN_WEIGHTS = {
-    "test/queue-handoff.test.js": 155,
     "test/stream.test.js": 56,
     "test/rewind.test.js": 47,
     "test/node-program.test.js": 31,
@@ -99,9 +104,13 @@ KNOWN_WEIGHTS = {
 }
 
 files = sorted(glob.glob("integrations/antigravity/test/*.test.js"))
+has_split_file = False
 weighted = []
 for path in files:
     rel = os.path.relpath(path, "integrations/antigravity")
+    if rel == SPLIT_FILE and total > 1:
+        has_split_file = True
+        continue
     with open(path, "rb") as fh:
         lines = sum(1 for _ in fh)
     weight = KNOWN_WEIGHTS.get(rel, max(1, (lines + 199) // 200))
@@ -115,7 +124,12 @@ for weight, _lines, rel in weighted:
     loads[target] += weight
     buckets[target].append(rel)
 
-for rel in sorted(buckets[index - 1]):
+selected = []
+if has_split_file:
+    # Put the split file first so its worker starts immediately alongside other files.
+    selected.append(SPLIT_FILE)
+selected.extend(sorted(buckets[index - 1]))
+for rel in selected:
     print(rel)
 PY
 }
@@ -144,9 +158,18 @@ case "$shard" in
       printf 'runtimes: antigravity shard %s/3 selected 0 test files\n' "$shard_num" >&2
       exit 1
     fi
-    ci_run "integrations/antigravity tests (shard ${shard_num}/3)" 300 \
-      bash -c 'cd integrations/antigravity && conc="$1"; shift; node --test "--test-concurrency=$conc" "$@"' \
-      bash "$test_concurrency" "${shard_files[@]}"
+    hook_path="$(cd "$(dirname "$0")" && pwd)/node-test-shard-hook.mjs"
+    if [ -f "integrations/antigravity/test/queue-handoff.test.js" ]; then
+      PERSONA_NODE_TEST_SPLIT_FILE="queue-handoff.test.js" \
+      PERSONA_NODE_TEST_SPLIT_SHARD="${shard_num}/3" \
+      ci_run "integrations/antigravity tests (shard ${shard_num}/3)" 300 \
+        bash -c 'cd integrations/antigravity && hook="$1" conc="$2"; shift 2; node --import "$hook" --test "--test-concurrency=$conc" "$@"' \
+        bash "$hook_path" "$test_concurrency" "${shard_files[@]}"
+    else
+      ci_run "integrations/antigravity tests (shard ${shard_num}/3)" 300 \
+        bash -c 'cd integrations/antigravity && conc="$1"; shift; node --test "--test-concurrency=$conc" "$@"' \
+        bash "$test_concurrency" "${shard_files[@]}"
+    fi
     exit 0
     ;;
 esac

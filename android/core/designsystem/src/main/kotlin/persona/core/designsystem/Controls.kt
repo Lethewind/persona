@@ -1070,7 +1070,23 @@ object SpinnerTokens {
  * drawing, so a turn draws the arc again and recomposes nothing (iOS's spinners turn off the main thread).
  */
 @Composable
-fun JSpinner(modifier: Modifier = Modifier, color: Color = if (PersonaTheme.style == AppStyle.Brief) PersonaTheme.palette.ink else PersonaTheme.palette.accent, stroke: Dp = 2.2.dp) {
+fun JSpinner(
+    modifier: Modifier = Modifier,
+    color: Color = if (PersonaTheme.style == AppStyle.Brief) PersonaTheme.palette.ink else PersonaTheme.palette.accent,
+    stroke: Dp = 2.2.dp,
+    markKind: SidebarRowMarkKind = SidebarRowMarkKind.ForegroundWorking,
+) {
+    when (markKind) {
+        SidebarRowMarkKind.BackgroundRunning -> {
+            JBackgroundRunningMark(modifier = modifier, size = Tokens.Size.iconXS)
+            return
+        }
+        SidebarRowMarkKind.BackgroundWaiting -> {
+            JBackgroundWaitingMark(modifier = modifier, size = Tokens.Size.iconXS)
+            return
+        }
+        else -> Unit
+    }
     val turning = !PersonaTheme.reduceMotion
     val loading = stringResource(R.string.designsystem_loading)
     // Read while drawing only, never while composing: each frame draws the arc again and composes nothing.

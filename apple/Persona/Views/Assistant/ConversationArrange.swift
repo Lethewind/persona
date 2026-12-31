@@ -1,5 +1,12 @@
 import Foundation
+import PersonaAssistant
 import SwiftUI
+
+nonisolated extension ConversationOrder {
+    static func sorted(_ rows: [Session], by order: [String]) -> [Session] {
+        sorted(rows, by: order, id: \.sessionID)
+    }
+}
 
 /// The hub took a conversation order without keeping it (#23285): a hub from before `conversation_order` answers a
 /// write without the field, which must not pass for an order saved (the web's conversation-order-save.ts).

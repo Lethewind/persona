@@ -97,7 +97,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 			defer cancel()
 			if !req.Resume && in.AgentID == "" && validID(sid) && n.awaitStateLoaded(scan) == nil {
 				if st, ok := n.state.Get(sid); n.isAssistantSession(sid) {
-					if guest, _, _, _, _ := n.guestSessionInfo(sid, in.Cwd); ok && !guest && (st.CompactProfile() != compaction.Discussion() || owns != nil && owns(sid)) {
+					if guest, _, _, _, _ := n.guests(nil).Resolve(sid, in.Cwd); ok && !guest && (st.CompactProfile() != compaction.Discussion() || owns != nil && owns(sid)) {
 						return n.preCompact(scan, sid, st), nil
 					}
 				} else if !n.claudeTranscriptOpen(sid, in.TranscriptPath, nil) && n.hooks.BeginIdleCompact(sid, time.Now()) {
@@ -202,8 +202,8 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 	// needs only the cua-driver and op checks below: one that names neither goes on here, before the card's title is
 	// looked up (a re-read of the transcript's tail) and its claude is watched (#2474). Never take this fast path
 	// before hub state finishes loading or for any guest/revoked-guest or router session.
-	isGuestEarly, _, _, _, _ := n.guestSessionInfoFast(sid, in.Cwd)
-	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(toolInput) && !bashNamesOp(toolInput) && !larkgateport.MaybeContainsCLIDocWrite(toolInput) && n.recordsLoaded() && !isGuestEarly && !n.isVisitorSession(sid) && !n.isRouterSession(sid) && !n.isAssistantSession(sid) && !req.WriteBoundary && !n.hasSessionContentTaint(sid) && !n.hasSessionBoundaryConstraints(sid) {
+	isGuestEarly, _, _, _, _ := n.guests(nil).Lookup(sid, in.Cwd, false)
+	if in.HookEventName == "PreToolUse" && in.ToolName == "Bash" && !bashNamesCua(toolInput) && !bashNamesOp(toolInput) && !larkgateport.MaybeContainsCLIDocWrite(toolInput) && n.recordsLoaded() && !isGuestEarly && !n.sessionFlags().Visitor(sid) && !n.sessionFlags().Router(sid) && !n.isAssistantSession(sid) && !req.WriteBoundary && !n.hasSessionContentTaint(sid) && !n.hasSessionBoundaryConstraints(sid) {
 		return nil, nil // not a conversation started with the write boundary or content taint either: checked below
 	}
 	createdAt := time.Now().UTC() // legacy client without occurrence transport
@@ -261,9 +261,9 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		}
 		return elicitationOutput(ix, res), nil
 
-	case (in.HookEventName == "PreToolUse" || in.HookEventName == "PermissionRequest") && !nodekit.VisitorHookAllowsTool(in.ToolName) && (n.isVisitorSession(sid) || n.isRouterSession(sid)):
+	case (in.HookEventName == "PreToolUse" || in.HookEventName == "PermissionRequest") && !nodekit.VisitorHookAllowsTool(in.ToolName) && (n.sessionFlags().Visitor(sid) || n.sessionFlags().Router(sid)):
 		msg := nodekit.VisitorToolDeniedMessage
-		if !n.isVisitorSession(sid) {
+		if !n.sessionFlags().Visitor(sid) {
 			msg = nodekit.RouterToolDeniedMessage
 		}
 		if in.HookEventName == "PreToolUse" {
@@ -310,7 +310,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		if err := n.awaitStateLoaded(ctx); err != nil {
 			return permissionDecision(map[string]any{"behavior": "deny", "message": "Session state unavailable."}), nil
 		}
-		if isGuest, _, _, _, _ := n.guestSessionInfo(sid, in.Cwd); isGuest {
+		if isGuest, _, _, _, _ := n.guests(nil).Resolve(sid, in.Cwd); isGuest {
 			return permissionDecision(map[string]any{"behavior": "deny", "message": "Guest sessions cannot change permission mode."}), nil
 		}
 		n.prepareExitPlan(sid, in.ToolInput, &ix)

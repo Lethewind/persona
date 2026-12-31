@@ -6018,11 +6018,12 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
   await first.runtime.stop()
 
   // Second runtime on the same agyDir with a controllable credential-stamp gate so we deterministically pause
-  // inside checkCredentials() before acpFor() runs.
+  // inside checkCredentials() before acpFor() runs. Disable periodic credentialCheckMs so background reapers
+  // cannot trip blockStamp concurrently with the explicit credGate1 call.
   mkdirSync(join(first.agyDir, 'brain', warmupRaw, '.system_generated', 'logs'), { recursive: true })
   let blockStamp = false
   let stampEnteredResolve
-  let releaseStamp
+  const stampReleases = []
   let stampEntered = new Promise((r) => { stampEnteredResolve = r })
   const n2 = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
   const rt2 = createAgyRuntime({
@@ -6032,10 +6033,11 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
     home: first.dir,
     socketPath: n2.path,
     exportPollMs: 50,
+    credentialCheckMs: 60_000,
     readCredentialStamp: async () => {
       if (!blockStamp) return 'stamp-1'
       stampEnteredResolve?.()
-      await new Promise((r) => { releaseStamp = r })
+      await new Promise((r) => { stampReleases.push(r) })
       return 'stamp-1'
     },
     log: () => {},
@@ -6055,6 +6057,9 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
   // Case 1: send #1 omits required channel and pauses in checkCredentials(); matching steer #2 supplies the channel
   // and is accepted into runner.pendingSteers before acpFor throws channel_required. Steer #2 must be requeued and
   // delivered exactly once instead of vanishing silently.
+  // Clear any background credential check before arming the gate so stampEntered is guaranteed to resolve from credGate1,
+  // and wait until send1 has entered activeTurns before issuing steer #2 so send #2 never races ahead of send1's setup.
+  await rt2._checkCredentials(false)
   blockStamp = true
   const credGate1 = rt2._checkCredentials(true)
   await stampEntered
@@ -6064,6 +6069,8 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
     assistant: true,
     client_msg_id: 'cmsg-acpfor-1',
   })
+  await until('send1 entered setup window', () =>
+    n2.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)?.status === 'working', SLOW)
   const steerRes = await n2.peer.call('session.send', {
     session_id: first.pid,
     text: 'steered before acpFor throws',
@@ -6075,7 +6082,7 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
   assert.equal(steerRes?.queued, undefined, 'setup-window steer must be accepted into pendingSteers')
 
   blockStamp = false
-  releaseStamp()
+  for (const r of stampReleases.splice(0)) r()
   await credGate1
   await assert.rejects(send1, (err) => err?.code === 'channel_required')
 
@@ -6094,7 +6101,7 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
   await rt2.stop()
   let blockStamp2 = false
   let stampEntered2Resolve
-  let releaseStamp2
+  const stampReleases2 = []
   const stampEntered2 = new Promise((r) => { stampEntered2Resolve = r })
   const n3 = await startFakeNode(t, { features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'assistant_pids', 'a2a_mcp'] })
   const rt3 = createAgyRuntime({
@@ -6104,10 +6111,11 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
     home: first.dir,
     socketPath: n3.path,
     exportPollMs: 50,
+    credentialCheckMs: 60_000,
     readCredentialStamp: async () => {
       if (!blockStamp2) return 'stamp-1'
       stampEntered2Resolve?.()
-      await new Promise((r) => { releaseStamp2 = r })
+      await new Promise((r) => { stampReleases2.push(r) })
       return 'stamp-1'
     },
     log: () => {},
@@ -6123,6 +6131,7 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
   first.pushUpdate({ sessionId: warmupRaw, end: true })
   await until('warmup 2 settled', () => n3.last('runtime.sessions')?.sessions.find((s) => s.session_id === warmupPid)?.status !== 'working', SLOW)
 
+  await rt3._checkCredentials(false)
   blockStamp2 = true
   const credGate2 = rt3._checkCredentials(true)
   await stampEntered2
@@ -6132,6 +6141,8 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
     assistant: true,
     client_msg_id: 'cmsg-acpfor-bad-1',
   })
+  await until('sendBad1 entered setup window', () =>
+    n3.last('runtime.sessions')?.sessions.find((s) => s.session_id === first.pid)?.status === 'working', SLOW)
   const steerBadRes = await n3.peer.call('session.send', {
     session_id: first.pid,
     text: 'bad steer also missing channel',
@@ -6142,7 +6153,7 @@ test('preserves accepted setup-window steer when acpFor throws before runTurn en
   assert.equal(steerBadRes?.queued, undefined)
 
   blockStamp2 = false
-  releaseStamp2()
+  for (const r of stampReleases2.splice(0)) r()
   await credGate2
   await assert.rejects(sendBad1, (err) => err?.code === 'channel_required')
   await until('requeued failing steer surfaces explicit turn_error', () => {
@@ -6360,7 +6371,10 @@ test('steered mid-turn USER_INPUT persists .persona-steered-inputs before brain 
     return r && r.status !== 'working' && String(r.last_text || '').includes('After steer.')
   }, SLOW)
 
-  const settledItems = (await fx.n.peer.call('session.items', { session_id: fx.pid })).items ?? []
+  const settledItems = await until('settled items include turn_duration', async () => {
+    const { items } = await fx.n.peer.call('session.items', { session_id: fx.pid })
+    return items?.some((it) => it.kind === 'turn_duration') ? items : false
+  }, SLOW)
   const settledUsers = settledItems.filter((it) => it.role === 'user')
   assert.deepEqual(settledUsers.map((u) => [u.text, u.queued === true]), [
     ['First turn', false],

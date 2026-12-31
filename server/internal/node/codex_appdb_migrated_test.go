@@ -4,6 +4,7 @@ package node
 
 import (
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,9 +28,7 @@ func writeMigratedCodexApp(t *testing.T, home, dbSQL string) {
 	if out, err := exec.Command(sqlite, filepath.Join(home, "state_5.sqlite"), dbSQL).CombinedOutput(); err != nil {
 		t.Fatalf("sqlite3: %v: %s", err, out)
 	}
-	codexAppDBs.Lock()
-	clear(codexAppDBs.byHome) // read the database again now, not after codexAppDBRefresh
-	codexAppDBs.Unlock()
+	appdb.StateRows.Reset()
 }
 
 // A chat the migrated App writes only to the state database (no legacy sidebar keys) is still an App sidebar chat:

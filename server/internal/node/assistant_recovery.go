@@ -6,7 +6,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
@@ -73,25 +72,15 @@ func (n *Node) claudeResultKinds(id string) []string {
 		return nil
 	}
 	f := readQuickMeta(path, st).turnErr
-	gatewayQuota := false
-	taskExecution := false
-	if f.kind == proto.TurnErrorUsageLimit && f.text != "" && assistantwire.GatewayQuotaText(f.text) {
-		gatewayQuota = true
-		if st, _ := n.state.Get(id); st.TaskExecution() {
-			taskExecution = true // only strict tasks own a bounded same-model retry
-		}
-	}
-	return nodeassistant.W122ResultKinds(f.resumes, f.text, f.kind, gatewayQuota, taskExecution)
+	return n.recoveryRecords().ResultKinds(id, f.resumes, f.text, f.kind)
 }
 
 // clearAssistantRecovery ends p's chain on a result that needs no recovery. answered: the turn succeeded, so a chain
-// that had moved to another model holds the conversation on it (assistant_fallback_hold.go).
+// that had moved to another model holds the conversation on it (assistant/holds.go).
 func (n *Node) clearAssistantRecovery(p *nodeassistant.Process, answered bool) {
 	if p == nil || p.ID() == "" {
 		return
 	}
-	launcher := p.StartedWith().Launcher
-	model := p.Runs()
 	n.mu.Lock()
 	if n.assistantState.recoveryClosed && n.processes.Session(p.ID()) != p {
 		n.recoveries().OverBetween(p.ID(), p) // the result handler may clear busy only after adopt has inspected it
@@ -105,19 +94,12 @@ func (n *Node) clearAssistantRecovery(p *nodeassistant.Process, answered bool) {
 	needPersist := false
 	var completed *nodeassistant.Recovery
 	if n.processes.Session(p.ID()) == p { // a replaced process's late result cannot clear its replacement's recovery
-		r, from, moved := n.recoveries().Over(p.ID(), launcher)
-		completed = r
-		if answered && moved { // side effects stay under n.mu (n.mu->state.mu)
-			if from.Model == model.Model {
-				needPersist = n.processes.ReleaseMark(markRecords{n}, p.ID(), from.Model)
-			}
-			n.processes.Hold(p.ID(), launcher, from, model, p.OpenedOn(), time.Now()) // after any release: a configured answer keeps the sticky hold (#3788)
-		}
+		completed, needPersist = n.recoveries().FinishModel(&n.processes, n.recoveryRecords(), p, answered)
 	}
 	n.mu.Unlock()
 	p.LeaveRecovery(completed) // the next queued turn must not inherit the finished turn's chain
 	if needPersist {
-		n.processes.RecordMark(markRecords{n}, p.ID())
+		n.processes.RecordMark(n.recoveryRecords(), p.ID())
 		n.notifySessions()
 	}
 }
@@ -168,7 +150,7 @@ func (n *Node) reserveRecovery(p *nodeassistant.Process, expected *nodeassistant
 	asked, ran, _ := p.TurnAsked()
 	replyModel := asked.ReplyModel
 	v, stop, toolSearchRemembered := nodeassistant.W122FailureVerdict(w122RecoveryDeps{n}, p.ID(), p.StartedWith().Launcher, p.RunningModel(), p.StartedWith().Endpoint,
-		result, failed, unavailable, strictProtectedExecution(executionOf(p, ran)), ran.Strict, p.StartedWith().ToolSearchOff, p.StartedWith().Agent, replyModel, asked.RepliedAt, kinds)
+		result, failed, unavailable, nodeassistant.ProtectedExecution(ran), ran.Strict, p.StartedWith().ToolSearchOff, p.StartedWith().Agent, replyModel, asked.RepliedAt, kinds)
 	if toolSearchRemembered {
 		// The endpoint refused Claude Code's tool search (#10365): the rule remembered it for the launcher/model, so
 		// the next start loads every tool and the turn is resent once in such a process; refused again, the turn ends.
@@ -271,7 +253,7 @@ func (n *Node) attemptSent(p *nodeassistant.Process, attempt *nodeassistant.Atte
 // switchRecovery picks the model the attempt goes on with, and shows the switch. It says no when there is none.
 func (n *Node) switchRecovery(ctx context.Context, p *nodeassistant.Process, attempt *nodeassistant.Attempt) bool {
 	id, launcher := p.ID(), p.StartedWith().Launcher
-	if strictProtectedExecution(executionOf(p, attempt.Execution())) || n.recoveryProtected(id) {
+	if n.recoveryRecords().ModelSession(id).ProtectedTurn(attempt.Execution()) {
 		return false // a recovery queued before an upgrade/handover must obey the current policy too
 	}
 	list, err := assistantRecoveryModels(ctx, n, launcher)
@@ -280,19 +262,18 @@ func (n *Node) switchRecovery(ctx context.Context, p *nodeassistant.Process, att
 		return false
 	}
 	list = assistantrecovery.ResolveListModels(list, func(model string) string { return n.claudeModelArg(launcher, model) })
-	failed, configured := attempt.Failed()
-	fit := n.assistantFallbackFit(ctx, id, launcher, list, configured, failed)
-	moved, ok := attempt.Switch(&n.processes, list, assistantrecovery.NewFit(fit.need, fit.prefer, fit.windows))
+	fit := n.assistantFallbackFit(ctx, id, launcher, list, attempt)
+	moved, ok := attempt.Switch(&n.processes, list, fit)
 	if !ok {
-		if fit.need > 0 && len(fit.windows) > 0 {
-			n.logger.Printf("assistant %s: no fallback model left whose window holds %d tokens", id[:8], fit.need)
+		if fit.Need() > 0 && len(fit.Windows()) > 0 {
+			n.logger.Printf("assistant %s: no fallback model left whose window holds %d tokens", id[:8], fit.Need())
 		}
 		return false
 	}
-	if w := fit.windows[moved.To()]; w > 0 {
-		n.logger.Printf("assistant %s: fallback %s (window %d) for a conversation needing %d", id[:8], moved.To(), w, fit.need)
+	if w := fit.Windows()[moved.To()]; w > 0 {
+		n.logger.Printf("assistant %s: fallback %s (window %d) for a conversation needing %d", id[:8], moved.To(), w, fit.Need())
 	}
-	n.processes.MarkSwitch(markRecords{n}, id, launcher, moved)
+	n.processes.MarkSwitch(n.recoveryRecords(), id, launcher, moved)
 	return true
 }
 
@@ -334,7 +315,7 @@ func (n *Node) finishAssistantRecovery(p *nodeassistant.Process, r *nodeassistan
 	}
 	if tried, resets, exhausted := end.Exhausted(); exhausted {
 		// A switched chain keeps From/To; a tool-search-only resend (#10365) records none (the hub words it itself).
-		n.processes.MarkExhausted(markRecords{n}, p.ID(), assistantrecovery.Reason(end.Words()), resets, tried)
+		n.processes.MarkExhausted(n.recoveryRecords(), p.ID(), assistantrecovery.Reason(end.Words()), resets, tried)
 	}
 	if end.NoRoute() {
 		n.handleModelRouteFailureForced(p, end.Words(), true)
@@ -360,8 +341,8 @@ func (n *Node) handleModelRouteFailureForced(p *nodeassistant.Process, result st
 	if model == "" {
 		return
 	}
-	if nodeassistant.W122HandleRouteFailure(w122RecoveryDeps{n}, n.state, p.ID(), launcher, model, persisted, fromRecovery, markRecords{n}.ModelSession(p.ID())) {
-		n.processes.ClearMark(markRecords{n}, p.ID())
+	if nodeassistant.W122HandleRouteFailure(w122RecoveryDeps{n}, n.state, p.ID(), launcher, model, persisted, fromRecovery, n.recoveryRecords().ModelSession(p.ID())) {
+		n.processes.ClearMark(n.recoveryRecords(), p.ID())
 	}
 }
 
@@ -431,7 +412,7 @@ func (d w122RecoveryDeps) W122RouteUnavailable(id, launcher, model, resolved str
 	d.n.processes.RouteUnavailable(id, launcher, model, resolved, time.Now())
 }
 
-func (d w122RecoveryDeps) W122Protected(id string) bool { return d.n.recoveryProtected(id) }
+func (d w122RecoveryDeps) W122Protected(id string) bool { return d.n.recoveryRecords().Protected(id) }
 func (d w122RecoveryDeps) W122NoteToolSearchRefused(launcher, model, endpoint string) bool {
 	return d.n.noteToolSearchRefused(launcher, model, endpoint)
 }

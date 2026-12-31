@@ -467,7 +467,7 @@ func TestPowerShell7PinnedProfileAndPrivateEnvironment(t *testing.T) {
 	n := &Node{}
 	n.claudeStartDir.Store(&global)
 	for _, pinned := range []string{`C:\pinned ' 中文`, ""} {
-		command := "function claude { " + helper + " @args }; " + n.launcherCommandIn("claude", pinned, powerShellQuote) + " '--flag' 'value'"
+		command := "function claude { " + helper + " @args }; " + n.profiles().LauncherCommand("claude", pinned, powerShellQuote) + " '--flag' 'value'"
 		cmd := shellCLICommand(t.Context(), ps, command, nil)
 		cmd.Env = append(cmd.Environ(), powerShellManagedEnvironment([]string{"PERSONA_TEST_PROVIDER_KEY=private-test-value"}))
 		if strings.Contains(strings.Join(cmd.Args, " "), "private-test-value") {

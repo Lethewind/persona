@@ -86,6 +86,36 @@ describe("folded counts", () => {
     expect(starting).toContain('aria-label="启动中"');
     expect(starting).not.toContain("busy");
     expect(renderToStaticMarkup(<StatusMark state="idle" starting />)).toContain('data-shape="dot"');
+
+    const bgWorking = renderToStaticMarkup(<StatusMark state="working" background />);
+    expect(bgWorking).toContain('data-shape="bg"');
+    expect(bgWorking).toContain('data-state="bg_working"');
+    expect(bgWorking).toContain("--mark-color:var(--ink-2)");
+    expect(bgWorking).toContain('aria-label="正在后台工作"');
+    expect(bgWorking).toContain(renderToStaticMarkup(<Icon name="activity" />).match(/<path d="[^"]+"/)![0]);
+    expect(bgWorking).not.toContain("busy-motion");
+    expect(renderToStaticMarkup(<StatusMark state="idle" background />)).toContain('data-shape="dot"');
+    expect(renderToStaticMarkup(<StatusMark state="working" background waiting />)).toContain('data-shape="wait"');
+    expect(renderToStaticMarkup(<StatusMark state="working" background starting />)).toContain('data-shape="ring"');
+  });
+
+  it("renders background PersonaProgressOrbit as a neutral breathing ring for circle and tile", () => {
+    const circleBg = renderToStaticMarkup(<PersonaProgressOrbit background />);
+    expect(circleBg).toContain('data-persona-orbit="true"');
+    expect(circleBg).toContain('data-shape="bg"');
+    expect(circleBg).toContain('data-state="bg_working"');
+    expect(circleBg).toContain("--mark-color:var(--ink-2)");
+    expect(circleBg).not.toContain("stroke-dasharray");
+    expect(circleBg).not.toContain("busy-motion");
+
+    const tileBg = renderToStaticMarkup(<PersonaProgressOrbit shape="tile" size={22} background />);
+    expect(tileBg).toContain('data-persona-orbit="true"');
+    expect(tileBg).toContain('data-orbit-shape="tile"');
+    expect(tileBg).toContain('data-shape="bg"');
+    expect(tileBg).toContain('data-state="bg_working"');
+    expect(tileBg).toContain("--sidebar-tile-orbit:22px");
+    expect(tileBg).toContain("--mark-color:var(--ink-2)");
+    expect(tileBg).not.toContain("sidebar-tile-orbit-track");
   });
 
   it("shows needs you first, then working, then done, a monospace count beside each mark", () => {

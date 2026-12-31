@@ -1,6 +1,8 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 
 	"slices"
@@ -27,8 +29,8 @@ func codexNativeQueueItemsIn(home string, pass *listFS) (texts map[string][]stri
 	} else {
 		db = codexqueue.LatestDB(home)
 	}
-	return codexNativeQueueCache.ReadDB(home, db, codexAppDBRefresh, func(db string) string {
-		return db + ";" + fileStamp(db) + fileStamp(db+"-wal") + codexSQLiteStamp()
+	return codexNativeQueueCache.ReadDB(home, db, appdb.Refresh, func(db string) string {
+		return db + ";" + fileStamp(db) + fileStamp(db+"-wal") + codexhistory.SQLiteStamp()
 	}, querySQLite)
 }
 

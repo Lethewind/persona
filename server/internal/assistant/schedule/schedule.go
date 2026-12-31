@@ -675,12 +675,16 @@ type taskDeletion struct {
 // The caller must hold sc.mu. Runs are appended when they end, so compare start times
 // across the whole history, using append order only to break equal-time ties.
 func (sc *Schedule) MissedRuns(since time.Time) []ScheduleRun {
-	return missedRuns(sc.Runs, since)
+	ownerIDs := moduleOwnerTaskIDs(sc.Tasks)
+	return missedRuns(sc.Runs, since, ownerIDs)
 }
 
-func missedRuns(runs []ScheduleRun, since time.Time) []ScheduleRun {
+func missedRuns(runs []ScheduleRun, since time.Time, hidden map[string]struct{}) []ScheduleRun {
 	var missed []ScheduleRun
 	for i, r := range runs {
+		if _, moduleTask := hidden[r.RefID]; moduleTask {
+			continue
+		}
 		if r.Phase.Unresolved() || r.At.Before(since) || (r.Status != RunFailed && r.Status != RunSkipped) || r.Manual || r.ConditionSkipped || r.OwnerSkipped || r.BackoffSkipped {
 			continue
 		}
@@ -1630,12 +1634,22 @@ func (c *Component) ScheduleTaskAccess(ctx context.Context, machine, self, calle
 
 // DeleteTask removes a task (the app, or the hub undoing one it just made); false when there is none.
 func (c *Component) DeleteTask(ctx context.Context, id string) (bool, error) {
-	return c.DeleteTaskFrom(ctx, id, "")
+	return c.deleteTaskFrom(ctx, id, "", true)
 }
 
 // DeleteTaskFrom is deleteTask by conversation sessionID's cancel_followup / delete_routine ("": not a
 // conversation's), noting which conversation deleted it (deletedBy).
 func (c *Component) DeleteTaskFrom(ctx context.Context, id, sessionID string) (bool, error) {
+	return c.deleteTaskFrom(ctx, id, sessionID, true)
+}
+
+// DiscardTask removes a task that was never accepted, without storing the deletion receipt used to keep
+// an already accepted workout from being recreated.
+func (c *Component) DiscardTask(ctx context.Context, id string) (bool, error) {
+	return c.deleteTaskFrom(ctx, id, "", false)
+}
+
+func (c *Component) deleteTaskFrom(ctx context.Context, id, sessionID string, keepReceipt bool) (bool, error) {
 	sc, err := c.LockedSchedule(ctx)
 	if err != nil {
 		return false, err
@@ -1643,15 +1657,17 @@ func (c *Component) DeleteTaskFrom(ctx context.Context, id, sessionID string) (b
 	i := sc.IndexLocked(id)
 	deletedPageID := ""
 	if i >= 0 {
-		if sc.Tasks[i].owned() {
+		if sc.Tasks[i].hasModuleOwner() {
 			// Module-owned tasks are retired only through the ownership port; generic delete is absent.
 			sc.Mu.Unlock()
 			return false, nil
 		}
 		deletedPageID = sc.Tasks[i].PageID
-		if err := c.host.KeepWorkoutReceipt(ctx, sc.Tasks[i]); err != nil {
-			sc.Mu.Unlock()
-			return false, err
+		if keepReceipt {
+			if err := c.host.KeepWorkoutReceipt(ctx, sc.Tasks[i]); err != nil {
+				sc.Mu.Unlock()
+				return false, err
+			}
 		}
 		tasks := slices.Delete(slices.Clone(sc.Tasks), i, i+1)
 		if err := c.SaveLocked(sc, tasks); err != nil {
@@ -1709,7 +1725,7 @@ func (c *Component) DescribeScheduleScope(ctx context.Context, callerSpace strin
 	b.WriteString("Scheduled tasks (the user sees and edits them in Persona › 定时任务; permission mode is theirs to set; a launcher / model / effort is the task's own when it has one, Main chat's otherwise):\n")
 	n := 0
 	for _, t := range sc.Tasks {
-		if t.owned() || t.Done() || !c.scheduleSpaceVisible(ctx, callerSpace, scope, t.Space) || requestrole.Visitor(ctx) != "" && t.DMVisitor != requestrole.Visitor(ctx) {
+		if t.hasModuleOwner() || t.Done() || !c.scheduleSpaceVisible(ctx, callerSpace, scope, t.Space) || requestrole.Visitor(ctx) != "" && t.DMVisitor != requestrole.Visitor(ctx) {
 			continue // a visitor's tree lists its own alone
 		}
 		n++
@@ -3572,6 +3588,11 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 			}
 			if len(turn) > 0 {
 				if failure == "" {
+					if !receiptOutput(turn) {
+						c.host.Logf("scheduled run confirmation rejected run_id=%s session_id=%s reason=missing_output", run.ID, run.SessionID)
+						unconfirmed()
+						return
+					}
 					var known bool
 					if failure, known = c.questionCheckFailure(baseCtx, run); !known {
 						unconfirmed()
@@ -4370,7 +4391,7 @@ func (c *Component) ForgetConversation(ctx context.Context, id string) (Task, bo
 		return Task{}, false, err
 	}
 	i := sc.IndexLocked(id)
-	if i >= 0 && sc.Tasks[i].owned() {
+	if i >= 0 && sc.Tasks[i].hasModuleOwner() {
 		sc.Mu.Unlock()
 		return Task{}, false, nil
 	}
@@ -4461,7 +4482,7 @@ func (c *Component) TaskViews(ctx context.Context) []assistantwire.TaskView {
 	defer sc.Mu.Unlock()
 	out := make([]assistantwire.TaskView, 0, len(sc.Tasks))
 	for _, t := range sc.Tasks {
-		if t.owned() {
+		if t.hasModuleOwner() {
 			continue // module-owned tasks are never projected through generic views
 		}
 		at := t.At
@@ -4495,7 +4516,7 @@ func (c *Component) TasksView(ctx context.Context, keep func(Task) bool) []Task 
 	ctx, projected := telemetry.ListPhase(ctx, telemetry.ListTasks, telemetry.PhaseProject)
 	out := []Task{}
 	for _, t := range tasks {
-		if t.owned() || !t.agentMode() || t.Done() || (keep != nil && !keep(t)) {
+		if t.hasModuleOwner() || !t.agentMode() || t.Done() || (keep != nil && !keep(t)) {
 			continue
 		}
 		t.Tags = append([]string{}, t.Tags...)
@@ -4823,7 +4844,7 @@ func (c *Component) ScheduleRoutes() {
 			return
 		}
 		old := sc.Tasks[i]
-		if old.owned() {
+		if old.hasModuleOwner() {
 			sc.Mu.Unlock()
 			apierr.Write(w, http.StatusNotFound, i18n.Err("assistant-schedule.gone"))
 			return
@@ -4969,8 +4990,12 @@ func (c *Component) ScheduleRoutes() {
 			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
+		ownerIDs := moduleOwnerTaskIDs(sc.Tasks)
 		runs := make([]ScheduleRun, 0, len(sc.Runs))
 		for i := len(sc.Runs) - 1; i >= 0; i-- { // newest first
+			if _, hidden := ownerIDs[sc.Runs[i].RefID]; hidden {
+				continue // retired module task and its history are never exposed
+			}
 			if ref := r.URL.Query().Get("ref"); ref == "" || sc.Runs[i].RefID == ref {
 				runs = append(runs, sc.Runs[i])
 			}
@@ -5012,7 +5037,7 @@ func (c *Component) ScheduleRoutes() {
 		old := map[string]Task{}
 		for _, t := range sc.Tasks {
 			switch {
-			case t.owned():
+			case t.hasModuleOwner():
 				// The legacy routine list can never edit or drop a module-owned task.
 				out = append(out, t)
 			case t.Repeat == RepeatDaily:
@@ -5130,7 +5155,7 @@ func (c *Component) RunTaskNow(ctx context.Context, id string, now time.Time) (p
 	var pending []DelayedWait
 	if i >= 0 {
 		t = sc.Tasks[i]
-		if t.owned() {
+		if t.hasModuleOwner() {
 			sc.Mu.Unlock()
 			return proto.Session{}, errTaskNotFound
 		}
@@ -5246,6 +5271,12 @@ func (c *Component) PeekSchedule(ctx context.Context) (tasks []Task, runs []Sche
 	if sc.Loaded {
 		tasks = slices.Clone(sc.Tasks)
 		runs = slices.Clone(sc.Runs)
+		ownerIDs := moduleOwnerTaskIDs(tasks)
+		tasks = slices.DeleteFunc(tasks, func(t Task) bool { return t.hasModuleOwner() })
+		runs = slices.DeleteFunc(runs, func(r ScheduleRun) bool {
+			_, hidden := ownerIDs[r.RefID]
+			return hidden
+		})
 		if len(sc.Sending) > 0 {
 			sending = make(map[string]bool, len(sc.Sending))
 			for k, v := range sc.Sending {
@@ -5270,6 +5301,8 @@ func (c *Component) PeekSchedule(ctx context.Context) (tasks []Task, runs []Sche
 	if !ok || len(tasks) == 0 {
 		return nil, nil, nil, nil
 	}
+	ownerIDs := moduleOwnerTaskIDs(tasks)
+	tasks = slices.DeleteFunc(tasks, func(t Task) bool { return t.hasModuleOwner() })
 	hasPageTask := false
 	for _, t := range tasks {
 		if t.PageID != "" {
@@ -5283,5 +5316,9 @@ func (c *Component) PeekSchedule(ctx context.Context) (tasks []Task, runs []Sche
 	if _, err := st.Setting(ctx, RunsKey, &runs); err != nil {
 		return nil, nil, nil, ErrScheduleUnavailable
 	}
+	runs = slices.DeleteFunc(runs, func(r ScheduleRun) bool {
+		_, hidden := ownerIDs[r.RefID]
+		return hidden
+	})
 	return tasks, runs, nil, nil
 }

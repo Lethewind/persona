@@ -60,7 +60,7 @@ older version can still use.
 | `skills/` | [Assistant skills](../../server/internal/assistantskills/embed.go) | Yes | Yes | User skills loaded into Assistant workspaces and referenced by their links. |
 | `plugin-skills/` | [Assistant skills](../../server/internal/assistantskills/plugins.go) | Yes | Yes | Deployed extension skills used by the Assistant at this version. |
 | `data/` | [Manager knowledge base](../../server/internal/managerconf/files.go) | Yes | Yes | The default knowledge base, including history, attachments and committed source event receipts referenced by the Manager. |
-| `uploads/` | [Node upload service](../../server/internal/node/upload.go) | Yes | Yes | Persisted conversation and task files referenced by Hub or Manager state. |
+| `uploads/` | [Node upload service](../../server/internal/node/machineops/local/upload_service.go) | Yes | Yes | Persisted conversation and task files referenced by Hub or Manager state. |
 
 ## Exclusions within collected trees
 
@@ -103,7 +103,7 @@ example, a note named `meeting.log` stays in the archive. Socket and FIFO entrie
 | `managers/*/plugins/cache/` | [Extension Manager](../../server/internal/extmgr/extension_market.go) | No | No | Download cache at the local Manager's former extension location. |
 | `managers/*/plugins/run/` | [Extension Manager](../../server/internal/extmgr/extension_sandbox.go) | No | No | Runtime files at the local Manager's former extension location. |
 | `managers/*/plugins/machine-tools/` | [Extension Manager](../../server/internal/extension/toolinstall.go) | No | No | Links to host-installed tools at the local Manager's former extension location. |
-| `uploads/terminal/` | [Node upload service](../../server/internal/node/upload_sweep.go) | No | No | Short-lived terminal paste files are removed by the Node's upload sweep. |
+| `uploads/terminal/` | [Node upload service](../../server/internal/node/machineops/local/upload_sweep.go) | No | No | Short-lived terminal paste files are removed by the Node's upload sweep. |
 | `docker/*` | [Container installer](../../deploy/docker/personad.sh) | Yes | No | Container setup and upgrade artifacts. Only the declared database password is archived here. |
 
 ### Within each knowledge base
@@ -210,7 +210,7 @@ older deployment paths such as `releases/`, `deps/`, and `hub.json.bak-*` on exi
 | `scratch/` | [Node workspaces](../../server/internal/node/taskworkspace/local/managed_workspace.go) | No | No | Node-managed scratch workspaces have their own lifecycle. |
 | `space-work/` | [Node Space task workspaces](../../server/internal/node/workspace_space.go) | No | No | Node-managed Space task execution directories, sibling to `tracks/`, with their own ownership receipts and lifecycle. |
 | `worktrees/` | [Node and terminal engines](../../server/internal/node/machineops/probe/storage.go) | No | No | Git worktrees stored under the runtime by a terminal or Node setup. |
-| `guest-meeting/` | [Node meeting guests](../../server/internal/node/assistant_guest.go) | No | No | Node-local work directories for short-lived meeting guests. |
+| `guest-meeting/` | [Node meeting guests](../../server/internal/node/assistant/guest/prepare.go) | No | No | Node-local work directories for short-lived meeting guests. |
 | `memory-merge/` | [Node memory merge](../../server/internal/node/assistant/memory/merge.go) | No | No | Node-local recovery files from Assistant memory merge runs. |
 | `memory-dream/` | [Node memory organization](../../server/internal/node/localext/dream_change.go) | No | No | Node-local receipts and recovery copies for Assistant memory organization. |
 | `agy-proxy` | [Node Antigravity bridge](../../server/internal/node/agybridge.go) | No | No | Node-local Antigravity bridge endpoint information. |

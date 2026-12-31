@@ -51,6 +51,49 @@ func TestParseForecast(t *testing.T) {
 	}
 }
 
+func TestNext24DoesNotExtendWindowForMissingTemperature(t *testing.T) {
+	f, err := parseForecast([]byte(`{
+		"timezone": "UTC",
+		"current": {"time": "2026-11-13T12:15"},
+		"hourly": {
+			"time": [
+				"2026-11-13T12:00", "2026-11-13T13:00", "2026-11-13T14:00", "2026-11-13T15:00",
+				"2026-11-13T16:00", "2026-11-13T17:00", "2026-11-13T18:00", "2026-11-13T19:00",
+				"2026-11-13T20:00", "2026-11-13T21:00", "2026-11-13T22:00", "2026-11-13T23:00",
+				"2026-11-14T00:00", "2026-11-14T01:00", "2026-11-14T02:00", "2026-11-14T03:00",
+				"2026-11-14T04:00", "2026-11-14T05:00", "2026-11-14T06:00", "2026-11-14T07:00",
+				"2026-11-14T08:00", "2026-11-14T09:00", "2026-11-14T10:00", "2026-11-14T11:00",
+				"2026-11-14T12:00"
+			],
+			"temperature_2m": [0, null, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
+			"weather_code": [0, 1, 61],
+			"precipitation_probability": [0, 10, 80],
+			"uv_index": [1, 2, 3]
+		}
+	}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hours := f.next24()
+	if len(hours) != 23 {
+		t.Fatalf("got %d points, want 23 with one missing temperature", len(hours))
+	}
+	if hours[0].at.Format(hourTime) != "2026-11-13T12:00" || hours[0].temp != 0 {
+		t.Fatalf("lost the current hour's zero reading: %+v", hours[0])
+	}
+	if h := hours[1]; h.at.Format(hourTime) != "2026-11-13T14:00" || h.temp != 2 ||
+		h.code != f.Hourly.Code[2] || h.precip != f.Hourly.Precip[2] || h.uv != f.Hourly.UVIndex[2] {
+		t.Fatalf("misaligned readings after the gap: %+v", h)
+	}
+	if last := hours[len(hours)-1].at.Format(hourTime); last != "2026-11-14T11:00" {
+		t.Fatalf("last hour %s, want 2026-11-14T11:00", last)
+	}
+	f.Hourly.Temp[1] = nullableFloat{Value: 1, OK: true}
+	if got := len(f.next24()); got != 24 {
+		t.Fatalf("got %d points after restoring the missing reading, want 24", got)
+	}
+}
+
 func TestParseAir(t *testing.T) {
 	q, err := parseAir([]byte(readFixture(t, "air.json")))
 	if err != nil {

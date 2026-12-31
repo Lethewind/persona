@@ -19,7 +19,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -528,9 +527,9 @@ func (s *Service) escalatedUserSessions() map[[2]string]bool {
 func (s *Service) askTick(now time.Time) {
 	s.supervise.askTickMu.Lock()
 	defer s.supervise.askTickMu.Unlock()
-	dead, why := s.relays.setup.Unreachable(), i18n.T(s.lang(context.Background()), "assistant-supervisors.unreachable")
+	dead := s.relays.setup.Unreachable()
 	holds := cardbook.NewHolds(askHoldFor, askBusyMax, askRemindMax)
-	due := s.fleet.cards.AdvanceOverdue(now, holds, &s.fleet.list, dead.Has, why, s.internalCard)
+	due := s.fleet.cards.AdvanceOverdue(now, holds, &s.fleet.list, dead.Has, s.lang(context.Background()), s.internalCard)
 	if len(due.Check) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()

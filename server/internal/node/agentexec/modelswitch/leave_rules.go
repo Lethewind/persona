@@ -1,7 +1,6 @@
 package modelswitch
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -54,20 +53,6 @@ func ParkedFolder(candidates ...string) (cwd, why string) {
 		}
 	}
 	return "", "its folder cannot be told"
-}
-
-// SwitchNowAgent says why the agent of session id does not take a switch_now, "" when it does: only a Claude Code
-// agent running in one of Persona's terminals does. external: a Codex an app-server or another program runs.
-func SwitchNowAgent(id string, external, live bool, agent string) string {
-	switch {
-	case external:
-		return fmt.Sprintf("session %s is a Codex session outside Persona's terminals: it keeps its launcher", id)
-	case !live:
-		return fmt.Sprintf("session %s is not running in one of Persona's terminals: there is no agent to switch", id)
-	case agent != "" && agent != claudeEng:
-		return fmt.Sprintf("session %s runs %s, not Claude Code: it keeps its launcher", id, agent)
-	}
-	return ""
 }
 
 // MarkedConfigDir is the directory a shell printed after marker, and whether it printed the marker at all.

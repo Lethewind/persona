@@ -75,7 +75,9 @@ func TestUnavailableRowPreservesPersonaProvenanceAndConfirmedPanePlacement(t *te
 				return NewOwnerSnapshot("discovered-1", proto.StatusDone, "", "", "", "", "gemini-4-neon", "high", true, nil, nil), true
 			},
 			func(string) []wireids.ClientMsgID { return nil },
-			func() *proto.SessionCapabilities { return &proto.SessionCapabilities{Read: true, Send: true, Terminal: true} },
+			func() *proto.SessionCapabilities {
+				return &proto.SessionCapabilities{Read: true, Send: true, Terminal: true}
+			},
 		))
 		if !row.StartedByPersona || row.CreationID() != "todo_eaac6170309dfb5a" || !row.AgentIntroduced() {
 			t.Fatalf("provenance lost: started=%v creation=%q intro=%v",

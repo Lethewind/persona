@@ -22,7 +22,7 @@ func (g permissionGate) IsInbox(in hookInput) bool {
 	return g.n.assistantOrigin(string(in.SessionID)) == originInbox
 }
 func (g permissionGate) IsVisitor(in hookInput) bool {
-	return g.n.isVisitorSession(string(in.SessionID)) || g.n.isRouterSession(string(in.SessionID))
+	return g.n.sessionFlags().Visitor(string(in.SessionID)) || g.n.sessionFlags().Router(string(in.SessionID))
 }
 func (g permissionGate) IsReadOnly(in hookInput) bool {
 	return g.n.isDispatchReadonly(string(in.SessionID))

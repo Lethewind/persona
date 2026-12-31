@@ -6,6 +6,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
 	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -17,10 +18,10 @@ const (
 
 func isAgyDesktopRow(s proto.Session) bool { return runtimeextras.IsAgyDesktopRow(s) }
 func agyDesktopConversation(sessionID string) (string, bool) {
-	return runtimeextras.AgyDesktopConversation(sessionID, uuidRe.MatchString)
+	return runtimeextras.AgyDesktopConversation(sessionID, sessionassistant.UUIDPattern.MatchString)
 }
 func isAgyDesktopSessionID(sessionID string) bool {
-	return runtimeextras.IsAgyDesktopSessionID(sessionID, uuidRe.MatchString)
+	return runtimeextras.IsAgyDesktopSessionID(sessionID, sessionassistant.UUIDPattern.MatchString)
 }
 
 // enrichAgyDesktopSession backfills missing cwd, space metadata, stand-in titles, and context windows for

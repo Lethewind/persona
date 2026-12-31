@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
@@ -52,5 +53,5 @@ func agySummaryIdle(ctx context.Context, root, conversation string) bool {
 }
 
 func readAgySummaryStatus(ctx context.Context, root, conversation string) (string, bool, error) {
-	return agy.ReadSummaryStatus(ctx, codexSQLiteProgram, root, conversation)
+	return agy.ReadSummaryStatus(ctx, codexhistory.SQLiteProgram, root, conversation)
 }

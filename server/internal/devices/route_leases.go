@@ -823,6 +823,21 @@ func stripRouteFields(params json.RawMessage) json.RawMessage {
 	return raw
 }
 
+// A plain string would let a later value overwrite an earlier one, or keep "none" across a trailing null.
+// UnmarshalJSON runs for each occurrence of the field, including null and case variants.
+type routeDelivery struct {
+	seen  bool
+	value string
+}
+
+func (d *routeDelivery) UnmarshalJSON(raw []byte) error {
+	if d.seen {
+		return errors.New("duplicate delivered field in stale route response")
+	}
+	d.seen = true
+	return json.Unmarshal(raw, &d.value)
+}
+
 // isStaleRouteNotDelivered reports whether err is an explicit node refusal for a stale route epoch that guarantees
 // nothing was delivered ("delivered": "none"). Unclear outcomes always return false so they are never retried (#12604).
 func isStaleRouteNotDelivered(err error) bool {
@@ -831,9 +846,9 @@ func isStaleRouteNotDelivered(err error) bool {
 		return false
 	}
 	var data struct {
-		Delivered string `json:"delivered"`
+		Delivered routeDelivery `json:"delivered"`
 	}
-	return json.Unmarshal(re.Data, &data) == nil && data.Delivered == "none"
+	return json.Unmarshal(re.Data, &data) == nil && data.Delivered.value == "none"
 }
 
 // callWithRouteFence runs invoke with the session's leased route and epoch attached. If the node explicitly refuses

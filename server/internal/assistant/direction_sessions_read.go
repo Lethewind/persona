@@ -114,7 +114,7 @@ func (s *Service) directionReadSessions(ctx context.Context, cfg Settings, id st
 	if err != nil {
 		return nil, err
 	}
-	rows := look.sessionRows(ctx, placed)[id]
+	rows := s.taskVisibility().Directions(ctx, look.sessionRows(ctx, placed)[id])
 	if private == nil && !ext {
 		return rows, nil
 	}

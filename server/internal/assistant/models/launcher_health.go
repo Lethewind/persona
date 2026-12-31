@@ -190,6 +190,7 @@ type LauncherHealth struct {
 	TerminalReviewNoticeActive bool      `json:"terminal_review_notice_active,omitempty"`
 	terminalReviewNotify       bool
 	terminalReviewReplies      map[string]terminalReviewReply
+	endpointSources            map[proto.WireProtocol]string
 }
 
 // SignedOut reports whether an explicit sign-in check found this native channel signed out within
@@ -233,6 +234,8 @@ type HealthStore struct {
 	Counted []countedStart `json:"counted_starts,omitempty"`
 	// TerminalReviewReplies is keyed by health record key, then session ID. It keeps digests only.
 	TerminalReviewReplies map[string]map[string]terminalReviewReply `json:"terminal_review_replies,omitempty"`
+	// Older hosts drop these on save. A channel's latest source cannot identify which endpoint it came from.
+	EndpointSources map[string]map[proto.WireProtocol]string `json:"endpoint_sources,omitempty"`
 }
 
 type healthBook struct {
@@ -456,6 +459,7 @@ func projectEndpointHealth(r LauncherHealth, target healthTarget) (LauncherHealt
 
 func (r LauncherHealth) withEndpoint(ep assistantwire.EndpointHealth, fallbackLauncher string) LauncherHealth {
 	r.Launcher = cmp.Or(ep.Launcher, fallbackLauncher, r.Launcher)
+	r.Source = r.endpointSources[ep.Protocol]
 	if ep.Runtime != "" {
 		r.Agent = ep.Runtime
 	}
@@ -765,6 +769,7 @@ func (s *Component) HealthLoadLocked(ctx context.Context) {
 		}
 		channel := cmp.Or(r.Channel, r.Launcher)
 		key := ChannelHealthKey(r.Machine, channel)
+		r.endpointSources = stored.EndpointSources[key]
 		if replies, ok := stored.TerminalReviewReplies[key]; ok {
 			cleaned, changed := sanitizeTerminalReviewReplies(replies)
 			r.terminalReviewReplies = cleaned
@@ -887,6 +892,12 @@ func (c *Component) healthSaveLocked(ctx context.Context) {
 		rec, _ := sanitizeLauncherHealth(*r)
 		out.Records = append(out.Records, rec)
 		key := ChannelHealthKey(rec.Machine, cmp.Or(rec.Channel, rec.Launcher))
+		if len(r.endpointSources) > 0 {
+			if out.EndpointSources == nil {
+				out.EndpointSources = make(map[string]map[proto.WireProtocol]string)
+			}
+			out.EndpointSources[key] = r.endpointSources
+		}
 		if len(r.terminalReviewReplies) > 0 {
 			replies, _ := sanitizeTerminalReviewReplies(r.terminalReviewReplies)
 			if out.TerminalReviewReplies == nil {

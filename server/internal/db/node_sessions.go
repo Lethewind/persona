@@ -89,7 +89,7 @@ type NodeSession struct {
 	GuestKind          string   `json:"guest_kind,omitempty"`
 	GuestRoomID        string   `json:"guest_room_id,omitempty"`
 	RevokedGuestRoomID string   `json:"revoked_guest_room_id,omitempty"`
-	// PendingSwitch: a switch to another launcher waiting for the next message (node/launcher_switch.go), opaque here
+	// PendingSwitch: a switch to another launcher waiting for the next message (node/sessionexec/switchflow/launcher.go), opaque here
 	// like UltracodeProcess, kept with the model so a node restart neither loses it nor carries it out by itself.
 	PendingSwitch json.RawMessage `json:"pending_switch,omitempty"`
 	// MCPPolicy is the node-owned third-party MCP exposure this Agent started with. It is opaque here like
@@ -98,11 +98,11 @@ type NodeSession struct {
 	// PendingModel is the node-owned in-place model queue, including any terminal failure.
 	PendingModel json.RawMessage `json:"pending_model,omitempty"`
 	// EngineHistory: the conversation's earlier stretches this session continues after a switch between Claude Code
-	// and Codex (node/engine_switch.go), opaque here like PendingSwitch, kept with the model so the session list leaves
+	// and Codex (node/sessionexec/switchflow/move.go), opaque here like PendingSwitch, kept with the model so the session list leaves
 	// those sessions out after a node restart too.
 	EngineHistory json.RawMessage `json:"engine_history,omitempty"`
 	// PendingHandoff: a switch's handoff that waits for the next message to the session (its first one was held back
-	// by a dialog, node/engine_switch.go), opaque here like EngineHistory, kept so a node restart does not lose it.
+	// by a dialog, node/sessionexec/switchflow/move.go), opaque here like EngineHistory, kept so a node restart does not lose it.
 	PendingHandoff json.RawMessage `json:"pending_handoff,omitempty"`
 	// ModelRecovery: the node's own model recovery has the conversation on another model or its chain was exhausted
 	// (#7824). Opaque here like PendingSwitch; node-owned state, never a configured-model change.

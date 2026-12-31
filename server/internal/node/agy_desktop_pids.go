@@ -55,7 +55,7 @@ func newAgyTurnEvidence() *agyTurnEvidence { return agytranscript.NewAgyTurnEvid
 
 // applyAgyActivity puts the newest landed tool call on the row as its activity (#26900).
 func (n *Node) applyAgyActivity(s *proto.Session, turn agyTurnEvidence) {
-	agytranscript.ApplyActivity(s, turn, n.live.agyOff.Load())
+	agytranscript.ApplyActivity(s, turn, n.liveBook.AgyOff())
 }
 
 // applyAgyTurnEvidence annotates the engine state for readers. The engine still supplies the control state.
@@ -64,7 +64,7 @@ func (n *Node) applyAgyTurnEvidence(s *proto.Session, conversation string, turn 
 		return
 	}
 	r := n.panes.View().AgyReport(s.PaneID)
-	agytranscript.ApplyTurnEvidence(s, conversation, turn, n.live.agyOff.Load(), agytranscript.TurnReport{
+	agytranscript.ApplyTurnEvidence(s, conversation, turn, n.liveBook.AgyOff(), agytranscript.TurnReport{
 		Conversation:    r.Conversation(),
 		Event:           r.Event(),
 		PromptDigest:    r.PromptDigest(),

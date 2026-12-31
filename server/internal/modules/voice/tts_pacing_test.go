@@ -378,9 +378,9 @@ func TestTTSBridgeCancelWhileHoldingOrBackingOff(t *testing.T) {
 			},
 		})
 		defer b.Close()
-		// Turn 1 measures the endpoint; turn 2 then holds its first piece.
+		// Turn 1, two sentences, measures the endpoint; turn 2 then holds its first piece.
 		g1 := b.StartTurn("voice-a")
-		b.Feed(g1, slowTTSReply)
+		b.Feed(g1, "好的，我来看一下。这个任务刚才已经交给另一台电脑上的助手了。")
 		b.EndText(g1)
 		waitDone(t, doneCh, 30*time.Second)
 		before := frames.Load()

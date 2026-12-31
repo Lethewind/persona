@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -279,7 +280,7 @@ func (s *Service) devicePassesPlacementLocalChecks(ctx context.Context, pt PlanT
 	return dir, true
 }
 
-func (s *Service) probePlacementCandidate(probeCtx, parentCtx context.Context, pt PlanTask, machineID, dir string, checkPresence bool, pl *placement) (eligible, structural, missingLauncher, timedOut bool) {
+func (s *Service) probePlacementCandidate(probeCtx, parentCtx context.Context, pt PlanTask, machineID, dir string, checkPresence, checkStart bool, pl *placement) (eligible, structural, missingLauncher, timedOut bool) {
 	if probeCtx.Err() != nil {
 		return false, false, false, true
 	}
@@ -330,6 +331,16 @@ func (s *Service) probePlacementCandidate(probeCtx, parentCtx context.Context, p
 		pl.hit(machineID, "launcher_unhealthy", i18n.Args{"launcher": checkedLauncher, "kind": cmp.Or(h.Kind, "unhealthy")})
 		return false, true, false, false
 	}
+	if checkStart && s.placementHerdrBlockedProbe(probeCtx, pt, machineID, checkedLauncher) {
+		pl.hit(machineID, placementHerdrUnavailable, nil)
+		return false, true, false, false
+	}
+	if checkStart && probeCtx.Err() != nil {
+		if parentCtx == nil || parentCtx.Err() == nil {
+			pl.hit(machineID, "node_rpc_timeout", nil)
+		}
+		return false, false, false, true
+	}
 	return true, true, false, false
 }
 
@@ -344,7 +355,7 @@ func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt P
 	if !ok {
 		return false, false
 	}
-	eligible, structural, _, _ := s.probePlacementCandidate(checkCtx, nil, pt, d.ID, dir, checkPresence, pl)
+	eligible, structural, _, _ := s.probePlacementCandidate(checkCtx, nil, pt, d.ID, dir, checkPresence, false, pl)
 	return eligible, structural
 }
 
@@ -600,6 +611,44 @@ func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine
 	return s.models().TaskStartCompatibility(ctx, s.planTaskLaunchReq(ctx, &pt), machine)
 }
 
+const placementHerdrUnavailable = "assistant-tasks.placement_hit_herdr_unavailable"
+
+// placementHerdrBlocked asks a shortlisted terminal host whether the fitted launcher can start. The connection-time
+// engine list can be stale, and a stopped server may be startable. Older nodes, timeouts and inconclusive probes
+// leave the decision to the normal start path.
+func (s *Service) placementHerdrBlocked(ctx context.Context, m Device, task PlanTask, resolved assistantwire.ResolvedLaunchWire, fit models.StartAgent) bool {
+	host := cmp.Or(resolved.Host, task.Host, task.backendHost(), s.taskWorktreeKind(ctx, &task), m.Engine)
+	return s.placementHerdrBlockedHost(ctx, m.ID, host, fit)
+}
+
+// placementHerdrBlockedHost asks a machine's terminal host whether a launcher of fit's provenance can start there.
+func (s *Service) placementHerdrBlockedHost(ctx context.Context, machineID, host string, fit models.StartAgent) bool {
+	if host != proto.EngineHerdr && host != proto.EngineHerdrBoth {
+		return false
+	}
+	if !models.IsTerminalLauncherSource(fit.Source, fit.Agent) || !s.nodeAnnounced(machineID, nodeproto.HerdrServer) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var status struct {
+		StartBlocked bool `json:"start_blocked"`
+	}
+	return s.call(ctx, machineID, "herdr.server.status", map[string]bool{"check_start": true}, &status) == nil && status.StartBlocked
+}
+
+// placementHerdrBlockedProbe runs the readiness check from the read-only candidate probe, where only the fitted
+// launcher's name is known. The launcher's provenance comes from the machine's own list; an unknown launcher leaves
+// the decision to the assign gate and the normal start path.
+func (s *Service) placementHerdrBlockedProbe(ctx context.Context, pt PlanTask, machineID, launcher string) bool {
+	m, ok := s.device(ctx, machineID)
+	if !ok {
+		return false
+	}
+	host := cmp.Or(pt.Host, pt.backendHost(), s.taskWorktreeKind(ctx, &pt), m.Engine)
+	return s.placementHerdrBlockedHost(ctx, machineID, host, s.models().RetrySourceAgent(ctx, machineID, launcher))
+}
+
 // recommendPlanMachine is the read-only portion of placement. An owner
 // reviewing permissions and a queued task use the same constraints and ranking.
 func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *placement) (Device, bool) {
@@ -716,7 +765,7 @@ func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int
 			func(probeCtx context.Context, machineID string, checkPresence bool) placementrank.ProbeCandidateResult {
 				dir, _ := localDirs.Load(machineID)
 				dirStr, _ := dir.(string)
-				eligible, structural, missing, timedOut := s.probePlacementCandidate(probeCtx, pctx, pt, machineID, dirStr, checkPresence, pl)
+				eligible, structural, missing, timedOut := s.probePlacementCandidate(probeCtx, pctx, pt, machineID, dirStr, checkPresence, true, pl)
 				if structural {
 					pl.considered = append(pl.considered, machineID)
 				}
@@ -828,6 +877,9 @@ func (s *Service) assignPendingPlacementChecked(ctx context.Context, planID, con
 	}
 	stage1Fail := func(err error) (*placementAssignResult, placementrank.AssignFailureOutcome, error) {
 		return nil, placementrank.NewAssignFailureOutcome(false, false, false, false, requestCtx.Err() != nil, ctx.Err() != nil), err
+	}
+	stage1RefusalFail := func(err error) (*placementAssignResult, placementrank.AssignFailureOutcome, error) {
+		return nil, placementrank.NewAssignRefusalOutcome(false, requestCtx.Err() != nil, ctx.Err() != nil), err
 	}
 	stage1TimeoutFail := func(machine string, cause error) (*placementAssignResult, placementrank.AssignFailureOutcome, error) {
 		return nil, placementrank.NewAssignFailureOutcome(true, false, false, false, requestCtx.Err() != nil, ctx.Err() != nil), placementrank.AssignRPCError(stage1Ctx, machine, budget, cause)
@@ -944,6 +996,15 @@ func (s *Service) assignPendingPlacementChecked(ctx context.Context, planID, con
 		return stage1Fail(placementrank.NewHTTPError(http.StatusUnprocessableEntity, "launcher_unavailable", i18n.Err("assistant-tasks.fixed_launcher_unhealthy", i18n.Args{
 			"machine": m.ID, "launcher": checkedLauncher, "reason": r.Error,
 		}), nil))
+	}
+	if s.placementHerdrBlocked(stage1Ctx, m, candidate, resolved, fit) {
+		if audit != nil {
+			audit.hit(m.ID, placementHerdrUnavailable, nil)
+		}
+		return stage1RefusalFail(placementrank.NewHTTPError(http.StatusUnprocessableEntity, "engine_missing", i18n.Err(placementHerdrUnavailable), nil))
+	}
+	if placementrank.AssignRPCError(stage1Ctx, m.ID, budget, nil) != nil {
+		return stage1TimeoutFail(m.ID, nil)
 	}
 	cancelStage1()
 	// Stage 2: workspace preparation and admission claim. Once resolveTaskWorkspace runs, automatic failover stops.

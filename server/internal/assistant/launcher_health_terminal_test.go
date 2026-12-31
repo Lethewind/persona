@@ -180,7 +180,7 @@ func TestLauncherHealthRecordsAppStarts(t *testing.T) {
 }
 
 // A running Agent moving to another launcher is listed as starting meanwhile on the launcher it moves to (Starting with
-// its pending switch, node/launcher_switch.go): it is not followed, since the row listed clean afterwards may be back on
+// its pending switch, node/sessionexec/switchflow/launcher.go): it is not followed, since the row listed clean afterwards may be back on
 // its own launcher (a switch that failed and rolled back): no start of the launcher the starting row named.
 func TestLauncherHealthLeavesSwitchesOut(t *testing.T) {
 	s, f := launcherHealthHubOn(t, newStorelessService)

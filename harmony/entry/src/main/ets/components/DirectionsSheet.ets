@@ -30,7 +30,8 @@ import {
 import type { AssistantLeaderInfo } from '../core/MultiComputerLaunch';
 import { indexLeaderMachines } from '../core/MultiComputerLaunch';
 import { effectiveConversationPins, matchesConversationPin } from '../core/ConversationPins';
-import { assistantChatState } from '../models/AssistantRecentChats';
+import type { DirectionBranchRunKind } from '../core/SidebarChatStatus';
+import { assistantChatBranchRunKind, assistantChatState } from '../models/AssistantRecentChats';
 import { ClientModel } from '../models/ClientModel';
 import { DirectionTreeModel } from '../models/DirectionTreeModel';
 import { BoundRow, reconcileBoundRows } from '../models/RowBinding';
@@ -211,10 +212,12 @@ export struct DirectionsSheet {
     return dir.secretary ? this.model.mainActivityRow() : this.chatsById.get(dir.id);
   }
 
+  private homeRunKind(dir: DirectionNode): DirectionBranchRunKind {
+    return assistantChatBranchRunKind(this.homeChat(dir), dir.running);
+  }
+
   private homeRunning(dir: DirectionNode): boolean {
-    const chat = this.homeChat(dir);
-    const state = chat ? assistantChatState(chat) : '';
-    return state === 'working' || state === 'running';
+    return this.homeRunKind(dir) === 'foreground';
   }
 
   private homeAttention(dir: DirectionNode): number {
@@ -477,6 +480,7 @@ export struct DirectionsSheet {
             DirectionBranchStatus({
               node: binding.value,
               running: this.homeRunning(binding.value),
+              runKind: this.homeRunKind(binding.value),
               attentionCount: this.homeAttention(binding.value)
             })
             if (directionHasChildren(binding.value)) {

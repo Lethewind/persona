@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -407,8 +408,8 @@ func TestPromptFilesLocalBuiltinAgyValidationAndDelivery(t *testing.T) {
 	// 7. Existing guest, service_tier, and config_dir rejections stay untouched on built-in agy.
 	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
 		"cwd": cwd, "launcher": "agy", "text": "hello", "guest": map[string]any{"tools": []string{"lark_agent_reply"}},
-	}); err == nil || !strings.Contains(err.Error(), errGuestAgent.Error()) || refusalCode(err) != "visitor_unsupported" {
-		t.Fatalf("guest on built-in agy: got %v, want %v", err, errGuestAgent)
+	}); err == nil || !strings.Contains(err.Error(), assistantguest.ErrAgent.Error()) || refusalCode(err) != "visitor_unsupported" {
+		t.Fatalf("guest on built-in agy: got %v, want %v", err, assistantguest.ErrAgent)
 	}
 	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
 		"cwd": cwd, "launcher": "agy", "text": normalPrompt, "task_input": true, "service_tier": "fast",

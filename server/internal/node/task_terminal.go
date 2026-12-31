@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/machineops/doctor"
 	"github.com/nwverse/persona/server/internal/node/machineops/local/portscan"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -214,8 +215,8 @@ func (n *Node) taskTerminalAtRest(ctx context.Context, target devicewire.TaskTer
 	}
 	m := n.meta(p, fi)
 	if m.bgWait || len(m.queue) > 0 || len(m.bg) > 0 || m.loop != nil ||
-		slices.ContainsFunc(n.subagents(id), func(a proto.Subagent) bool { return a.Running }) ||
-		slices.ContainsFunc(n.workflows(id, m.wf, m.wfScript), func(w proto.Workflow) bool { return w.Running }) ||
+		slices.ContainsFunc(n.subagentsInPass(id, nil), func(a proto.Subagent) bool { return a.Running }) ||
+		slices.ContainsFunc(subagentlife.Workflows(subagentlife.Directory(n.transcriptPath(id)), id, m.wf, m.wfScript), func(w proto.Workflow) bool { return w.Running }) ||
 		len(n.ports.PanePorts(pane)) > 0 {
 		return false
 	}
@@ -238,7 +239,7 @@ func (n *Node) taskTerminalLocallyIdle(target devicewire.TaskTerminal, agent hos
 	st, mine := n.state.Get(id)
 	status := n.liveStatusIn(id, agent, time.Now(), nil)
 	if !mine || st.Pane() != pane || st.PendingSwitch() != nil || st.StopCause() != proto.StopUnknown ||
-		(status != proto.StatusDone && status != proto.StatusIdle) || n.restarting(id) || n.isAssistantSession(id) {
+		(status != proto.StatusDone && status != proto.StatusIdle) || n.switching().UnderWay(id) || n.isAssistantSession(id) {
 		return false
 	}
 	if r := n.starts.get(id); r != nil && r.ended.IsZero() {

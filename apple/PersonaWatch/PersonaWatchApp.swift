@@ -851,7 +851,7 @@ extension InteractionKind {
 extension Interaction {
     var watchSummary: String {
         if isWithheld { return BotBlocked.words } // a blocked bot's (#50237)
-        switch kind {
+        return switch kind {
         case .question: questions?.first?.question ?? ""
         case .plan: (plan ?? "").split(separator: "\n").first.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "# ")) } ?? String(localized: "Plan [Interaction Text 2619dd]")
         case .permission:

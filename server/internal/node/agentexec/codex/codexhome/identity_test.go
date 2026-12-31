@@ -3,6 +3,7 @@ package codexhome
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,6 +35,29 @@ func TestIdentityHelpers(t *testing.T) {
 	id := SourceID("/tmp/home", "raw", "/tmp/legacy")
 	if len(id) != 37 || id[:5] != "c0de-" || id != SourceID("/tmp/home", "raw", "/tmp/legacy") {
 		t.Fatalf("opaque source id = %q", id)
+	}
+}
+
+func TestMergeControlServersKeepsDistinctJoins(t *testing.T) {
+	home := t.TempDir()
+	endpoint := ControlEndpoint(home)
+	first := proto.CodexServer{ID: "discovered-first", Home: home, Endpoint: endpoint}
+	second := proto.CodexServer{ID: "discovered-second", Home: home, Endpoint: endpoint}
+	other := proto.CodexServer{ID: "discovered-other", Home: home, Endpoint: "unix://" + filepath.Join(home, "other.sock")}
+	cfg := proto.CodexConfig{
+		Servers: []proto.CodexServer{first, second, other},
+		Joined:  map[string]string{"one": first.ID, "two": second.ID, "three": other.ID},
+	}
+	if retired := MergeControlServers(&cfg); !slices.Equal(retired, []string{second.ID}) ||
+		!slices.Equal(cfg.Servers, []proto.CodexServer{first, other}) ||
+		cfg.Joined["one"] != first.ID || cfg.Joined["two"] != first.ID || cfg.Joined["three"] != other.ID {
+		t.Fatalf("retired %v, servers %+v, joins %v", retired, cfg.Servers, cfg.Joined)
+	}
+	for _, id := range []string{"work", "personal"} {
+		RegisterServer(&cfg, proto.CodexServer{ID: id, Home: home, Endpoint: endpoint})
+	}
+	if retired := MergeControlServers(&cfg); len(retired) != 0 || len(cfg.Servers) != 4 || cfg.Joined["one"] != first.ID {
+		t.Fatalf("redirected an ambiguous join: retired %v, joins %v", retired, cfg.Joined)
 	}
 }
 

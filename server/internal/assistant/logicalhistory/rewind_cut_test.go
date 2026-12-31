@@ -234,7 +234,7 @@ func theBranchIsWhatTheComputerCut(t *testing.T, older bool) {
 		{ID: "card-step1", At: t0.Add(time.Minute + time.Second)},
 		{ID: "card-step2", At: t0.Add(time.Minute + 2*time.Second)},
 	}
-	c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: node, superseded: &superseded, feeds: feeds}, nil)
+	c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: node, superseded: &superseded, feeds: feeds})
 
 	// Rewind to a2_mid#0 with stop=true and expected_boundary="a2_mid" (exact preview boundary!).
 	out, err := c.Rewind(t.Context(), "server", devicewire.NodeCall{
@@ -311,7 +311,7 @@ func TestARewindToAThinkingReplyDidNotMove(t *testing.T) {
 	}
 	node := &transcriptNode{path: path, file: tf}
 	var superseded []string
-	c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: node, superseded: &superseded}, nil)
+	c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: node, superseded: &superseded})
 
 	out, err := c.Rewind(t.Context(), "server", devicewire.NodeCall{
 		MachineID: "server",
@@ -398,7 +398,7 @@ func TestRewindsOfOneConversationTakeTurns(t *testing.T) {
 		},
 	}
 	var superseded []string
-	c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: gatedNode, superseded: &superseded}, nil)
+	c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: gatedNode, superseded: &superseded})
 
 	var wg sync.WaitGroup
 	errs := make([]error, 2)
@@ -490,7 +490,7 @@ func TestAComputerWithoutPreviewsIsRewound(t *testing.T) {
 			tf := transcript.NewFile(path)
 			node := &transcriptNode{path: path, file: tf, previewErr: tc.err}
 			var superseded []string
-			c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: node, superseded: &superseded}, nil)
+			c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: node, superseded: &superseded})
 			_, err := c.Rewind(t.Context(), "server", devicewire.NodeCall{
 				MachineID: "server", Method: assistantwire.DeviceSessionRewind,
 				Params: json.RawMessage(`{"session_id":"chat","target_item_id":"u1#0","restore":"conversation","reason":"rewind"}`),
@@ -517,11 +517,11 @@ func TestABranchNobodyKeptIsStillListed(t *testing.T) {
 	node := &transcriptNode{path: path, file: transcript.NewFile(path), lost: errors.New("connection lost")}
 	var superseded []string
 	host := rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: node, superseded: &superseded}
-	if _, err := New(host, nil).Rewind(t.Context(), "server", devicewire.NodeCall{MachineID: "server", Method: assistantwire.DeviceSessionRewind,
+	if _, err := New(host).Rewind(t.Context(), "server", devicewire.NodeCall{MachineID: "server", Method: assistantwire.DeviceSessionRewind,
 		Params: json.RawMessage(`{"session_id":"chat","target_item_id":"u2#0","restore":"conversation","reason":"rewind"}`)}); err == nil {
 		t.Fatal("the lost answer was heard")
 	}
-	next := New(host, nil) // the next process
+	next := New(host) // the next process
 	params := json.RawMessage(`{"session_id":"chat","limit":80}`)
 	page, err := node.CallNode(t.Context(), "server", assistantwire.DeviceSessionItems, params)
 	if err != nil {
@@ -592,7 +592,7 @@ func TestTheBranchOfALongConversation(t *testing.T) {
 			}
 			node := &transcriptNode{path: path, file: transcript.NewFile(path), older: tc.older}
 			var superseded []string
-			c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: node, superseded: &superseded}, nil)
+			c := New(rewindHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, node: node, superseded: &superseded})
 			out, err := c.Rewind(t.Context(), "server", devicewire.NodeCall{MachineID: "server", Method: assistantwire.DeviceSessionRewind,
 				Params: json.RawMessage(`{"session_id":"chat","target_item_id":"` + tc.target + `","restore":"conversation","reason":"rewind"}`)})
 			if err != nil {

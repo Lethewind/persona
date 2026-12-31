@@ -99,6 +99,10 @@ type ExtBriefBody struct {
 	PRFollowups         []modapi.BriefPRFollowup          `json:"pr_followups,omitempty"`
 }
 
+// OwnerNoticePrefix marks manager notices reserved for the owner even when
+// an extension can read the surrounding conversation.
+const OwnerNoticePrefix = "feed_owner_notice_"
+
 // ExtensionFeed is what of a feed's items and of the plans they name (the root's feedPlans) an extension's token is
 // shown, and which of the task cards worked out from them. One read (TodosHidden) decides every to-do the items, their
 // message cards, the plans and the digest rows name; a plan is judged as it is now and as its item keeps it. P is a
@@ -245,9 +249,9 @@ func ExtensionFeed[P any](s *Component, ctx context.Context, items []assistantwi
 	planItems := map[string]bool{} // the plans whose items it is shown
 	out := make([]assistantwire.FeedItem, 0, len(items))
 	for idx, it := range items {
-		// A report-only routine stores its provider digest as an ordinary notice for older
-		// clients. Give it the same extension visibility as the structured brief item.
-		if it.Kind == feedNotice && strings.HasPrefix(it.ID, routineContributionNoticePrefix) {
+		// Owner notices and report-only routines' provider digests are private
+		// even though older clients render them as ordinary notices.
+		if it.Kind == feedNotice && (strings.HasPrefix(it.ID, OwnerNoticePrefix) || strings.HasPrefix(it.ID, routineContributionNoticePrefix)) {
 			continue
 		}
 		var shown bool

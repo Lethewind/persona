@@ -163,6 +163,17 @@ const terminalBlockedReason = "not available in this computer's terminal: its sh
 const terminalReviewBlockedReason = "open this launcher's terminal on the computer and complete the requested review, then start an Agent again. " +
 	"Persona cannot approve, trust, select or dismiss that prompt for you"
 
+// Keep sources only for retained endpoints. Published health snapshots still own the previous map.
+func (r *LauncherHealth) replaceEndpoints(eps []assistantwire.EndpointHealth) {
+	sources := make(map[proto.WireProtocol]string, len(eps))
+	for _, ep := range eps {
+		if source := r.endpointSources[ep.Protocol]; source != "" {
+			sources[ep.Protocol] = source
+		}
+	}
+	r.Endpoints, r.endpointSources = eps, sources
+}
+
 func upsertEndpointHealth(eps []assistantwire.EndpointHealth, ep assistantwire.EndpointHealth) []assistantwire.EndpointHealth {
 	out := slices.Clone(eps)
 	if i := findEndpointIndex(out, ep.Protocol); i >= 0 {
@@ -622,7 +633,8 @@ func (c *Component) RecordHealth(ctx context.Context, machine, launcher string, 
 		if (r.Ok || kind != ErrKindUsageLimit) && otherUsageLimited {
 			rec.LimitModels, rec.LimitResets, rec.ResetsAt = old.LimitModels, old.LimitResets, old.ResetsAt
 		}
-		rec.Endpoints = upsertEndpointHealth(keepEndpoints, ep)
+		rec.replaceEndpoints(upsertEndpointHealth(keepEndpoints, ep))
+		rec.endpointSources[ep.Protocol] = r.Source
 		aggregateEndpoints(rec, launcher)
 	} else if r.Ok {
 		rec.terminalReviewReplies = nil
@@ -1038,11 +1050,11 @@ func (c *Component) LauncherLimitTurnSettled(ctx context.Context, machine, sid s
 	if !ok || sess.Launcher == "" {
 		return
 	}
-	if (sess.Status == proto.StatusIdle || sess.Status == proto.StatusDone) && strings.TrimSpace(sess.LastText) != "" {
-		if text, kind := c.host.LatestTurnError(sess); text == "" && kind == "" {
-			// A delayed settlement can reread an old reply after a metadata update; the durable review baseline
-			// distinguishes it from a different clean reply without an adjacent fleet snapshot.
-			c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, nil, true)
+	errText, errKind := c.host.LatestTurnError(sess)
+	if (sess.Status == proto.StatusIdle || sess.Status == proto.StatusDone) && errText == "" && errKind == "" {
+		// An empty stop can establish a baseline for a newly reported start. Only a non-empty reply can recover.
+		c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, nil, true)
+		if strings.TrimSpace(sess.LastText) != "" {
 			agy := sess.Model != "" && (sess.Agent == "agy" || proto.IsAgyAccountLauncher(sess.Launcher))
 			var h LauncherHealth
 			if agy {
@@ -1063,7 +1075,6 @@ func (c *Component) LauncherLimitTurnSettled(ctx context.Context, machine, sid s
 			return
 		}
 	}
-	errText, _ := c.host.LatestTurnError(sess)
 	if observedModel := sessionObservedModel(&sess); observedModel != "" {
 		if kind, detail, ok := shortCooldownSessionFailure(sess, errText); ok {
 			c.recordModelCapacityCooldownAtWithKind(ctx, machine, sess.Launcher, sess.QuotaScope(), observedModel, sess.SessionID, kind, detail, sess.UpdatedAt, c.purposeHealth.clock())

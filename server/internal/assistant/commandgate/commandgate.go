@@ -8,6 +8,7 @@ package commandgate
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"os"
 	"os/signal"
@@ -68,6 +69,13 @@ func New(host Host, featureChanged ...func()) *Component {
 	return c
 }
 
+// WithRejectionNotice installs the owner notice writer before the component is
+// shared. Returning false retries the same ID while the rejection is current.
+func (c *Component) WithRejectionNotice(write func(context.Context, string) bool) *Component {
+	c.cache.writeNotice = write
+	return c
+}
+
 // UseInterval makes d the reload loop's poll interval (tests); it applies to a loop started after.
 func (c *Component) UseInterval(d time.Duration) {
 	c.mu.Lock()
@@ -102,6 +110,35 @@ func (c *Component) Policy() proto.CommandGatePolicy {
 
 // Sync rereads the settings and notifies the consumers of changed policies. A forced read ignores the file metadata.
 func (c *Component) Sync(ctx context.Context, force bool) bool {
+	changed := c.syncPolicies(ctx, force)
+	c.notifyRejection(ctx)
+	return changed
+}
+
+// Only the reload loop writes notices, even when a node's Policy read saw the
+// edit first. Never hold either lock across the host's feed write.
+func (c *Component) notifyRejection(ctx context.Context) {
+	cache := &c.cache
+	cache.mu.Lock()
+	id := cache.noticeID
+	if id == "" || cache.notifying {
+		cache.mu.Unlock()
+		return
+	}
+	cache.notifying = true
+	cache.mu.Unlock()
+
+	sent := cache.writeNotice(ctx, id)
+
+	cache.mu.Lock()
+	cache.notifying = false
+	if sent && cache.noticeID == id {
+		cache.noticeID = ""
+	}
+	cache.mu.Unlock()
+}
+
+func (c *Component) syncPolicies(ctx context.Context, force bool) bool {
 	c.syncMu.Lock()
 	defer c.syncMu.Unlock()
 
@@ -183,6 +220,9 @@ type cachedPolicy[T any] interface {
 
 type policyCache[T cachedPolicy[T]] struct {
 	keepMissing    bool
+	writeNotice    func(context.Context, string) bool
+	noticeID       string
+	notifying      bool
 	mu             sync.Mutex
 	loaded         bool
 	missing        bool
@@ -222,6 +262,7 @@ func (c *policyCache[T]) read(file string, force bool, readPolicy func(string) (
 			}
 			c.loaded, c.missing, c.info, c.modTime, c.size = true, true, nil, time.Time{}, 0
 			c.errSeen, c.errInfo = false, nil
+			c.noticeID = ""
 			c.policy = zero
 			if !c.broadcastedSet {
 				c.broadcasted, c.broadcastedSet = c.policy.Clone(), true
@@ -231,7 +272,7 @@ func (c *policyCache[T]) read(file string, force bool, readPolicy func(string) (
 		if !c.errSeen {
 			c.errSeen = true
 			if logf != nil {
-				logf("assistant: %s: command_gate stat failed (%v); keeping previous policy", file, err)
+				logf("assistant: command_gate stat failed; keeping previous policy")
 			}
 		}
 		return c.policy.Clone(), false
@@ -240,8 +281,9 @@ func (c *policyCache[T]) read(file string, force bool, readPolicy func(string) (
 		os.SameFile(c.info, info) && c.modTime.Equal(info.ModTime()) && c.size == info.Size() {
 		return c.policy.Clone(), c.wakeNeededLocked()
 	}
-	if !force && c.errSeen && c.errInfo != nil &&
-		os.SameFile(c.errInfo, info) && c.errModTime.Equal(info.ModTime()) && c.errSize == info.Size() {
+	sameRejection := c.errSeen && c.errInfo != nil &&
+		os.SameFile(c.errInfo, info) && c.errModTime.Equal(info.ModTime()) && c.errSize == info.Size()
+	if !force && sameRejection {
 		return c.policy.Clone(), false
 	}
 	policy, err := readPolicy(file)
@@ -250,13 +292,18 @@ func (c *policyCache[T]) read(file string, force bool, readPolicy func(string) (
 	}
 	if err != nil {
 		c.errSeen, c.errInfo, c.errModTime, c.errSize = true, info, info.ModTime(), info.Size()
-		if logf != nil {
-			logf("assistant: %s: command_gate reload failed (%v); keeping previous policy", file, err)
+		if !sameRejection && logf != nil {
+			logf("assistant: command_gate reload failed; keeping previous policy")
 		}
-		return c.policy.Clone(), false
+		wake := c.writeNotice != nil && c.loaded && !sameRejection
+		if wake {
+			c.noticeID = rand.Text()
+		}
+		return c.policy.Clone(), wake
 	}
 	c.loaded, c.missing, c.info, c.modTime, c.size = true, false, info, info.ModTime(), info.Size()
 	c.errSeen, c.errInfo = false, nil
+	c.noticeID = ""
 	c.policy = policy.Clone()
 	if !c.broadcastedSet {
 		c.broadcasted, c.broadcastedSet = c.policy.Clone(), true

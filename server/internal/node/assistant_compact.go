@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
@@ -150,17 +151,17 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 			return err
 		}
 		st, _ := n.state.Get(id)
-		isGuest, isRoom, guestKind, guestTools, infoCwd := n.guestSessionInfo(id, st.Cwd())
+		isGuest, isRoom, guestKind, guestTools, infoCwd := n.guests(nil).Resolve(id, st.Cwd())
 		if isGuest && assistant.CheckGuestToolsForKind(guestKind, guestTools) != nil {
 			if isRoom {
-				return errRoomRecord
+				return assistantguest.ErrRoomRecord
 			}
-			return errGuestAgent
+			return assistantguest.ErrAgent
 		}
 		launcher, cwd := st.Launcher(), st.Cwd()
 		if isGuest {
 			cwd = cmp.Or(strings.TrimSpace(cwd), strings.TrimSpace(infoCwd))
-			if err := n.checkGuestCwd(isRoom, cwd); err != nil {
+			if err := n.guestPaths(nil).CheckCwd(isRoom, cwd); err != nil {
 				return err
 			}
 		}
@@ -188,10 +189,10 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 		// spawnAssistant refuses one whose launcher runs another agent by now.
 		execution := modelExecution{Source: st.ModelSource(), Model: st.Model(), Effort: st.ModelEffort(), UseEffort: st.ModelFingerprint() != "", Fingerprint: st.ModelFingerprint(), IsMain: st.IsMain(), MainCompactWindow: st.MainCompactWindow(), ConfigDir: st.ConfigDir(), SupervisionInstructions: st.SupervisionInstructions(), SupervisionRole: st.SupervisionRole(), StyleInstructions: st.StyleInstructions(), Origin: st.Origin(), OriginKnown: st.OriginKnown(), Visitor: st.Visitor(), FollowsSetting: st.FollowsSetting(), PersistedModel: st.Model() != "" && !isGuest && !st.Visitor()}
 		resolved, current, answered := n.assistantModelDecision(ctx, id)
-		if !isGuest && current.Visitor && !st.Visitor() && !n.isVisitorSession(id) {
+		if !isGuest && current.Visitor && !st.Visitor() && !n.sessionFlags().Visitor(id) {
 			return nodekit.ErrVisitorMismatch
 		}
-		execution.Visitor = !isGuest && (st.Visitor() || n.isVisitorSession(id))
+		execution.Visitor = !isGuest && (st.Visitor() || n.sessionFlags().Visitor(id))
 		execution.IsMain = n.startsAsMain(id, execution.IsMain, current, answered) && !execution.Visitor
 		if current.OriginKnown {
 			execution.Origin, execution.OriginKnown = current.Origin, true
@@ -207,7 +208,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 			n.failClosedUnattestedSessionCategories(id)
 		}
 		if execution.Visitor && (proto.IsExternalLauncher(launcher) || !n.cli(agentKind).isolatesVisitors()) {
-			n.logVisitorWithoutIsolation(id, cmp.Or(agentKind, launcher))
+			n.logf("%s", nodekit.VisitorUnisolatedLog(id, cmp.Or(agentKind, launcher)))
 		}
 		if proto.IsExternalLauncher(launcher) {
 			if resolved != launcher || current.External == nil {
@@ -250,7 +251,7 @@ func (n *Node) assistantCompact(ctx context.Context, id string, onlyRunning bool
 			current.StyleResolved, current.StyleInstructions,
 			&execution.FixedInstructions, &execution.SupervisionInstructions, &execution.SupervisionRole,
 			&execution.StyleInstructions, &execution.SystemPrompt, &execution.OpeningFrozen)
-		// It starts as a send would: in interactive Claude Code while the setting is on (#10058; tuiWanted leaves guests
+		// It starts as a send would: in interactive Claude Code while the setting is on (#10058; tui.Wanted leaves guests
 		// and plan mode in print mode), so neither the compaction nor the next message runs a process of the other kind.
 		execution.Interactive = current.Interactive && !execution.Visitor
 		// The manager's current refresh role, read afresh (#12786): a main or lead conversation compacted cold
@@ -320,7 +321,7 @@ func (plainCLI) isolatesVisitors() bool                   { return false }
 func (plainCLI) compactWindow(_ string, saved, _ int) int { return saved }
 func (c plainCLI) compactDir(_, cwd string, _ record.View, isGuest, isRoom bool) (string, error) {
 	if isGuest {
-		return cwd, c.n.checkGuestCwd(isRoom, cwd)
+		return cwd, c.n.guestPaths(nil).CheckCwd(isRoom, cwd)
 	}
 	if cwd == "" {
 		cwd = c.n.assistantFallbackDir()
@@ -529,7 +530,7 @@ func (d w122CompactDeps) CodexThread(id string) (string, bool) {
 	return src.thread, ok
 }
 func (d w122CompactDeps) RuntimeTranscriptPath(id string) string {
-	return d.n.runtimes.transcriptOf(id)
+	return d.n.runtimes.TranscriptOf(id)
 }
 func (d w122CompactDeps) RuntimeSessionID(id string) bool       { return runtimeSessionID(id) }
 func (d w122CompactDeps) RuntimeCodexThreadOf(id string) string { return d.n.runtimeCodexThreadOf(id) }
@@ -559,8 +560,10 @@ func (d w122CompactDeps) RunningCompactionStart(id string) (time.Time, bool) {
 	}
 	return st.Compaction().StartedAt, true
 }
-func (d w122CompactDeps) EndCompaction(id, failure string)  { d.n.compactionEnded(id, failure) }
-func (d w122CompactDeps) ForgetWriteLaunchKept(id string)   { d.n.forgetWriteLaunchKept(id) }
+func (d w122CompactDeps) EndCompaction(id, failure string) { d.n.compactionEnded(id, failure) }
+func (d w122CompactDeps) ForgetWriteLaunchKept(id string) {
+	d.n.writes().Forget(id, d.n.policyRecords())
+}
 func (d w122CompactDeps) HasWriteLaunchKept(id string) bool { return d.n.policy.HasLaunch(id) }
 
 type w122CompactRuntimeConn struct{ h *runtimeConn }

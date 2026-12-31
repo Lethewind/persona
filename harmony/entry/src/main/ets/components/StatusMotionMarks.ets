@@ -2,6 +2,7 @@ import { FrameCallback } from '@kit.ArkUI';
 import { MotionTokens, shouldAnimateLoop } from '../core/MotionTokens';
 import { Colors } from '../design/Colors';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
+export { BackgroundPulseMark } from '../design/BackgroundPulseMark';
 
 class StatusMotionFrame extends FrameCallback {
   private action: () => void;

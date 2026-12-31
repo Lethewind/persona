@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { argvIsAcp, CLI_WRITE_MS, cliPresence, createPresenceProbe, flockKey, heldFlocks, linuxBrainHolders, terminalAgys } from '../lib/cli-presence.js'
+import { argvIsAcp, brainConversations, CLI_WRITE_MS, cliPresence, createPresenceProbe, flockKey, heldFlocks, linuxBrainHolders, terminalAgys } from '../lib/cli-presence.js'
 import { AgyAcpClient } from '../lib/acp.js'
 import { transcriptState } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
@@ -175,8 +175,8 @@ test('macOS asks lsof and ps off the hot path, and an idle CLI that holds the lo
   await until('the background answer', () => asked.length === 2)
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(probe.state(RAW, [dir]), 'held')
-  assert.deepEqual(asked[0].slice(0, 6), ['/usr/sbin/lsof', '-n', '-P', '-F', 'p', '--'])
-  assert.ok(asked[0].includes(lock) && asked[0].includes(join(dir, 'brain', RAW)), 'the lock and the brain directory are asked')
+  assert.deepEqual(asked[0], ['/usr/sbin/lsof', '-n', '-P', '-F', 'p', '+D', join(dir, 'brain', RAW), '--', lock],
+    'the lock, and everything in or under the brain directory (+D)')
   // The CLI has been idle for far longer than a minute: it still holds the conversation.
   assert.equal(cliPresence(probe.state(RAW, [dir]), 1, 100 * CLI_WRITE_MS, false).open, true)
   lsof = { code: 1, stdout: '' }
@@ -587,4 +587,62 @@ test('a driving call asks afresh: a CLI that opened the conversation a moment ag
   assert.equal(presenceProbe.state(RAW, dirs), 'free', 'the free answer is kept for a minute')
   holder = '777' // a terminal agy opens the conversation
   await assert.rejects(node.peer.call('session.modes', { session_id: SESSION, permission_mode: 'plan' }), (error) => error.code === 'agy_in_terminal')
+})
+
+test('a fresh answer is a promise only where it must be asked for, so a send that needs none does not yield', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-presence-sync-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  fakeProc(join(dir, 'proc'))
+  const isPromise = (value) => typeof value?.then === 'function'
+  const linux = createPresenceProbe({ platform: 'linux', procDir: join(dir, 'proc'), self: 1 })
+  const mac = createPresenceProbe({ platform: 'darwin', self: 1, run: async () => ({ code: 1, stdout: '' }) })
+  const windows = createPresenceProbe({ platform: 'win32' })
+  for (const probe of [linux, mac, windows]) assert.equal(probe.fresh(RAW, [dir]), 'missing', 'no presence file: decided at once')
+  mkdirSync(join(dir, 'presence'))
+  writeFileSync(join(dir, 'presence', `${RAW}.lock`), '')
+  assert.ok(!isPromise(linux.fresh(RAW, [dir])), 'Linux reads at once')
+  assert.ok(!isPromise(windows.fresh(RAW, [dir])), 'Windows sees the file at once')
+  assert.ok(isPromise(mac.fresh(RAW, [dir])), 'macOS asks lsof')
+})
+
+test('a terminal agy that holds only a file under brain/<id> holds the conversation', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-presence-under-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const brain = join(dir, 'a', 'brain', RAW)
+  mkdirSync(join(brain, '.system_generated', 'logs'), { recursive: true })
+  mkdirSync(join(dir, 'a', 'presence'), { recursive: true })
+  writeFileSync(join(dir, 'a', 'presence', `${RAW}.lock`), '')
+  const transcript = join(brain, '.system_generated', 'logs', 'transcript.jsonl')
+  writeFileSync(transcript, '')
+  assert.deepEqual([...brainConversations([brain, brain + '/', transcript, join(brain, 'notes.md')])], [RAW])
+  assert.deepEqual([...brainConversations([`${brain}x`, join(dir, 'brainy', RAW), join(dir, 'a', 'brain')])], [], 'nothing else')
+  fakeProc(join(dir, 'proc'), [{ pid: 80, argv: ['/usr/local/bin/agy'], fds: [transcript] }])
+  writeFileSync(join(dir, 'proc', 'locks'), '')
+  const probe = createPresenceProbe({ platform: 'linux', procDir: join(dir, 'proc'), self: 1 })
+  assert.equal(probe.state(RAW, [join(dir, 'a')]), 'held', 'Linux: only its transcript is open')
+})
+
+test('a presence file that cannot be read keeps the conversation open on every system (docs/lessons/agents.md)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-presence-unreadable-'))
+  // The profile's root keeps a presence file nobody can stat; agy's own root keeps a readable one.
+  const readable = join(dir, 'a'), hidden = join(dir, 'b')
+  mkdirSync(join(readable, 'presence'), { recursive: true })
+  writeFileSync(join(readable, 'presence', `${RAW}.lock`), '')
+  mkdirSync(join(hidden, 'presence'), { recursive: true })
+  writeFileSync(join(hidden, 'presence', `${RAW}.lock`), '')
+  chmodSync(join(hidden, 'presence'), 0)
+  t.after(() => { chmodSync(join(hidden, 'presence'), 0o755); rmSync(dir, { recursive: true, force: true }) })
+  try { statSync(join(hidden, 'presence', `${RAW}.lock`)); return t.skip('this user can read anything (root)') } catch {}
+  const dirs = [readable, hidden]
+  fakeProc(join(dir, 'proc'))
+  writeFileSync(join(dir, 'proc', 'locks'), '')
+  const linux = createPresenceProbe({ platform: 'linux', procDir: join(dir, 'proc'), self: 1 })
+  assert.equal(linux.state(RAW, dirs), 'unknown', 'Linux: no lock held and no agy has the brain, but one presence file is unreadable')
+  assert.equal(linux.state(RAW, [readable]), 'free', 'with only the readable root it is free')
+  const windows = createPresenceProbe({ platform: 'win32' })
+  assert.equal(windows.state(RAW, dirs), 'unknown', 'Windows: one file seen and one unreadable')
+  assert.equal(cliPresence(windows.state(RAW, dirs), 1, 10 * CLI_WRITE_MS, false).open, true, 'open however quiet')
+  assert.equal(windows.state(RAW, [readable]), 'unprobed')
+  const mac = createPresenceProbe({ platform: 'darwin', self: 1, run: async () => ({ code: 1, stdout: '' }) })
+  assert.equal(await mac.fresh(RAW, dirs), 'unknown', 'macOS: nobody holds the readable one, the other cannot be read')
 })

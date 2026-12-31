@@ -10,9 +10,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +38,7 @@ import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -297,14 +303,174 @@ fun JAgentMark(
         ) {
             JAgentMarkGlyph(spec, size)
         }
-        if (engine != null) {
-            JHostingEngineBadge(
-                engine,
-                size = engineBadge,
-                modifier = Modifier.align(Alignment.BottomEnd).offset(engineBadge * offsetX, engineBadge * offsetY),
-            )
-        } else if (spec.surface == AgentSurface.Cli) {
-            JAgentCliBadge(size, Modifier.align(Alignment.BottomEnd).offset(size * BadgeOffsetX, size * BadgeOffsetY))
+        AgentCornerOriginMark(
+            engine = engine,
+            spec = spec,
+            engineSize = engineBadge,
+            cliMarkSize = size,
+            modifier = Modifier.align(Alignment.BottomEnd),
+            engineOffsetX = engineBadge * offsetX,
+            engineOffsetY = engineBadge * offsetY,
+            cliOffsetX = size * BadgeOffsetX,
+            cliOffsetY = size * BadgeOffsetY,
+        )
+    }
+}
+
+@Composable
+private fun AgentCornerOriginMark(
+    engine: HostingEngine?,
+    spec: AgentMarkSpec,
+    engineSize: Dp,
+    cliMarkSize: Dp,
+    modifier: Modifier,
+    engineOffsetX: Dp,
+    engineOffsetY: Dp,
+    cliOffsetX: Dp,
+    cliOffsetY: Dp,
+) {
+    if (engine != null) {
+        JHostingEngineBadge(
+            engine,
+            size = engineSize,
+            modifier = modifier.offset(engineOffsetX, engineOffsetY),
+        )
+    } else if (spec.surface == AgentSurface.Cli) {
+        JAgentCliBadge(cliMarkSize, modifier.offset(cliOffsetX, cliOffsetY))
+    }
+}
+
+private val AgentAvatarRim = Tokens.Space.Standard.xxs
+private val AgentAvatarMarkSize = Tokens.Size.icon + Tokens.Space.Standard.xxs
+
+/**
+ * Reusable 28dp Agent brand avatar with a corner status badge (matching Web `CodingAgentAvatar` and iOS
+ * `AgentAvatar`), shared by inline chat handoff cards and Progress tray rows.
+ *
+ * Draws the Agent brand mark (bare or inside a circular backdrop per [AgentIconBackdrop]), clears a tight cutout
+ * behind the top-end status badge (working arc, waiting clock, or status dot) and optional bottom-end hosting engine
+ * (or CLI `</>`) badge, and preserves [statusBadgeTag] on the corner status indicator when callers need a stable
+ * testTag (e.g. `assistant-work-spinner` or `assistant-wait-clock`).
+ */
+@Composable
+fun JAgentAvatar(
+    spec: AgentMarkSpec,
+    status: Status,
+    modifier: Modifier = Modifier,
+    size: Dp = Tokens.Size.wellXS,
+    waiting: Boolean = false,
+    spinning: Boolean = false,
+    dimmed: Boolean = false,
+    decorative: Boolean = true,
+    showEngineBadge: Boolean = true,
+    statusBadgeTag: String? = null,
+) {
+    val palette = PersonaTheme.palette
+    val styleStore = LocalAppStyleStore.current
+    val backdrop by styleStore?.agentIconBackdrop?.collectAsState() ?: remember { mutableStateOf(AgentIconBackdrop.None) }
+    val engineBadgePref by styleStore?.agentEngineBadge?.collectAsState() ?: remember { mutableStateOf(true) }
+    val effectiveShowEngine = showEngineBadge && engineBadgePref
+    val engine = if (effectiveShowEngine) spec.hostingEngine else null
+    val enginePainter = rememberHostingEnginePainter(engine)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val markSize = if (size == Tokens.Size.wellXS) AgentAvatarMarkSize else size * TileShare
+    val circleGlyphSize = if (size == Tokens.Size.wellXS) Tokens.Size.iconXS else markSize * 0.76f
+    val dotSize = Tokens.Size.dotS
+    val statusHole = Tokens.Size.markS + AgentAvatarRim * 2
+    val engineBadge = engineBadgeSize(markSize)
+    val spoken = agentMarkSpoken(spec, effectiveShowEngine)
+    val waitClockTint = if (PersonaTheme.style == AppStyle.Glass) palette.backgroundWaiting.dot else LocalContentColor.current
+    val avatarAlpha = if (dimmed) HomeTokens.assistantOfflineAlpha else 1f
+    val badgeModifier = if (statusBadgeTag != null) Modifier.testTag(statusBadgeTag) else Modifier
+
+    Box(
+        modifier
+            .size(size)
+            .then(
+                if (decorative) Modifier.clearAndSetSemantics {}
+                else Modifier.clearAndSetSemantics { contentDescription = spoken },
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                    alpha = avatarAlpha
+                }
+                .drawWithContent {
+                    drawContent()
+                    val rimPx = AgentAvatarRim.toPx()
+                    val statusRadius = statusHole.toPx() / 2f
+                    val statusCenterX = if (rtl) statusRadius - rimPx else this.size.width - statusRadius + rimPx
+                    val statusCenterY = statusRadius - rimPx
+                    val clearRadius = if (waiting) statusRadius * 1.42f else statusRadius
+                    drawCircle(palette.ink, clearRadius, Offset(statusCenterX, statusCenterY), blendMode = BlendMode.Clear)
+                    if (engine != null) {
+                        val badgePx = engineBadge.toPx()
+                        val badgeLeft = if (rtl) -rimPx else this.size.width - badgePx + rimPx
+                        val badgeTop = this.size.height - badgePx + rimPx
+                        val haloPx = maxOf(Tokens.Size.lineMedium.toPx(), badgePx * EngineCutoutHaloShare)
+                        drawHostingEngineCutout(enginePainter, badgePx, badgeLeft, badgeTop, haloPx, palette.ink)
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (backdrop == AgentIconBackdrop.Circle) {
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .clip(CircleShape)
+                        .background(palette.surfaceStrong)
+                        .border(Tokens.Size.line, palette.line, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    JAgentMarkGlyph(spec, size = circleGlyphSize)
+                }
+            } else {
+                JAgentMarkGlyph(spec, size = markSize)
+            }
         }
+        Box(
+            Modifier
+                .align(Alignment.TopEnd)
+                .offset(AgentAvatarRim, -AgentAvatarRim)
+                .size(statusHole),
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                waiting -> JIcon(
+                    PersonaIcons.backgroundWaiting,
+                    contentDescription = null,
+                    modifier = badgeModifier,
+                    size = Tokens.Size.markS,
+                    tint = waitClockTint,
+                    decorative = true,
+                )
+                spinning -> JSpinner(
+                    modifier = badgeModifier.size(Tokens.Size.markXS),
+                    color = palette.status(status).dot,
+                    stroke = SpinnerTokens.compactStroke,
+                )
+                else -> JStatusDot(
+                    status = status,
+                    modifier = badgeModifier,
+                    size = dotSize,
+                    breathes = false,
+                )
+            }
+        }
+        AgentCornerOriginMark(
+            engine = engine,
+            spec = spec,
+            engineSize = engineBadge,
+            cliMarkSize = if (backdrop == AgentIconBackdrop.Circle) circleGlyphSize else markSize,
+            modifier = Modifier.align(Alignment.BottomEnd),
+            engineOffsetX = AgentAvatarRim,
+            engineOffsetY = AgentAvatarRim,
+            cliOffsetX = AgentAvatarRim,
+            cliOffsetY = AgentAvatarRim,
+        )
     }
 }

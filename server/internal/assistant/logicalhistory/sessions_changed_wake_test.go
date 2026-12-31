@@ -3,15 +3,14 @@ package logicalhistory
 import (
 	"context"
 	"encoding/json"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
+	"testing"
+	"time"
 )
 
 type sessionsWakeDevices struct {
@@ -39,19 +38,22 @@ func (s *sessionsWakeStore) LogicalConversations(context.Context) ([]db.LogicalC
 	return s.rows, nil
 }
 
-type sessionsWakeWritePort struct {
-	WritePort
+type sessionsWakeServices struct {
+	DeviceServices
+	HistoryFeedServices
 	devs         ports.Devices
 	setSessions  int
 	historyWakes int
 }
 
-func (w *sessionsWakeWritePort) HistorySignal(string, string, json.RawMessage) {}
-func (w *sessionsWakeWritePort) PhysicalSameMachine(a, b string) bool          { return a == b }
-func (w *sessionsWakeWritePort) DeviceLayer() ports.Devices                    { return w.devs }
-func (w *sessionsWakeWritePort) SetSessions(string, []proto.Session)           { w.setSessions++ }
-func (w *sessionsWakeWritePort) HistoryWake()                                  { w.historyWakes++ }
-func (w *sessionsWakeWritePort) InOrder(fn func())                             { fn() }
+func (w *sessionsWakeServices) HistorySignal(string, string, json.RawMessage) {}
+func (w *sessionsWakeServices) PhysicalSameMachine(a, b string) bool          { return a == b }
+func (w *sessionsWakeServices) DeviceLayer() ports.Devices                    { return w.devs }
+func (w *sessionsWakeServices) SetSessionsFromNode(string, []proto.Session, Projection) {
+	w.setSessions++
+}
+func (w *sessionsWakeServices) HistoryWake()      { w.historyWakes++ }
+func (w *sessionsWakeServices) InOrder(fn func()) { fn() }
 
 func TestSessionsChangedSkipsDirectHistoryWakeWhenNoSwitchPending(t *testing.T) {
 	base := platformtest.NewBase(t)
@@ -78,8 +80,8 @@ func TestSessionsChangedSkipsDirectHistoryWakeWhenNoSwitchPending(t *testing.T) 
 			"server": {{MachineID: "server", SessionID: "main", Assistant: true, Rev: 10, Status: proto.StatusIdle}},
 		},
 	}
-	wp := &sessionsWakeWritePort{devs: devs}
-	c := New(fakeHost{base}, wp)
+	wp := &sessionsWakeServices{devs: devs}
+	c := New(fakeHost{base}, WithDeviceServices(wp), WithHistoryFeedServices(wp))
 
 	c.NodeEvent("server", "sessions.changed", json.RawMessage(`{}`))
 	c.WaitSessionLists()

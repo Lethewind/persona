@@ -2,6 +2,7 @@ package node
 
 import (
 	"errors"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,9 +11,9 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/localpath"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
-	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -28,7 +29,7 @@ type listRound struct {
 	inventory localext.ContextInventory
 	// persona is ownPersonaOf, built once per rebuild (#22961).
 	persona *ownPersona
-	guests  *guestDirMemo
+	guests  sessionassistant.GuestDirMemo
 	// runtimes is the runtime session each Codex thread is listed as (runtimecodex.go); the list has that row, so the
 	// thread's own is left out and its subagents hang off the session.
 	runtimes    map[string]codexClaim
@@ -52,7 +53,7 @@ func newListRound() *listRound {
 		evalPath: filepath.EvalSymlinks, statPath: os.Stat,
 	}
 	rollouts := &rolloutRound{fs: fs, unavailableHomes: map[string]string{}, refreshingHomes: map[string]bool{},
-		rolloutSnapshots: map[string]*rolloutSnapshot{}, paginated: map[string]map[string]codexAppThread{},
+		rolloutSnapshots: map[string]*rolloutSnapshot{}, paginated: map[string]map[string]appdb.Thread{},
 		looks: map[string]*missLook{}, titles: map[string]*codexhistory.TitleSnapshot{}}
 	codex := &codexRound{rollouts: rollouts, unavailable: map[string]bool{}, liveRows: map[string]proto.Session{},
 		desktop: map[string]bool{}, desktopQueue: map[string]string{}, desktopRun: map[string]bool{}, apps: map[string]*codexAppState{},
@@ -112,20 +113,10 @@ func (p *listRound) ownPersona(n *Node) ownPersona {
 	}
 	if p.persona == nil {
 		homeReal := n.codexHomeAlias.Resolve(n.home, time.Now(), realHome)
-		o := ownPersonaWithHome(n.home, homeReal, p.files(), nodeassistant.W122GuestPathFold(), n.dir, identity.DataDir(n.home))
+		o := ownPersonaWithHome(n.home, homeReal, p.files(), sessionassistant.GuestPathFold(), n.dir, identity.DataDir(n.home))
 		p.persona = &o
 	}
 	return *p.persona
-}
-
-func (p *listRound) guestDirs() *guestDirMemo {
-	if p == nil {
-		return nil
-	}
-	if p.guests == nil {
-		p.guests = &guestDirMemo{pass: p, seen: map[guestDirKey]bool{}}
-	}
-	return p.guests
 }
 
 // listFS is the filesystem evidence one session-list rebuild shares across every source: resolved paths, stats,

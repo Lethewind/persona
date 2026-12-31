@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -22,8 +23,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/modules/task-workspace"
-	"github.com/nwverse/persona/server/internal/modules/task-workspace/okr"
-	"github.com/nwverse/persona/server/internal/modules/task-workspace/okr/okrwire"
 )
 
 var pgOkrTemplate = sync.OnceValues(func() (string, error) {
@@ -432,410 +431,111 @@ func (e *pgOkrEnv) raw(method, path string, body any) (int, map[string]any) {
 	return resp.StatusCode, decoded
 }
 
-func (e *pgOkrEnv) setupCycleAndArm() {
-	e.t.Helper()
-	periodStart := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
-	periodEnd := time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)
-	// The cycle save runs the same reconcile sweep inline, so the arm signal
-	// must be installed before the authoritative writes.
-	armed := make(chan struct{})
-	var armOnce sync.Once
-	e.schedules.armSignal = func() { armOnce.Do(func() { close(armed) }) }
+// TestPostgresOkrLegacyRecordsRemainReadOnly seeds rows in the four retired
+// collections directly and proves the retained read-only board GET never
+// writes, updates or removes them. The write/collection endpoints are gone.
+func TestPostgresOkrLegacyRecordsRemainReadOnly(t *testing.T) {
+	e := newPgOkrEnv(t, "readonly")
+	ctx := t.Context()
+	collections := []string{"okr_state", "okr_observations", "okr_evidence", "okr_rollups"}
 
-	status, _ := e.raw(http.MethodPut, "/controls", okrwire.ControlsPatch{
-		DirectionID:          okrwire.DirectionID(e.direction),
-		TenureID:             okrwire.TenureID(e.tenure),
-		TargetAccepted:       okrBool(true),
-		CollectionAuthorized: okrBool(true),
-	})
-	if status != http.StatusOK {
-		e.t.Fatalf("controls status %d", status)
-	}
-	cycle := okrwire.CycleSaveRequest{
-		DirectionID: okrwire.DirectionID(e.direction),
-		TenureID:    okrwire.TenureID(e.tenure),
-		Cycle: okrwire.Cycle{
-			ID: okrwire.CycleID("cycle"), Title: "Wave", Objective: "x",
-			Phase: okr.CyclePhaseTracking, Status: okrwire.CycleStatusActive,
-			PeriodStart: periodStart,
-			PeriodEnd:   periodEnd,
-		},
-		Metrics: []okrwire.MetricSpec{{
-			ID: "latency", Title: "P95", Unit: "ms", Direction: okr.LowerIsBetter,
-			Baseline: okrFloat(100), Target: okrFloat(80), DefinitionVersion: "v1",
-		}},
-		Series: []okrwire.MetricSeries{{
-			ID: "primary", MetricID: "latency", EnvFingerprint: "linux-amd64", Role: okr.SeriesPrimary, ExpectedCadence: 24 * time.Hour,
-		}},
-		Measurement: &okrwire.MeasurementDefinition{
-			Version:           "pg-v1",
-			ExpectedCadence:   24 * time.Hour,
-			DeclaredReadScope: []string{"testdata/sample.json"},
-			Script: okrwire.MeasurementScript{
-				Interpreter:    "/bin/sh",
-				Source:         "#!/bin/sh\nprintf '{\"version\":1,\"payload\":{}}'\n",
-				Directory:      "/",
-				TimeoutSeconds: 60,
-			},
-			FactSpec: okrwire.FactSpec{
-				Version:      "pg-v1",
-				RowKey:       "item_id",
-				PopulationID: "sample_items",
-				Columns:      []okrwire.FactColumn{{ID: "item_id", Type: okrwire.FactColumnTypeID, Required: true}},
-				Reductions:   []okrwire.MetricReduction{{ID: "latency", Op: okrwire.MetricReductionCount}},
-			},
-		},
-	}
-	if status, body := e.raw(http.MethodPost, "/cycles", cycle); status != http.StatusOK {
-		e.t.Fatalf("cycle status %d body=%v", status, body)
-	}
-	select {
-	case <-armed:
-	case <-time.After(30 * time.Second):
-		e.dumpTrace("cycle save did not arm the owned task")
-	}
-
-	// Exercise the registered background job once against real Postgres and
-	// stop it deterministically after its first sweep (one Inspect).
-	job, ok := e.host.jobs["okr-collection-reconcile"]
-	if !ok {
-		e.t.Fatal("reconcile job not registered")
-	}
-	swept := make(chan struct{})
-	var sweepOnce sync.Once
-	e.schedules.inspectHook = func() { sweepOnce.Do(func() { close(swept) }) }
-	jobCtx, cancelJob := context.WithCancel(context.Background())
-	jobDone := make(chan error, 1)
-	go func() { jobDone <- job(jobCtx) }()
-	select {
-	case <-swept:
-	case <-time.After(30 * time.Second):
-		e.dumpTrace("background reconcile job did not complete a sweep")
-	}
-	cancelJob()
-	select {
-	case err := <-jobDone:
-		if err != nil && !errors.Is(err, context.Canceled) {
-			e.t.Fatalf("reconcile job error: %v", err)
+	var ops []modapi.RecordOperation
+	for ci, collection := range collections {
+		for i := range 3 {
+			key := fmt.Sprintf("legacy/%d/%d", ci, i)
+			data, err := json.Marshal(map[string]any{"series_id": "old", "value": i})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ops = append(ops, modapi.RecordOperation{
+				Op:         modapi.RecordOpPut,
+				Collection: modapi.RecordCollection(collection),
+				Key:        modapi.RecordLogicalKey(key),
+				Expected:   0,
+				Data:       data,
+			})
 		}
-	case <-time.After(10 * time.Second):
-		e.t.Fatal("reconcile job did not stop after cancel")
 	}
-	e.schedules.inspectHook = nil
+	if _, err := e.host.records.Commit(ctx, modapi.RecordCommitRequest{Ops: ops}); err != nil {
+		t.Fatalf("seed legacy records: %v", err)
+	}
+	before := map[string]map[string][]byte{}
+	for _, collection := range collections {
+		before[collection] = scanPgOkrCollection(t, e, collection)
+	}
 
-	if status, body := e.raw(http.MethodPost, "/collection/authorize", nil); status != http.StatusOK {
-		e.t.Fatalf("authorize status %d body=%v", status, body)
+	status, body := e.raw(http.MethodGet, "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("read-only board status %d: %v", status, body)
 	}
-	e.key = e.schedules.soleKey()
+
+	for _, collection := range collections {
+		after := scanPgOkrCollection(t, e, collection)
+		if !reflect.DeepEqual(before[collection], after) {
+			t.Fatalf("collection %s changed after read: before=%v after=%v", collection, before[collection], after)
+		}
+	}
 }
 
-func (e *pgOkrEnv) dumpTrace(message string) {
-	e.schedules.mu.Lock()
-	trace := append([]string(nil), e.schedules.trace...)
-	e.schedules.mu.Unlock()
-	e.t.Fatalf("%s; trace=%v", message, trace)
+// TestPostgresOkrCollectionEndpointsAndSlotRemoved proves the old OKR write
+// HTTP surface and the module schedule slot registration are gone. Schedule
+// execution isolation itself is covered in the assistant/schedule package;
+// here the module no longer registers a consumer or reconcile job.
+func TestPostgresOkrCollectionEndpointsAndSlotRemoved(t *testing.T) {
+	e := newPgOkrEnv(t, "removed")
+
+	if len(e.schedules.consumers) != 0 {
+		t.Fatalf("module registered schedule slots after retirement: %v", e.schedules.consumers)
+	}
+	if _, ok := e.host.jobs["okr-collection-reconcile"]; ok {
+		t.Fatal("okr-collection-reconcile job still registered")
+	}
+
+	removed := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPut, "/cycles"},
+		{http.MethodPut, "/controls"},
+		{http.MethodPost, "/collection/authorize"},
+		{http.MethodPost, "/collection/run"},
+		{http.MethodPost, "/observations"},
+		{http.MethodPost, "/artifacts"},
+		{http.MethodGet, "/history"},
+		{http.MethodGet, "/guidance"},
+		{http.MethodPost, "/proposals"},
+		{http.MethodPost, "/proposals/current/decide"},
+		{http.MethodPost, "/cycles/cycle/rollover"},
+		{http.MethodPost, "/guidance/unmute"},
+		{http.MethodPost, "/guidance"},
+	}
+	for _, tc := range removed {
+		status, body := e.raw(tc.method, tc.path, map[string]any{})
+		if status != http.StatusNotFound {
+			t.Fatalf("%s %s = %d, want 404 (%v)", tc.method, tc.path, status, body)
+		}
+	}
+
+	// The single retained read endpoint still exists.
+	status, _ := e.raw(http.MethodGet, "", nil)
+	if status != http.StatusOK {
+		t.Fatalf("retained GET board status %d, want 200", status)
+	}
 }
 
-func okrBool(v bool) *bool        { return &v }
-func okrFloat(v float64) *float64 { return &v }
-
-func (e *pgOkrEnv) benchmarkPayload() json.RawMessage {
-	// Match the reviewed producer contract: direction, tenure, cycle and
-	// artifact ids are supplied by the bound ticket, never by the script.
-	payload := okrwire.ArtifactIngestRequest{
-		SourceRef:  "artifact://benchmark/sample",
-		Kind:       okrwire.ArtifactBenchmarkReport,
-		MeasuredAt: time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC),
-		Benchmark: &okrwire.BenchmarkReport{
-			EnvFingerprint: "linux-amd64", SampleCount: 120,
-			P95: map[okrwire.SeriesID]float64{"primary": 90},
-		},
-	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	return raw
-}
-
-func (e *pgOkrEnv) observationCount() int {
-	e.t.Helper()
-	page, err := e.host.records.Scan(context.Background(), modapi.RecordScanQuery{
-		Collection: modapi.RecordCollection("okr_observations"),
-		Order:      modapi.RecordScanSortDesc,
+func scanPgOkrCollection(t *testing.T, e *pgOkrEnv, collection string) map[string][]byte {
+	t.Helper()
+	result, err := e.host.records.Scan(t.Context(), modapi.RecordScanQuery{
+		Collection: modapi.RecordCollection(collection),
+		Order:      modapi.RecordScanSortAsc,
 		Limit:      modapi.RecordScanLimit,
 	})
 	if err != nil {
-		e.t.Fatalf("scan observations: %v", err)
+		t.Fatalf("scan %s: %v", collection, err)
 	}
-	return len(page.Records)
-}
-
-type pgBoardBinding struct {
-	State           string    `json:"state"`
-	ManualState     string    `json:"manual_state"`
-	ManualRequestID string    `json:"manual_request_id"`
-	LastMeasuredAt  time.Time `json:"last_measured_at"`
-}
-
-func (e *pgOkrEnv) boardBinding() pgBoardBinding {
-	e.t.Helper()
-	status, body := e.raw(http.MethodGet, "", nil)
-	if status != http.StatusOK {
-		e.t.Fatalf("board status %d body=%v", status, body)
+	rows := make(map[string][]byte, len(result.Records))
+	for _, record := range result.Records {
+		rows[string(record.Key)] = append([]byte(nil), record.Data...)
 	}
-	var board struct {
-		CollectionBinding *pgBoardBinding `json:"collection_binding"`
-	}
-	raw, _ := json.Marshal(body)
-	if err := json.Unmarshal(raw, &board); err != nil {
-		e.t.Fatal(err)
-	}
-	if board.CollectionBinding == nil {
-		e.t.Fatal("board has no collection binding")
-	}
-	return *board.CollectionBinding
-}
-
-func (e *pgOkrEnv) runRequest(requestID string) (int, map[string]any) {
-	return e.raw(http.MethodPost, "/collection/run", map[string]string{"request_id": requestID})
-}
-
-func (e *pgOkrEnv) coreRuns() int {
-	e.schedules.mu.Lock()
-	defer e.schedules.mu.Unlock()
-	return len(e.schedules.runs)
-}
-
-func TestPostgresOkrManualCommitReplayAndBoard(t *testing.T) {
-	env := newPgOkrEnv(t, "commit-replay")
-	env.setupCycleAndArm()
-	env.schedules.payload = env.benchmarkPayload()
-	before := env.observationCount()
-
-	status, body := env.runRequest("req-1")
-	if status != http.StatusOK {
-		t.Fatalf("run status %d body=%v", status, body)
-	}
-	if body["state"] != "committed" {
-		t.Fatalf("state=%v body=%v", body["state"], body)
-	}
-	if measured, _ := body["last_measured_at"].(string); measured == "" {
-		t.Fatalf("committed result missing measurement: %v", body)
-	}
-	if env.observationCount()-before != 1 {
-		t.Fatalf("observations delta = %d", env.observationCount()-before)
-	}
-	if got := env.boardBinding(); got.ManualState != "committed" || got.ManualRequestID != "req-1" || got.LastMeasuredAt.IsZero() {
-		t.Fatalf("board binding = %+v", got)
-	}
-
-	// Same id replay never reaches the core again.
-	status, body = env.runRequest("req-1")
-	if status != http.StatusOK || body["state"] != "committed" {
-		t.Fatalf("replay status=%d body=%v", status, body)
-	}
-	if env.coreRuns() != 1 {
-		t.Fatalf("core runs = %d, want 1", env.coreRuns())
-	}
-	if env.observationCount()-before != 1 {
-		t.Fatalf("replay wrote observations: delta=%d", env.observationCount()-before)
-	}
-}
-
-func TestPostgresOkrConcurrentSameRequestID(t *testing.T) {
-	env := newPgOkrEnv(t, "same-id")
-	env.setupCycleAndArm()
-	env.schedules.payload = env.benchmarkPayload()
-	before := env.observationCount()
-
-	const n = 8
-	start := make(chan struct{})
-	var wg sync.WaitGroup
-	statuses := make([]int, n)
-	states := make([]string, n)
-	for i := range n {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			<-start
-			status, body := env.runRequest("shared-id")
-			statuses[i] = status
-			states[i], _ = body["state"].(string)
-		}(i)
-	}
-	close(start)
-	wg.Wait()
-
-	for i, status := range statuses {
-		if status != http.StatusOK {
-			t.Fatalf("goroutine %d status %d", i, status)
-		}
-		if states[i] != "committed" && states[i] != "execution" && states[i] != "accepted" {
-			t.Fatalf("goroutine %d state=%q", i, states[i])
-		}
-	}
-	if env.coreRuns() != 1 {
-		t.Fatalf("core runs = %d, want exactly 1", env.coreRuns())
-	}
-	if env.observationCount()-before != 1 {
-		t.Fatalf("observations delta = %d, want 1", env.observationCount()-before)
-	}
-	got := env.boardBinding()
-	if got.ManualState != "committed" || got.ManualRequestID != "shared-id" {
-		t.Fatalf("board = %+v", got)
-	}
-}
-
-func TestPostgresOkrConcurrentDifferentIDsCoalesce(t *testing.T) {
-	env := newPgOkrEnv(t, "coalesce")
-	env.setupCycleAndArm()
-	env.schedules.payload = env.benchmarkPayload()
-	before := env.observationCount()
-
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	env.schedules.entered = entered
-	env.schedules.release = release
-
-	done := make(chan struct{})
-	var first map[string]any
-	go func() {
-		defer close(done)
-		_, first = env.runRequest("click-a")
-	}()
-	select {
-	case <-entered:
-	case <-time.After(30 * time.Second):
-		t.Fatal("first run never reached execution")
-	}
-
-	const n = 4
-	var wg sync.WaitGroup
-	joined := make([]map[string]any, n)
-	for i := range n {
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			_, joined[i] = env.runRequest(fmt.Sprintf("click-%c", 'b'+i))
-		}(i)
-	}
-	wg.Wait()
-	for i, body := range joined {
-		if body["state"] != "execution" || body["request_id"] != "click-a" {
-			t.Fatalf("click %d coalesced wrong: %v", i, body)
-		}
-	}
-	if env.coreRuns() != 1 {
-		t.Fatalf("coalesced clicks started %d core runs", env.coreRuns())
-	}
-
-	close(release)
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("first run did not finish")
-	}
-	if first["state"] != "committed" {
-		t.Fatalf("first state=%v", first["state"])
-	}
-	if env.coreRuns() != 1 || env.observationCount()-before != 1 {
-		t.Fatalf("runs=%d obsDelta=%d", env.coreRuns(), env.observationCount()-before)
-	}
-	if got := env.boardBinding(); got.ManualRequestID != "click-a" || got.ManualState != "committed" {
-		t.Fatalf("board = %+v", got)
-	}
-}
-
-func TestPostgresOkrRevocationDuringExecutionRejectsLateArtifact(t *testing.T) {
-	env := newPgOkrEnv(t, "revoke")
-	env.setupCycleAndArm()
-	env.schedules.payload = env.benchmarkPayload()
-	before := env.observationCount()
-
-	entered := make(chan struct{})
-	release := make(chan struct{})
-	env.schedules.entered = entered
-	env.schedules.release = release
-
-	done := make(chan struct{})
-	var first map[string]any
-	var status int
-	go func() {
-		defer close(done)
-		status, first = env.runRequest("revoke-1")
-	}()
-	select {
-	case <-entered:
-	case <-time.After(30 * time.Second):
-		t.Fatal("run never reached execution")
-	}
-
-	if code, _ := env.raw(http.MethodPut, "/controls", okrwire.ControlsPatch{
-		DirectionID:          okrwire.DirectionID(env.direction),
-		TenureID:             okrwire.TenureID(env.tenure),
-		CollectionAuthorized: okrBool(false),
-	}); code != http.StatusOK {
-		t.Fatalf("revoke controls status %d", code)
-	}
-	close(release)
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
-		t.Fatal("held run did not finish")
-	}
-	if status != http.StatusOK || first["state"] != "failed" || first["reason"] != "not_eligible" {
-		t.Fatalf("revoked run status=%d body=%v", status, first)
-	}
-	if env.observationCount()-before != 0 {
-		t.Fatalf("revoked execution wrote observations: delta=%d", env.observationCount()-before)
-	}
-
-	// A new request after revocation is rejected before the executor.
-	code, body := env.runRequest("after-revoke")
-	if code != http.StatusForbidden {
-		t.Fatalf("post-revocation run status=%d body=%v", code, body)
-	}
-	if env.coreRuns() != 1 {
-		t.Fatalf("core runs = %d, want 1 (the revoked attempt)", env.coreRuns())
-	}
-}
-
-func TestPostgresOkrNegativeAdmission(t *testing.T) {
-	cases := []string{"collector_revoked", "manual_disabled", "schedule_unapproved", "schedule_disabled", "ended"}
-	for _, change := range cases {
-		t.Run(change, func(t *testing.T) {
-			env := newPgOkrEnv(t, "negative-"+change)
-			env.setupCycleAndArm()
-			env.schedules.payload = env.benchmarkPayload()
-			env.schedules.mu.Lock()
-			key := env.key
-			cur := env.schedules.tasks[key]
-			switch change {
-			case "collector_revoked":
-				cur.Collector.Approved = false
-				env.schedules.tasks[key] = cur
-			case "manual_disabled":
-				cur.Collector.AllowManual = false
-				env.schedules.tasks[key] = cur
-			case "schedule_unapproved":
-				cur.Approved = false
-				env.schedules.tasks[key] = cur
-			case "schedule_disabled":
-				env.schedules.enabled[key] = false
-			case "ended":
-				env.host.todos.(*pgOkrTodos).config.(*pgOkrConfig).dirs[0].EndedAt =
-					time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
-			}
-			env.schedules.mu.Unlock()
-
-			code, body := env.runRequest("neg-1")
-			if code != http.StatusForbidden {
-				t.Fatalf("change %q status=%d body=%v", change, code, body)
-			}
-			if env.coreRuns() != 0 {
-				t.Fatalf("change %q reached executor: %d runs", change, env.coreRuns())
-			}
-		})
-	}
+	return rows
 }

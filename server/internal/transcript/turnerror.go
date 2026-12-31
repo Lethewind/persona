@@ -167,6 +167,7 @@ func (f *File) ClaudeTurnHasProgress() bool {
 }
 
 func (m *Meta) clearTurnError() {
+	m.turnRefused = false
 	m.TurnError, m.TurnErrorKind, m.TurnErrorResetsAt = "", "", time.Time{}
 	m.TurnErrorCode = ""
 	m.TurnErrorResumes, m.TurnErrorAfterWork, m.turnErrorLine = false, false, ""

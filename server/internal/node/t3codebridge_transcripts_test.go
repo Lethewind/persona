@@ -291,7 +291,7 @@ func t3codeCallerNode(t *testing.T, mode string) (n *Node, ask func(map[string]a
 		"caps": map[string]any{"send": true, "start": true}})
 	_ = bridge.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{
 		"session_id": t3codeCallerThread, "transcript": t3codeCallerClaude, "agent": "claude", "cwd": "/w/app", "status": "idle"}}})
-	waitFor(t, "the thread's row names its transcript", func() bool { return n.runtimes.transcriptOf(t3codeCallerThread) == t3codeCallerClaude })
+	waitFor(t, "the thread's row names its transcript", func() bool { return n.runtimes.TranscriptOf(t3codeCallerThread) == t3codeCallerClaude })
 	ask, refused = mcpRelayChecked(t, n, hub)
 	return n, ask, refused, server
 }

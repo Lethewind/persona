@@ -20,7 +20,9 @@ jobs:
     env:
       CI_PYTHON_SHARD_INDEX: ${{ matrix.shard }}
       CI_PYTHON_SHARD_COUNT: '8'
-      CI_PYTHON_JOBS: '10'
+      # 6 workers per shard keeps 8 shards under 2m while avoiding CPU/fork starvation on timing-sensitive
+      # subprocess/mock-hub suites when multiple shards share a self-hosted runner host.
+      CI_PYTHON_JOBS: '6'
       # The lockfile-pinned TypeScript activates the heavier governance/ratchet suites; give them more than the
       # 180s default per-suite cap (the launcher still bounds the whole shard).
       CI_PYTHON_SUITE_SECONDS: '450'

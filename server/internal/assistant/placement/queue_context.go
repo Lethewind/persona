@@ -278,6 +278,29 @@ func CheckCandidateWorkspaceLocal(cwd string, scratchOrSpace bool, d assistantwi
 	return dir, ""
 }
 
+// CheckRerouteWorkspaceLocal runs the local workspace checks shared by task rerouting (space host pinning, scratch
+// workspace support, empty/backend bypass, ~ home expansion, and assistant-workspace exclusion). It returns
+// (expandedCwd, needDirProbe, failKey).
+func CheckRerouteWorkspaceLocal(space, scratch, backend bool, cwd string, alt assistantwire.Device, rehomed func() string, isAssistantWorkspace func(assistantwire.Device, string) bool) (string, bool, string) {
+	if space {
+		return "", false, "space_host_fixed"
+	}
+	if scratch {
+		if !alt.ScratchWorkspace {
+			return "", false, "scratch_unsupported"
+		}
+		return "", false, ""
+	}
+	if cwd == "" || backend {
+		return "", false, ""
+	}
+	expanded, failKey := CheckCandidateWorkspaceLocal(rehomed(), false, alt, isAssistantWorkspace)
+	if failKey != "" {
+		return "", false, failKey
+	}
+	return expanded, true, ""
+}
+
 // InFlightSet serializes per-key background fallback executions without holding a broader scheduler lock.
 type InFlightSet struct {
 	mu   sync.Mutex

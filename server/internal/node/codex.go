@@ -114,7 +114,7 @@ type rolloutRefresh struct {
 	started  time.Time
 	previous *rolloutSnapshot
 	titles   *codexhistory.TitleSnapshot
-	indexRun *codexHomeRun // the home index run performing this refresh, if any
+	indexRun *codexhome.ScanRun // the home index run performing this refresh, if any
 }
 
 var rolloutCaches = struct {
@@ -202,17 +202,17 @@ func (c *rolloutCache) useRolloutSnapshotOnContention(home string, pass *rollout
 	holder, held := c.lockHolder()
 	refresh := c.refresh.Load()
 	failure := pass.useRolloutRefresh(home, refresh)
-	if failure.reason == "" {
+	if failure.Reason() == "" {
 		return refresh.previous
 	}
 	// The mutex can be held before its holder is recorded or after the record is cleared.
 	if refresh == nil {
-		if snapshot := c.published.Load(); snapshot != nil && pass.index.canUseRolloutSnapshotForBusyCache(home, held) {
+		if snapshot := c.published.Load(); snapshot != nil && pass.index.CanUseSnapshotForBusyCache(home, held) {
 			pass.pinRolloutSnapshot(home, snapshot, c.titles.Published())
 			return snapshot
 		}
 	}
-	failure.holder, failure.held = holder, held
+	failure = failure.WithLock(holder, held)
 	pass.markHomeUnavailable(home, failure)
 	return nil
 }
@@ -232,7 +232,7 @@ func rolloutsIn(home string, pass *rolloutRound) ([]codexRollout, bool) {
 	return list, ok
 }
 
-func scanRollouts(home string, pass *rolloutRound, indexRun *codexHomeRun) ([]codexRollout, map[string]string, bool) {
+func scanRollouts(home string, pass *rolloutRound, indexRun *codexhome.ScanRun) ([]codexRollout, map[string]string, bool) {
 	snap, ok := scanRolloutsSnapshot(home, pass, indexRun)
 	if !ok || snap == nil {
 		return nil, nil, false
@@ -240,7 +240,7 @@ func scanRollouts(home string, pass *rolloutRound, indexRun *codexHomeRun) ([]co
 	return snap.rollouts, snap.byID, true
 }
 
-func scanRolloutsSnapshot(home string, pass *rolloutRound, indexRun *codexHomeRun) (*rolloutSnapshot, bool) {
+func scanRolloutsSnapshot(home string, pass *rolloutRound, indexRun *codexhome.ScanRun) (*rolloutSnapshot, bool) {
 	c, snapshot := rolloutCacheFor(home).tryLockRolloutCache(home, pass, "scanRollouts")
 	if snapshot != nil {
 		return snapshot, true

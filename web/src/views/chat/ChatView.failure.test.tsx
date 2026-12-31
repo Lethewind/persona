@@ -1862,6 +1862,34 @@ describe("sending in order, and with no row yet", () => {
     }
   });
 
+  it.each(["embedded", "panel"])("offers only Retry without blaming a link when a conversation is missing (%s)", async (mode) => {
+    captured.session = undefined;
+    captured.features = [SESSIONS_LOOKUP_FEATURE];
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => Promise.resolve(json(String(input).includes("/sessions?") ? { sessions: [], remove: [], has_more: false, revision: "r", total: 0 } : {}))));
+    try {
+      history.replaceState(null, "", "/persona/host-chat");
+      const hostUrl = location.href;
+      act(() => root.render(mode === "embedded"
+        ? <ChatView mid="hub" sid="missing-panel" embedded />
+        : <ChatView mid="hub" sid="missing-panel" panel={{ kind: "agent", onClose: vi.fn() }} />));
+      await vi.waitFor(async () => {
+        await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+        expect(host.querySelector("[data-chat-not-found]")).not.toBeNull();
+      }, { timeout: 5000, interval: 20 });
+      const notice = host.querySelector("[data-chat-not-found]")!;
+      expect.soft(notice.textContent).not.toMatch(/link|链接|リンク/i);
+      expect.soft(notice.textContent).toContain(t("chat-notfoundnotice.panel_body"));
+      const buttons = [...notice.querySelectorAll("button")];
+      expect(buttons.map((button) => button.textContent)).toEqual([t("sidebar.retry")]);
+      act(() => buttons[0].click());
+      await flush();
+      expect(location.href).toBe(hostUrl);
+    } finally {
+      captured.features = [];
+      history.replaceState(null, "", "/");
+    }
+  });
+
   it.each([false, true])("reads the assistant's conversation list again before a not-found Retry looks the chat up once more (assistant=%s)", async (assistant) => {
     captured.session = undefined;
     captured.features = [SESSIONS_LOOKUP_FEATURE];

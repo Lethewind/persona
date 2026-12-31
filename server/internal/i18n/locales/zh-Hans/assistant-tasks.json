@@ -227,6 +227,7 @@
   "placement_directory_unknown": "无法检查 {machine} 上的工作目录 {directory}。",
   "placement_hit_directory_missing": "目录不存在",
   "placement_hit_directory_unknown": "无法检查目录",
+  "placement_hit_herdr_unavailable": "herdr 未运行，且无法自动启动",
   "placement_hit_launcher_missing": "未安装启动器 {launcher}",
   "placement_hit_launcher_unhealthy": "启动器 {launcher} 不可用（{kind}）",
   "placement_hit_pipeline_stage_incompatible": "流水线阶段 {stage}（{role}）不可用：{reason}",

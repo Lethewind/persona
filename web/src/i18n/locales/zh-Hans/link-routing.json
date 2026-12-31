@@ -27,5 +27,6 @@
   "open_in_app": "在那台电脑的应用内浏览器打开",
   "open_in_app_hint": "在 {machine} 上由 Persona 管理的浏览器中显示页面。",
   "open_in_app_unavailable": "请更新 {machine} 上的 Persona 以使用应用内浏览器。",
+  "open_in_app_tunnel_hint": "在此桌面端，会尽可能通过本机回环隧道在浏览器中打开 {machine} 上的内容；否则在其应用内浏览器中显示页面。",
   "node_offline": "{machine} 当前离线。请先让它重新上线再试。"
 }

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -273,7 +274,7 @@ func TestInboxVisibilityFreshNonReplySuggestion(t *testing.T) {
 				it.Agent.SessionID = "session-visibility-association"
 				h.Service.inbox.Release()
 			}
-			if _, _, err := h.Service.suggest(context.Background(), "session-visibility-association", suggestIn{Kind: SuggestConclusion, Text: "Delayed private conclusion", Outcome: "fyi"}); err == nil || record.CurrentSuggestion(it) != nil {
+			if _, _, err := h.Service.suggest(context.Background(), "session-visibility-association", assist.SuggestIn{Kind: SuggestConclusion, Text: "Delayed private conclusion", Outcome: "fyi"}); err == nil || record.CurrentSuggestion(it) != nil {
 				t.Fatalf("conclusion used pre-wait visibility: err=%v sug=%+v", err, record.CurrentSuggestion(it))
 			}
 		})

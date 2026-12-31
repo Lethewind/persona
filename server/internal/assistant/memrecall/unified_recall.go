@@ -130,10 +130,7 @@ func isExplicitLifeSpace(space, domain string) bool {
 	if space == "health" || domain == "health" || domain == "work" || domain == "workspace" {
 		return false
 	}
-	if isLifeOrPersonalTag(domain) {
-		return true
-	}
-	return isLifeOrPersonalTag(space) && domain == ""
+	return isLifeOrPersonalTag(domain)
 }
 
 func isExplicitHealthSpace(space, domain string) bool {
@@ -502,7 +499,7 @@ func ExecuteUnifiedRecall(
 		return UnifiedRecallOutcome{trigger: trigger, taskType: taskType, called: true, fallbackLegacy: true, degraded: true}
 	}
 
-	lines, acceptedIDs := selectUnifiedRecallLines(callCtx, res.Items, strings.TrimSpace(extID), callerScene, string(domain), authTiers, maxBytes, dedup, norm, in.itemAllowed)
+	lines, acceptedIDs := selectUnifiedRecallLines(callCtx, res.Items, strings.TrimSpace(extID), callerScene, strings.TrimSpace(in.ownership.space), string(domain), authTiers, maxBytes, dedup, norm, in.itemAllowed)
 	ledger.CommitUnifiedRecall(session, acceptedIDs)
 	return UnifiedRecallOutcome{
 		lines:    lines,
@@ -519,6 +516,7 @@ func selectUnifiedRecallLines(
 	items []wire.MemoryRecallItem,
 	source string,
 	callerScene wire.MemoryCallerScene,
+	callerSpace string,
 	requestedDomain string,
 	authorizedTiers []string,
 	maxBytes int,
@@ -537,7 +535,7 @@ func selectUnifiedRecallLines(
 	remaining := maxBytes
 	seenLine := make(map[string]bool, len(items))
 	for _, it := range items {
-		if !recallItemAllowedForScene(it, callerScene, requestedDomain, authorizedTiers) {
+		if !recallItemAllowedForScene(it, callerScene, callerSpace, requestedDomain, authorizedTiers) {
 			continue
 		}
 		if itemAllowed != nil && !itemAllowed(ctx, source, it.ID) {
@@ -579,13 +577,47 @@ func classifyRecallItemPrivacy(it wire.MemoryRecallItem) sceneuse.MemoryPrivacy 
 func recallItemAllowedForScene(
 	it wire.MemoryRecallItem,
 	callerScene wire.MemoryCallerScene,
+	callerSpace string,
 	requestedDomain string,
 	authorizedTiers []string,
 ) bool {
 	if it.Status != wire.MemoryRecallItemStatusActive || it.Standing {
 		return false
 	}
-	return sceneuse.AllowMemoryInScene(classifyRecallItemPrivacy(it), callerScene, requestedDomain, authorizedTiers, false)
+	privacy := classifyRecallItemPrivacy(it)
+	if sceneuse.AllowMemoryInScene(privacy, callerScene, requestedDomain, authorizedTiers, false) {
+		return true
+	}
+	// Mirror memoryapp.Scene.allowTrackOrConfirmedCategory: in work_space, allow
+	// reading back non-health items from the exact same space when their domain
+	// matches the requested domain (so unset life-like space slugs resolved to
+	// "work" by the Hub never self-filter their own memories). Health, portrait,
+	// private subkinds, cross-space items, cross-domain items, and high-risk
+	// scenes stay strictly blocked.
+	if sceneuse.NormalizeCallerScene(callerScene) != wire.MemoryCallerSceneWorkSpace || privacy.IsHealth() {
+		return false
+	}
+	sp := strings.TrimSpace(callerSpace)
+	if sp == "" || strings.TrimSpace(it.OriginSpace) != sp {
+		return false
+	}
+	if strings.Contains(strings.ToLower(string(it.SubKind)), "private") {
+		return false
+	}
+	for _, subj := range it.Subjects {
+		low := strings.ToLower(strings.TrimSpace(subj))
+		if low == "track:health" || low == "track:portrait" {
+			return false
+		}
+	}
+	itemDom := strings.ToLower(strings.TrimSpace(string(it.Domain)))
+	reqDom := strings.ToLower(strings.TrimSpace(requestedDomain))
+	switch reqDom {
+	case "work", "workspace":
+		return itemDom == "" || itemDom == "general" || itemDom == "work"
+	default:
+		return itemDom == "" || itemDom == "general" || itemDom == reqDom
+	}
 }
 
 func formatRecallItemLine(it wire.MemoryRecallItem) string {

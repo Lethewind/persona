@@ -178,6 +178,7 @@ func (a *app) memoryTensionBrief(ctx context.Context, raw json.RawMessage) (any,
 	if err := analogy.ValidateAndNormalizeTensionBriefRequest(&p); err != nil {
 		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
 	}
+	a.observeHubSpaceDomain(p.Space, p.Domain, false)
 	res, err := a.execTensionBrief(ctx, p)
 	if err != nil {
 		return nil, &ext.Error{Code: "invalid", Message: err.Error()}

@@ -356,7 +356,7 @@ test('protected small-file quota prevents eviction under large-file pressure and
   assert.equal(peakHuge, 1, 'concurrent >16 MiB async full parses must be capped to concurrency 1')
 })
 
-test('listSessions incremental brainCandidateCache eliminates sync statSync storm on 520 cold dirs while detecting new and updated sessions', { timeout: 30_000 }, async (t) => {
+test('listSessions incremental brainCandidateCache eliminates sync statSync storm on 520 cold dirs while detecting new and updated sessions', { timeout: 60_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'agy-cold-dirs-'))
   const agyDir = join(home, 'agy')
   const brain = join(agyDir, 'brain')
@@ -369,6 +369,8 @@ test('listSessions incremental brainCandidateCache eliminates sync statSync stor
   const oldIso = oldDate.toISOString()
   const nowIso = new Date().toISOString()
   const coldIds = []
+  // Batch all 521 fixture inserts in one SQLite transaction so contended CI disks do not fsync 521 times.
+  db.exec('BEGIN')
   for (let i = 0; i < 520; i++) {
     const id = `22222222-3333-4444-8555-${String(i).padStart(12, '0')}`
     coldIds.push(id)
@@ -386,6 +388,7 @@ test('listSessions incremental brainCandidateCache eliminates sync statSync stor
   mkdirSync(hotLogs, { recursive: true })
   writeFileSync(join(hotLogs, 'transcript_full.jsonl'), line(makeStep(0, 'hot-reply')))
   insert.run(hotId, 'CASCADE_RUN_STATUS_IDLE', 1, 'Hot Session', '[]', nowIso)
+  db.exec('COMMIT')
 
   const coldIdSet = new Set(coldIds)
   let coldStatSyncs = 0

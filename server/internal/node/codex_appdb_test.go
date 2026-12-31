@@ -5,6 +5,7 @@ package node
 import (
 	"context"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -218,9 +219,7 @@ func TestCodexAppStateReadOncePerList(t *testing.T) {
 	if out, err := exec.Command(sqlite, filepath.Join(home, "state_5.sqlite"), sql).CombinedOutput(); err != nil {
 		t.Fatalf("sqlite3: %v: %s", err, out)
 	}
-	codexAppDBs.Lock()
-	clear(codexAppDBs.byHome)
-	codexAppDBs.Unlock()
+	appdb.StateRows.Reset()
 	n := remoteTestNode(t)
 	n.configureCodex(proto.CodexConfig{Homes: []string{home}})
 	if rows := rowsByThread(n.codexSessions(map[string]bool{})); len(rows) != len(ids) {

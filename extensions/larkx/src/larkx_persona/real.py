@@ -461,7 +461,7 @@ def _sanitize_markdown(value):
 def _markdown(rich, marked=False):
     """A safe Markdown display form of LarkAgentX's decoded richText, or None when it cannot be rebuilt.
 
-    The plain normalized text remains authoritative for mentions, /agent and archives. This tree walk retains child
+    The plain normalized text remains authoritative for mentions and /agent. This tree walk retains child
     order and list nesting; unknown containers still render their children instead of discarding readable text. With
     marked, mentions are marks (mention_marks) and not their labels.
     """
@@ -537,9 +537,18 @@ def _markdown(rich, marked=False):
                 else:
                     code_parts.append(render(child, depth))
             return _inline_code("".join(code_parts))
-        if tag == 31:  # CODE_BLOCK
+        if tag in (31, _POST_CODE_BLOCK_V2):
+            if tag == 31:
+                code = _string(prop, 2) or _string(prop, 1)
+            else:
+                try:
+                    code, _ = _post_code_block_v2(prop)
+                except ValueError:
+                    code = ""
+            if not code:
+                return render_children()
             # A fence is only a fence at the start of a line, including when the preceding element was plain text.
-            return "\n" + _code_block(_string(prop, 1) if prop else "") + "\n\n" + render_children()
+            return "\n" + _code_block(code) + "\n\n" + render_children()
         if tag == 32:  # HR
             return "---\n\n" + render_children()
         if tag == _MARKDOWN_TAG:
@@ -551,8 +560,15 @@ def _markdown(rich, marked=False):
             own = _safe_markdown_link(_string(prop, 1), _string(prop, 2) or _string(prop, 3)) if prop else ""
         elif tag == _EMOTION:
             own = _escape_markdown(_emotion(prop))
-        elif tag == 17:  # LINK / LinkProperty.url
+        elif tag == 17:  # LINK carries its label in child text nodes.
+            if children and all(isinstance(dictionary.get(child), dict) and dictionary[child].get("tag") == 1
+                                and not dictionary[child].get("childIds") for child in children):
+                label = "".join(_string(dictionary[child].get("property"), 1) for child in children if child not in seen)
+                seen.update(children)
+                return _safe_markdown_link(_string(prop, 1), label)
             own = _safe_markdown_link(_string(prop, 1)) if prop else ""
+        elif tag in (_POST_MENTION, _POST_AT_USER_GROUP, _POST_TIME):
+            own = _escape_markdown(_string(prop, 2))
         elif tag == _AT:
             own = _escape_markdown(_string(prop, 2)) if prop else ""
             if marked:
@@ -1372,10 +1388,16 @@ def normalize(msg, extract_key):
         text = re.sub(r",\s*key=%s(?=[)\s]|$)" % re.escape(key), "", text)
     if name == "CARD" and isinstance(data, dict):
         from .cards import summary
-        text = summary(data, text)
+        text = summary(data, text, _markdown(data.get("richtext")))
+    if name == "MERGE_FORWARD":
+        from .forwards import render
+        removed = any(msg.get(key) for key in ("is_removed", "recalled", "is_deleted", "deleted", "is_no_trace_removed"))
+        text = "" if removed else render(data, normalize, extract_key)
     mentions = _mentions(data, text)
     post = name == "POST"
     rich = data.get("richText") if name in ("TEXT", "POST") and isinstance(data, dict) else None
+    if post and not rich and isinstance(data, dict):
+        rich = data.get("richTextWithMd")
     linked = _linked(rich, always=post) if name in ("TEXT", "POST") else None
     markdown = _markdown(rich) if name in ("TEXT", "POST") else None
     if linked and linked[0]:  # an empty rebuild keeps LarkAgentX's text, as its own `extract_rich_text(...) or text` does
@@ -2917,7 +2939,12 @@ class RealBackend:
         from larkx.proto import decoders
         message_type = decoders.enum_to_int(v.get("type", 0))
         chat_type = decoders.enum_to_int(v.get("chatType", 0))
-        summary, data = decoders.decode_message_content(message_type, v.get("content", b""))
+        if message_type == 11:
+            # The SDK recursively renders a 20-child preview before returning the envelope.
+            # Pass through the bytes so visibility and depth limits apply before any child decoding.
+            summary, data = "", v.get("content", b"")
+        else:
+            summary, data = decoders.decode_message_content(message_type, v.get("content", b""))
         root_id = _clean_id(v.get("rootId"))
         thread_id = _clean_id(v.get("threadId"))
         scope, anchor = decoders.resolve_scope(v.get("id"), message_type, chat_type, root_id, thread_id,

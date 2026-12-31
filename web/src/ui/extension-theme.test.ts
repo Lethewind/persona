@@ -1,9 +1,15 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { allowedTheme, extensionThemeTokens } from "./apply-extension-theme";
-import { contrast, pageToken, type ExtensionTheme } from "./extension-theme";
+import { backgroundColors, contrast, pageBackground, type ExtensionTheme } from "./extension-theme";
+import { BACKGROUNDS } from "./page-backgrounds";
+import { pageToken } from "./page-token";
 import { themeKey } from "./extension-theme-choice";
+import { TONES, type Tone } from "./tone";
+import allTokens from "../styles.css?page-tokens";
+import backgroundTokens from "../styles.css?page-backgrounds";
+import { pageBackgrounds, pageTokens } from "../../page-tokens";
 
 const forest: ExtensionTheme = { extension: "example-kit", extension_name: "入门套件", id: "forest", name: "森林", light: { accent: "#2E7D32", positive: "#1B5E20" }, dark: { accent: "#81C784", positive: "#A5D6A7" } };
 
@@ -63,7 +69,7 @@ describe("page tokens", () => {
     const block = (scheme === "light" ? /:root\s*\{([^}]+)\}/ : /\.dark\s*\{([^}]+)\}/).exec(css)?.[1] ?? "";
     return new RegExp(`--${role}:\\s*(#[0-9a-f]+)`, "i").exec(block)?.[1] ?? "";
   };
-  // extension-theme.ts's BACKGROUNDS and ROLES colors, plus every token the block declares.
+  // The BACKGROUNDS (page-backgrounds.ts) and the ROLES colors, plus every token the block declares.
   const roles = ["page", "canvas", "surface", "inset", "hover", "hover-2", "field", "accent", "green", "orange", "red", "ai"];
   const declared = (scheme: "light" | "dark") =>
     [...((scheme === "light" ? /:root\s*\{([^}]+)\}/ : /\.dark\s*\{([^}]+)\}/).exec(css)?.[1] ?? "").matchAll(/--([\w-]+):/g)].map((m) => m[1]);
@@ -78,5 +84,65 @@ describe("page tokens", () => {
   it("leave out tokens that are not hex colors there", () => {
     expect(pageToken("shadow-card", "light")).toBe("");
     expect(pageToken("no-such-token", "dark")).toBe("");
+  });
+});
+
+describe("page backgrounds", () => {
+  // A tone the stylesheet has no block for reads the scheme's own colors.
+  const tones = [...TONES, "no-such-tone" as Tone];
+  const schemes = ["light", "dark"] as const;
+
+  it.each(schemes)("are the whole table's colors in every %s tone, and in an unknown one", (scheme) => {
+    for (const tone of tones) {
+      for (const role of BACKGROUNDS) {
+        expect(pageBackground(role, scheme, tone), `${tone} --${role}`).toBe(pageToken(role, scheme, tone));
+        expect(pageBackground(role, scheme, tone), `${tone} --${role}`).toMatch(/^#[0-9a-f]+$/i);
+      }
+      expect(backgroundColors(scheme, tone), tone).toEqual(BACKGROUNDS.map((role) => pageToken(role, scheme, tone)));
+    }
+    expect(backgroundColors(scheme)).toEqual(backgroundColors(scheme, "default"));
+  });
+
+  it("come from a table of the background roles and nothing else", () => {
+    const roles = [...BACKGROUNDS].sort();
+    for (const scheme of schemes) {
+      expect(Object.keys(backgroundTokens[scheme]).sort(), scheme).toEqual(roles);
+      // Every tone keeps its block, with each background it sets and no other token.
+      expect(Object.keys(backgroundTokens.tones[scheme])).toEqual(Object.keys(allTokens.tones[scheme]));
+      for (const [tone, colors] of Object.entries(allTokens.tones[scheme])) {
+        const own = Object.keys(colors).filter((role) => (roles as string[]).includes(role)).sort();
+        expect(Object.keys(backgroundTokens.tones[scheme][tone]).sort(), `${scheme} ${tone}`).toEqual(own);
+      }
+    }
+  });
+
+  describe("of a stylesheet that lacks some", () => {
+    afterEach(() => {
+      vi.doUnmock("../styles.css?page-tokens");
+      vi.doUnmock("../styles.css?page-backgrounds");
+      vi.resetModules();
+    });
+
+    it("fall back to the scheme's own color, then to none, as the whole table does", async () => {
+      const partial = pageTokens(`
+        :root { --page: #ffffff; --surface: #fafafa; --ink: #111111; }
+        .dark { --page: #000000; --hover: var(--page); }
+        :root[data-light-theme="warm"]:not(.dark) { --tone-page: #f9f8f4; --page: var(--tone-page); --canvas: var(--tone-canvas); --ink: #222222; }
+      `);
+      vi.resetModules();
+      vi.doMock("../styles.css?page-tokens", () => ({ default: partial }));
+      vi.doMock("../styles.css?page-backgrounds", () => ({ default: pageBackgrounds(partial) }));
+      const cut = await import("./extension-theme");
+      const whole = await import("./page-token");
+      for (const scheme of schemes) {
+        for (const tone of tones) {
+          for (const role of BACKGROUNDS) expect(cut.pageBackground(role, scheme, tone), `${scheme} ${tone} --${role}`).toBe(whole.pageToken(role, scheme, tone));
+        }
+      }
+      expect(cut.pageBackground("page", "light", "warm")).toBe("#f9f8f4");
+      expect(cut.pageBackground("surface", "light", "warm")).toBe("#fafafa");
+      expect(cut.pageBackground("canvas", "light", "warm")).toBe("");
+      expect(cut.pageBackground("hover", "dark")).toBe("");
+    });
   });
 });

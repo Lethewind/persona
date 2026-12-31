@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -68,7 +69,7 @@ func (h localWorkspaceHost) GuardAgentDirectory(ctx context.Context, path string
 func (h localWorkspaceHost) HomeSpelling(path string) string { return homeSpelling(path, h.n.home) }
 func (h localWorkspaceHost) ResolvePath(path string) string  { return h.n.resolvePath(path, "") }
 func (h localWorkspaceHost) FolderKey(path string) string {
-	return codexdesktop.FolderKey(sessionScopePathIn(path, nil))
+	return codexdesktop.FolderKey(nodeassistant.ScopePath(path))
 }
 func (h localWorkspaceHost) GuardRepoPath(root, path string) error {
 	return gitopsDeps{n: h.n}.GuardRepoPath(root, path)
@@ -266,14 +267,14 @@ func (e launchInventory) terminalLaunchStopped(ctx context.Context, id string, c
 	n := e.n
 	return localws.EvaluateTerminalLaunchStopped(ctx, localws.NewTerminalStopProbe(
 		e.root, id, confirmedStarted, releasingTask, stoppedReason, n.refreshStrictOrNoHost,
-		func() bool { return n.restarting(id) }, func() localws.LaunchStateStamp { return n.launchStateStamp(id) },
+		func() bool { return n.switching().UnderWay(id) }, func() localws.LaunchStateStamp { return n.launchStateStamp(id) },
 		func(at int64) bool { return n.startingSessionHoldAfter(id, at) }, func(at int64) bool { return n.withinStartWindowAfter(id, at) },
 		func() bool { return n.codexLoaded(id) }, func() bool { return n.codexAppServerActive(id) },
 		func(ctx context.Context, at int64) bool { return n.codexStopProof(ctx, id, true, at, false) },
 		func(ctx context.Context) []proto.Session { return n.sessionList(ctx, false) },
 		func(ctx context.Context, inWin bool) bool { return n.codexStopProof(ctx, id, false, 0, inWin) },
 		func() bool {
-			return confirmedStarted && n.recordsLoaded() && !n.startingSession(id) && n.runtimes.transcriptOf(id) == "" && !n.desktopSession(id)
+			return confirmedStarted && n.recordsLoaded() && !n.startingSession(id) && n.runtimes.TranscriptOf(id) == "" && !n.desktopSession(id)
 		},
 		func() (string, error) {
 			f, err := n.file(id)
@@ -343,7 +344,7 @@ func (n *Node) codexStopProof(ctx context.Context, id string, idleDaemon bool, s
 		if !idleDaemon {
 			return n.stopBaseClear(ctx, id, inWindow)
 		}
-		return !n.restarting(id) && !n.startingSessionHoldAfter(id, stopAt) && !n.withinStartWindowAfter(id, stopAt) &&
+		return !n.switching().UnderWay(id) && !n.startingSessionHoldAfter(id, stopAt) && !n.withinStartWindowAfter(id, stopAt) &&
 			!n.resumePending(id) && !n.uncertainResumes.Settling(id, time.Now()) && !n.codexAppServerActive(id)
 	}
 	observe := func(ctx context.Context, fn func(context.Context) bool) bool {

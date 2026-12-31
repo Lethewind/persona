@@ -500,6 +500,28 @@ var (
 	relatedTitleDrop = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`[\s\p{Z}\p{P}\p{S}]+`) })
 )
 
+// normalizeRelatedTitle lowercases title and drops whitespace, separators, punctuation, and symbols
+// (equivalent to [\s\p{Z}\p{P}\p{S}]+ removal). Pure ASCII titles run on a fast byte loop without regex overhead.
+func normalizeRelatedTitle(title string) string {
+	for i := 0; i < len(title); i++ {
+		if title[i] >= utf8.RuneSelf {
+			return relatedTitleDrop().ReplaceAllString(strings.ToLower(title), "")
+		}
+	}
+	var b strings.Builder
+	b.Grow(len(title))
+	for i := 0; i < len(title); i++ {
+		c := title[i]
+		switch {
+		case c >= 'A' && c <= 'Z':
+			b.WriteByte(c + ('a' - 'A'))
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
 // WorkIdentityKeys are the keys that identify the same piece of work across plans: the same PR, the same issue number
 // in the title, or the same normalized title (six characters or more). Unlike RelatedKeys, this omits plan_id so an
 // active sibling in a multi-task plan never masks an unrelated failed task in the same plan.
@@ -508,10 +530,12 @@ func WorkIdentityKeys(f Facts) []string {
 	if pr := normalizePRURL(f.PRURL); pr != "" {
 		keys = append(keys, "pr:"+pr)
 	}
-	if m := relatedIssueRef().FindStringSubmatch(f.Title); m != nil {
-		keys = append(keys, "issue:"+m[1])
+	if strings.IndexByte(f.Title, '#') >= 0 {
+		if m := relatedIssueRef().FindStringSubmatch(f.Title); m != nil {
+			keys = append(keys, "issue:"+m[1])
+		}
 	}
-	if title := relatedTitleDrop().ReplaceAllString(strings.ToLower(f.Title), ""); utf8.RuneCountInString(title) >= 6 {
+	if title := normalizeRelatedTitle(f.Title); utf8.RuneCountInString(title) >= 6 {
 		keys = append(keys, "title:"+title)
 	}
 	return keys
@@ -694,8 +718,17 @@ func SupersededTargetsAt(list []Facts, now time.Time) map[string][2]string {
 	if !hasFailed {
 		return map[string][2]string{}
 	}
-	union := func(keysOf func(Facts) []string, include func(Facts) bool) func(string) string {
-		parent := map[string]string{}
+	workKeys := make([][]string, len(list))
+	workKeysKnown := make([]bool, len(list))
+	getWorkKeys := func(i int) []string {
+		if !workKeysKnown[i] {
+			workKeys[i] = WorkIdentityKeys(list[i])
+			workKeysKnown[i] = true
+		}
+		return workKeys[i]
+	}
+	union := func(includePlan bool, include func(Facts) bool) func(string) string {
+		parent := make(map[string]string, len(list))
 		for _, f := range list {
 			parent[f.ID] = f.ID
 		}
@@ -708,12 +741,20 @@ func SupersededTargetsAt(list []Facts, now time.Time) map[string][2]string {
 			parent[id] = r
 			return r
 		}
-		owner := map[string]string{}
-		for _, f := range list {
+		owner := make(map[string]string, len(list))
+		for i, f := range list {
 			if !include(f) {
 				continue
 			}
-			for _, k := range keysOf(f) {
+			for _, k := range getWorkKeys(i) {
+				if other, ok := owner[k]; ok {
+					parent[find(f.ID)] = find(other)
+				} else {
+					owner[k] = f.ID
+				}
+			}
+			if includePlan && f.PlanID != "" {
+				k := "plan:" + f.PlanID
 				if other, ok := owner[k]; ok {
 					parent[find(f.ID)] = find(other)
 				} else {
@@ -738,7 +779,7 @@ func SupersededTargetsAt(list []Facts, now time.Time) map[string][2]string {
 	}
 
 	// Pass 1: work-identity keys across open and finished replacements (omits plan_id and non-failed someday rows).
-	findWork := union(WorkIdentityKeys, func(f Facts) bool {
+	findWork := union(false, func(f Facts) bool {
 		return !cancelledFacts(f) && !(!isFinishedReplacement(f) && f.Kind == kindConcern) &&
 			(isFailedStart(f) || !isSomedayFacts(f, now))
 	})
@@ -747,7 +788,7 @@ func SupersededTargetsAt(list []Facts, now time.Time) map[string][2]string {
 	})
 
 	// Pass 2: closed-side RelatedKeys (including plan_id) against finished replacements.
-	findClosed := union(RelatedKeys, func(f Facts) bool {
+	findClosed := union(true, func(f Facts) bool {
 		return !cancelledFacts(f) && (isFailedStart(f) && f.DoneAt != nil || isFinishedReplacement(f))
 	})
 	closedCover := bestByRoot(findClosed, isFinishedReplacement)

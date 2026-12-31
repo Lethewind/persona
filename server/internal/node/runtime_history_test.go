@@ -3,6 +3,7 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"testing"
 	"time"
 
@@ -27,8 +28,8 @@ func TestTraexHistoryUncappedAndReported(t *testing.T) {
 	subID := "01a10000-0000-7000-8000-000000000083"
 
 	oldThreads := traexThreadsForHome
-	traexThreadsForHome = func(string) map[string]codexAppThread {
-		return map[string]codexAppThread{
+	traexThreadsForHome = func(string) map[string]appdb.Thread {
+		return map[string]appdb.Thread{
 			oldID:    {ID: oldID, Title: "synthetic old traex", Cwd: "/synthetic/trae-old", Source: "cli", UpdatedAtMs: oldMS},
 			recentID: {ID: recentID, Title: "synthetic recent traex", Cwd: "/synthetic/trae-new", Source: "cli", UpdatedAtMs: recentMS},
 			subID:    {ID: subID, Title: "synthetic subagent", Cwd: "/synthetic/trae-sub", Source: `{"subagent":true}`, UpdatedAtMs: oldMS},
@@ -120,12 +121,12 @@ func TestTraexLiveAndHistoryLaunchOrigin(t *testing.T) {
 	const older = "01a10000-0000-7000-8000-000000000103"
 	const external = "01a10000-0000-7000-8000-000000000104"
 	want := map[string]bool{owned: true, resumed: false, older: true, external: false}
-	threads := map[string]codexAppThread{}
+	threads := map[string]appdb.Thread{}
 	for id := range want {
-		threads[id] = codexAppThread{ID: id, Source: "cli", Cwd: "/synthetic/project", UpdatedAtMs: now.Add(-time.Minute).UnixMilli()}
+		threads[id] = appdb.Thread{ID: id, Source: "cli", Cwd: "/synthetic/project", UpdatedAtMs: now.Add(-time.Minute).UnixMilli()}
 	}
 	previous := traexThreadsForHome
-	traexThreadsForHome = func(string) map[string]codexAppThread { return threads }
+	traexThreadsForHome = func(string) map[string]appdb.Thread { return threads }
 	t.Cleanup(func() { traexThreadsForHome = previous })
 	recordtest.Put(n.state, owned, recordtest.Row{Launcher: "traex"})
 	recordtest.Put(n.state, resumed, recordtest.Row{Launcher: "traex", ExternalResume: true})

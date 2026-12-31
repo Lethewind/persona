@@ -82,7 +82,7 @@ func (n *Node) changeCodexPermission(ctx context.Context, id string, c *codexRem
 	if !t.permissions.CanChange(mode) || !n.codexPermissionEligible(id, t) || n.isAssistantSession(id) {
 		return nodeassistant.CodexPermissionUnavailable(ctx)
 	}
-	if guest, _, _, _, _ := n.guestSessionInfo(id, ""); guest || !c.refreshPermissionSupport(ctx) {
+	if guest, _, _, _, _ := n.guests(nil).Resolve(id, ""); guest || !c.refreshPermissionSupport(ctx) {
 		return nodeassistant.CodexPermissionUnavailable(ctx)
 	}
 	owner, live, ok := n.codexEffortThreadCtx(ctx, id)

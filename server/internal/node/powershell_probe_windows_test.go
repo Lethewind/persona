@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // A claude on PATH that is an npm shim (claude.cmd / claude.ps1) still probes as agent claude: the stubs are defined
@@ -44,7 +45,7 @@ func TestPowerShellEnvironmentReadUnsetIsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	if got, found := markedLine(string(out), marker); !found || got != "" {
+	if got, found := nodekit.MarkedLine(string(out), marker); !found || got != "" {
 		t.Fatalf("value = %q (found %v), want empty; raw %q", got, found, out)
 	}
 	t.Setenv("PERSONA_TEST_SET_VARIABLE", `C:\Users\example\.claude`)
@@ -52,7 +53,7 @@ func TestPowerShellEnvironmentReadUnsetIsEmpty(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v %s", err, out)
 	}
-	if got, _ := markedLine(string(out), marker); got != `C:\Users\example\.claude` {
+	if got, _ := nodekit.MarkedLine(string(out), marker); got != `C:\Users\example\.claude` {
 		t.Fatalf("value = %q, want the path without a CR", got)
 	}
 }

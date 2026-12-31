@@ -231,6 +231,21 @@ func (l *TurnRecallLedger) SelectAndCommitActiveRecallForScene(
 	maxBytes int,
 	norm func(string) string,
 ) []ActiveRecallItem {
+	return l.selectAndCommitActiveRecallForSceneSpace(session, items, callerScene, "", effectiveDomain, explicitDomain, authorizedTiers, maxItems, maxBytes, norm)
+}
+
+func (l *TurnRecallLedger) selectAndCommitActiveRecallForSceneSpace(
+	session string,
+	items []wire.MemoryRecallItem,
+	callerScene wire.MemoryCallerScene,
+	callerSpace string,
+	effectiveDomain string,
+	explicitDomain string,
+	authorizedTiers []string,
+	maxItems int,
+	maxBytes int,
+	norm func(string) string,
+) []ActiveRecallItem {
 	if len(items) == 0 || maxItems <= 0 || maxBytes <= 0 {
 		return nil
 	}
@@ -263,7 +278,7 @@ func (l *TurnRecallLedger) SelectAndCommitActiveRecallForScene(
 		if len(accepted) >= maxItems {
 			break
 		}
-		if !recallItemAllowedForSceneDomain(it, callerScene, effectiveDomain, explicitDomain, authorizedTiers) {
+		if !recallItemAllowedForSceneDomain(it, callerScene, callerSpace, effectiveDomain, explicitDomain, authorizedTiers) {
 			continue
 		}
 		line := formatRecallItemLine(it)

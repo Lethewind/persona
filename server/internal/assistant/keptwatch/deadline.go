@@ -1,6 +1,7 @@
 package keptwatch
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -95,6 +96,9 @@ func checkWakeByRange(deadline, now time.Time, raw string) (time.Time, error) {
 	}
 	return deadline, nil
 }
+
+// ErrOpenHandover tells a sender how to answer without leaving the request open.
+var ErrOpenHandover = errors.New("the target conversation handed you the owner's request and is waiting for an answer. You cannot keep it quiet or delay it. Resend your answer without wake: false or wake_by so it wakes the receiver immediately. Skip acknowledgments and FYIs")
 
 // ValidateWakeArgs resolves the conversation_send wake arguments into one delivery mode and, for WakeByDeadline,
 // the validated deadline. It owns the mutually-exclusive combinations:

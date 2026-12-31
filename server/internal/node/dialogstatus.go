@@ -112,7 +112,7 @@ func (n *Node) pollDialog(id, pane string, pid int, report dialogwire.OSC7501Sta
 
 func (n *Node) readDialogFor(pane string, p *paneDialog, codex bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	before := n.switches().BeforeRead(pane)
+	before := n.books().Picks().BeforeRead(pane)
 	text, err := n.dialogScreen(ctx, pane)
 	cancel()
 	head := ""

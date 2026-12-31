@@ -197,7 +197,8 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		if !ok {
 			return "", errors.New("the calling computer is unknown; nothing was started")
 		}
-		task := PlanTask{Cwd: a.Cwd, Machine: from.ID, Launcher: a.Launcher, Tier: a.Tier}
+		// Keep Machine empty ("auto") so same-OS reroute checks do not pin an automatic dispatch to the caller's OS.
+		task := PlanTask{Cwd: a.Cwd, Launcher: a.Launcher, Tier: a.Tier}
 		task.Model, task.Effort, task.Runtime, task.Channel, task.Speed, task.Capability = a.Model, a.Effort, a.Runtime, a.Channel, a.Speed, a.Capability
 		task.PlacementConstraints = a.PlacementConstraints
 		if err := s.normalizePlacementConstraints(ctx, &task); err != nil {

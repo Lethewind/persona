@@ -320,7 +320,7 @@ func (n *Node) startAsyncIn(kind, id, cwd, launcher, prompt, workspaceID, mode, 
 	}
 	reserved := recordwire.Reservation{Launcher: launcher, Cwd: cwd, Model: execution.Model, Visitor: execution.Visitor}
 	if ts := execution.taskSpace; ts != nil {
-		reserved.TaskID, reserved.WorkspaceHost, reserved.WorkspaceID, reserved.WorkspaceLabel = recordwire.TaskID(ts.task), taskHost, recordwire.WorkspaceID(ts.id), ts.label
+		reserved.TaskID, reserved.WorkspaceHost, reserved.WorkspaceID, reserved.WorkspaceLabel = ts.taskID(), taskHost, recordwire.WorkspaceID(ts.id), ts.label
 	}
 	n.state.ReserveStart(id, reserved, now, policy)
 	n.noteModes(id, mode, effort)

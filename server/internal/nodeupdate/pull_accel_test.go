@@ -112,7 +112,7 @@ func TestExpandPullCandidatesAndRoutes(t *testing.T) {
 	}
 	var got []string
 	for _, c := range cands {
-		got = append(got, c.url.String()+"|"+string(c.route))
+		got = append(got, c.url.String()+"|"+c.route.v)
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("candidates mismatch:\n got: %v\nwant: %v", got, want)
@@ -218,14 +218,14 @@ func TestPullConcurrentRangeDownloadAndCommit(t *testing.T) {
 	if maxActive.Load() < 2 {
 		t.Fatalf("maxActive = %d, want concurrent workers >= 2", maxActive.Load())
 	}
-	commit, err := m.Commit(context.Background(), res.ID, nil)
+	commit, err := m.Commit(context.Background(), string(res.ID), nil)
 	if err != nil || !commit.Accepted {
 		t.Fatalf("Commit: %+v, %v", commit, err)
 	}
 	if got := hash(t, m.exe); got != rawSHA {
 		t.Fatalf("installed sha256 = %s, want %s", got, rawSHA)
 	}
-	m.ResponseWritten(res.ID)
+	m.ResponseWritten(string(res.ID))
 	if restarts.Load() != 1 {
 		t.Fatalf("restarts = %d, want 1", restarts.Load())
 	}
@@ -271,7 +271,7 @@ func TestPullFallbackFromNonRangeServer(t *testing.T) {
 	if hits.Load() != 1 {
 		t.Fatalf("hits = %d, want 1", hits.Load())
 	}
-	_ = m.Abort(res.ID)
+	_ = m.Abort(string(res.ID))
 }
 
 func TestPullCrossRouteResumePreservesSegments(t *testing.T) {
@@ -508,7 +508,7 @@ func TestPullLowSpeedBreakerSwitchesAndFailsFast(t *testing.T) {
 		if slowHits.Load() < 1 || fastHits.Load() != 1 {
 			t.Fatalf("hits slow=%d fast=%d", slowHits.Load(), fastHits.Load())
 		}
-		_ = m.Abort(res.ID)
+		_ = m.Abort(string(res.ID))
 	})
 
 	t.Run("all-slow-fails-fast-for-hub-fallback", func(t *testing.T) {
@@ -586,5 +586,5 @@ func TestPullMirrorAutoTriesDirectBeforeProxy(t *testing.T) {
 	if len(routes) == 0 || routes[0] != pullRouteDirect {
 		t.Fatalf("first attempted route for mirror = %v, want [direct ...]", routes)
 	}
-	_ = m.Abort(res.ID)
+	_ = m.Abort(string(res.ID))
 }

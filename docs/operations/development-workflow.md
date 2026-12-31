@@ -21,8 +21,8 @@ This is the complete change flow and local check reference for people and Agents
   DEBUG launch arguments + `xcrun simctl io <udid> screenshot`, and actually look at it; compiling is not enough (`docs/operations/testing.md`).
 - **Screenshots go in the PR, never in the repository**: review evidence (light / dark, before / after, UI test captures) is shown in the
   PR body or a comment, not committed to `main`, docs included, and never pushed on a branch of their own (`artifacts/*`, `pr-assets/*`:
-  every clone fetches them; `docs/operations/collaboration.md`, "Screenshots in PRs"). Only generated README / store images
-  (`docs/assets/`) and app resources are committed. `scripts/test/test_no_committed_screenshots.py` blocks new ones.
+  every clone fetches them; `docs/operations/collaboration.md`, "Screenshots in PRs"). Do not commit images or videos under `docs/`;
+  only app resources and website assets live in Git. `scripts/test/test_no_committed_screenshots.py` blocks new ones.
 
 <!-- moved-from: CLAUDE.md "Development workflow" -->
 ## Development workflow

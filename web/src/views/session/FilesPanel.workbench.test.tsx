@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../lib/use-fs-live", () => ({ useFsLive: () => {} }));
+import { mockUrlSignResponse } from "../../test/url-sign-fixture";
 import { setToken } from "../../lib/api";
 import { getState } from "../../lib/store";
 import { t } from "../../i18n";
@@ -69,7 +70,6 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(input), "http://local.invalid");
     if (u.pathname === "/api/v1/auth/url-sign") {
-      const { mockUrlSignResponse } = await import("../../test/url-sign-fixture");
       return Response.json(mockUrlSignResponse(init));
     }
     if (u.pathname.endsWith("/git/status")) return Response.json({ is_repo: false, files: [], commits: [] });
@@ -222,7 +222,10 @@ describe("File Workbench (#14903)", () => {
     expect(tree()?.querySelector('[aria-selected="true"]')?.textContent).toContain("Preview.png");
     await select("Second.webp");
     expect(tree()).toBeNull();
-    expect(host.querySelector("img")?.getAttribute("src")).toContain("Second.webp");
+    await vi.waitFor(async () => {
+      await flush();
+      expect(host.querySelector("img")?.getAttribute("src")).toContain("Second.webp");
+    }, { timeout: 4000 });
     await showTree();
     await select("README.md");
     expect(tree()?.querySelector('[aria-selected="true"]')?.textContent).toContain("README.md");

@@ -215,13 +215,18 @@ func TestCodexHooksReviewLocalization(t *testing.T) {
 
 func TestCodexReviewReconnectKeepsOccurrence(t *testing.T) {
 	n, _ := testNode(t)
-	n.handsOn = newResidentShare().kept
 	next, _ := testNode(t)
+	share := newResidentShare()
+	share.joins(n)
+	share.joins(next)
 	first := withFakeHub(t, n)
 	second := withFakeHub(t, next)
-	next.share.Store(n.switches())
+	n.joinReviews()
 	first.answers(func(ix proto.Interaction) proto.Resolution {
-		next.switches().receive(next)
+		n.stopReviews()
+		next.joinReviews()
+		next.takeReviews()
+		n.takeReviews() // its state loads after it ended: the card still goes to the connection after it
 		n.peer.Close(rpc.ErrClosed)
 		return proto.Resolution{}
 	})

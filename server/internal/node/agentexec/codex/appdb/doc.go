@@ -3,9 +3,9 @@
 // and the native projects/project_roots/threads tables.
 //
 // It is deliberately free of any dependency on the node connection kernel.
-// The node package keeps the per-home refresh cache and the test-injectable
-// sqlite3 program resolver, and delegates the read/decide bodies here (#33387,
-// Wave 4).
+// RowCache owns the per-home refresh stamp, generations, archived sets and
+// sqlite-missing backoff; the node binds SQLite reads and the App sidebar
+// snapshot to it (#33387, Wave 4).
 //
 //persona:layer library
 package appdb

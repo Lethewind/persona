@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { setPairedToken, setToken } from "../../lib/api";
+import { loadPages } from "../../lib/lazy-page";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice, setRosterDefault, settleRosterDefault } from "../../lib/manager-choice";
 import { forgetProviderNames } from "../../lib/provider-names";
 import type { Run, Task } from "../../lib/routines";
@@ -54,6 +55,12 @@ let skipCalls: { path: string; method: string; manager: string | null; body?: un
 let skipReply: () => Response | Promise<Response>;
 let host: HTMLDivElement;
 let root: Root;
+
+// Preload lazy overlays/chunks (TaskEditor, TaskPromptEditor, TaskExecutionFields, RoutinesAttentionSection)
+// outside the 5s per-test timeout so cold parallel CI transforms never time out inside a test body.
+beforeAll(async () => {
+  await Promise.all([loadPages(), import("./RoutinesAttentionSection")]);
+}, 60_000);
 
 beforeEach(() => {
   resetManagerChoice();
@@ -950,14 +957,13 @@ describe("skipping one scheduled occurrence", () => {
       const row = rowOf(task.title);
       expect(row).toBeDefined();
       await act(async () => { row!.click(); });
-      for (let i = 0; i < 4; i++) {
-        await act(async () => {
-          await vi.dynamicImportSettled();
-          await new Promise((resolve) => setTimeout(resolve, 200));
-        });
-      }
+      // Wait for TaskEditor + TaskPromptEditor to mount and query /assistant/tasks/input-context.
+      await vi.waitFor(async () => {
+        await flush();
+        expect(promptHeaders.length).toBeGreaterThan(0);
+        expect(document.querySelector<HTMLInputElement>('input[value="Daily summary"]')).not.toBeNull();
+      }, { timeout: 4000 });
       // P1-04: TaskPromptEditor queried /assistant/tasks/input-context with captured "work" manager, not default "assistant".
-      expect(promptHeaders.length).toBeGreaterThan(0);
       expect(promptHeaders.every((h) => h === "work")).toBe(true);
 
       // P2-07: Confirming roster default while "work" is chosen must NOT remount Routines or discard unsaved TaskEditor draft.

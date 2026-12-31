@@ -11783,9 +11783,9 @@ export interface AssistantConversation {
    */
   space?: string;
   /**
-   * The explicitly configured memory domain of space (work, life, health, or general), or health for the built-in
-   * health space; omitted when space has no explicit domain, for the main conversation, for direction-leader
-   * conversations, or on older hubs.
+   * The Hub-resolved memory domain of space (work, life, health, or general): explicit domain when set, health for
+   * the built-in health space, and work for other named spaces; omitted for the main conversation, for
+   * direction-leader conversations, or on older hubs.
    */
   space_domain?: string;
   /**
@@ -11844,8 +11844,9 @@ export interface AssistantSessionPlace {
    */
   space?: string;
   /**
-   * The explicitly configured memory domain of space (work, life, health, or general), or health for the built-in
-   * health space; omitted when space is empty, unset, not found, or on older hubs.
+   * The Hub-resolved memory domain of space (work, life, health, or general): explicit domain when set, health for
+   * the built-in health space, and work for other named spaces; omitted when space is empty, not found, or on older
+   * hubs.
    */
   space_domain?: string;
   /** The bound knowledge-base project slug of a direction-leader conversation. */

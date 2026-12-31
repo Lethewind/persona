@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/t3code"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -362,11 +363,11 @@ func (n *Node) continueInRuntime(ctx context.Context, id, text string, images []
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return err
 	}
-	if isGuest, isRoom, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+	if isGuest, isRoom, _, _, _ := n.guests(nil).Resolve(id, ""); isGuest {
 		if isRoom {
-			return errRoomRecord
+			return assistantguest.ErrRoomRecord
 		}
-		return errGuestAgent
+		return assistantguest.ErrAgent
 	}
 	h := n.engineRuntime(ctx)
 	if h == nil {

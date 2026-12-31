@@ -136,7 +136,7 @@ func (s *Service) todoThreadRoutes() {
 			threadErr(w, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"todo": t})
+		apierr.WriteJSON(w, map[string]any{"todo": t.Told(r.Context(), s.taskRunLinks)})
 	})
 
 	// DELETE /api/v1/todos/{id}/thread: unbind it (a todo with no thread stays as it is).
@@ -150,7 +150,7 @@ func (s *Service) todoThreadRoutes() {
 			threadErr(w, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"todo": t})
+		apierr.WriteJSON(w, map[string]any{"todo": t.Told(r.Context(), s.taskRunLinks)})
 	})
 }
 

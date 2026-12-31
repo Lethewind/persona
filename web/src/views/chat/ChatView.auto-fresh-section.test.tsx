@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
 import { openFirstScreenGate } from "../../lib/first-screen-gate";
+import { loadPages } from "../../lib/lazy-page";
 import { resetRoster, setRoster } from "../../lib/managers";
 import { applyCompleteSessions, reset } from "../../lib/store";
 import type { AssistantInfo, Item } from "../../lib/types";
@@ -44,7 +45,12 @@ const notice = () => [...host.querySelectorAll('[role="status"], [role="separato
 const render = async () => {
   await act(async () => root.render(<ChatView mid="demo" sid="main" assistant assistantManager="personal" inPage />));
   await act(async () => { await vi.dynamicImportSettled(); });
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 };
+
+beforeAll(async () => {
+  await Promise.all([loadPages(), import("./AutoFreshSegmentNotice")]);
+}, 60_000);
 
 beforeEach(async () => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
@@ -56,7 +62,6 @@ beforeEach(async () => {
     return Response.json({});
   }));
   await initI18n("en");
-  await import("./AutoFreshSegmentNotice");
   localStorage.clear();
   openFirstScreenGate();
   setRoster(roster);

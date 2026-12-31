@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 )
 
 // The list's CanFork (forkableIn with its guest-directory memo, and the pre-check that skips the directory reads for a
@@ -26,7 +26,7 @@ func TestListedGuestDirectorySessionsCannotFork(t *testing.T) {
 		t.Fatal(err)
 	}
 	cwds := map[string]string{"plain": "/w/app", "guest": guest, "nested": filepath.Join(guest, "sub"), "link": link}
-	if nodeassistant.W122GuestPathFold() {
+	if sessionassistant.GuestPathFold() {
 		cwds["case"] = strings.ToUpper(guest)
 	}
 	var rows []map[string]any

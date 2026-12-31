@@ -43,7 +43,7 @@ type tp2Host struct {
 // it answer (rt nil: the fixture has no runtime).
 func useTP2(s *Component, f *tp1Host, rt *historyRuntimeTP1) *tp2Host {
 	h := &tp2Host{tp1Host: f}
-	f.history = logicalhistory.New(logicalHistoryHostTP2{logicalHistoryHostTP1{FakeBase: f.FakeBase}}, nil)
+	f.history = logicalhistory.New(logicalHistoryHostTP2{logicalHistoryHostTP1{FakeBase: f.FakeBase}})
 	if rt != nil {
 		f.answerNode("session.item", rt.itemTP2)
 	}

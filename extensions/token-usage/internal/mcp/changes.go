@@ -22,7 +22,7 @@ func changeTool() Tool {
 	fields["metric"] = enumProp("Rank by the change in total tokens (default), input, output, cache writes, cache reads or request count", usage.ChangeMetrics())
 	fields["days"] = map[string]any{"type": "integer", "minimum": 1, "maximum": usage.MaxChangeDays, "default": usage.DefaultChangeDays, "description": "Number of complete calendar dates per period"}
 	fields["end_date"] = map[string]any{"type": "string", "format": "date", "description": "Last date of the recent period, inclusive. Use YYYY-MM-DD before today in the reporting time zone. Defaults to yesterday."}
-	fields["n"] = map[string]any{"type": "integer", "minimum": 1, "maximum": usage.MaxChangeLimit, "default": usage.DefaultChangeLimit, "description": "Maximum contributors on each side"}
+	fields["n"] = map[string]any{"type": "integer", "minimum": 1, "maximum": usage.MaxChangeLimit, "default": usage.DefaultChangeLimit, "description": "Maximum contributors on each side. If the limit splits a tie, omitted_ties on that side counts additional groups with the same metric_delta as its last row."}
 	return Tool{
 		Name: "usage_changes", Read: true,
 		About:  "Explain changes in recorded usage over two adjacent equal periods of complete days. Use days=1 and end_date to compare a past day with the day before it. Rank increases and decreases separately. Recorded days count dates with matching data and cannot establish sync completeness.",

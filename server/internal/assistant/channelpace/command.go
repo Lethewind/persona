@@ -3,6 +3,7 @@ package channelpace
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -88,10 +89,47 @@ func (m *pluginMessage) Follow(_ context.Context, r *channel.Run) {
 	m.p.StartRun(m.binding, r)
 }
 
-func (m *pluginMessage) InThread() bool                            { return m.binding.IsThread() }
-func (m *pluginMessage) Draw(context.Context, string, string) bool { return false }
-func (m *pluginMessage) Reply(_ context.Context, text string)      { m.hooks.commandReply(text) }
-func (m *pluginMessage) Waiting() channel.Waiting                  { return m.p.Waiting(m.binding.Channel()) }
+func (m *pluginMessage) InThread() bool                       { return m.binding.IsThread() }
+func (m *pluginMessage) Reply(_ context.Context, text string) { m.hooks.commandReply(text) }
+
+func connectedIM(v channel.View, id string) bool {
+	return canDeliver(v, id) && v.Source == channel.SourcePlugin && v.Installed && v.Kind == channel.KindIM && v.State == channel.StateConnected
+}
+
+func (m *pluginMessage) privateBoard(v channel.View) bool {
+	return connectedIM(v, m.binding.Channel()) && m.message.VerifiedOwner() &&
+		(m.message.Thread == "" || m.message.ChatKind == channel.ChatKindDirect) && channel.PrivateReply(m.message.PluginRunExt(v))
+}
+
+// Draw handles the board here so the shared command never reads the global task
+// overview. Only the counts already available to this channel through /status leave Core.
+func (m *pluginMessage) Draw(ctx context.Context, cmd, _ string) bool {
+	if cmd != "/tasks" {
+		return false
+	}
+	v, err := m.plugin()
+	if err != nil || !canDeliver(v, m.binding.Channel()) {
+		return true
+	}
+	l := m.p.BotLang(ctx)
+	if !m.privateBoard(v) {
+		m.Reply(ctx, i18n.T(l, "http-status.unavailable"))
+		return true
+	}
+	w := m.p.Waiting(v.ID)
+	text := i18n.T(l, "assistant-channels_plugin.status_answers", i18n.Args{"count": w.Answers}) +
+		i18n.T(l, "assistant-channels_plugin.status_asks", i18n.Args{"count": w.Asks})
+	m.Reply(ctx, strings.TrimSpace(text))
+	return true
+}
+
+func (m *pluginMessage) Waiting() channel.Waiting {
+	v, err := m.plugin()
+	if err != nil || !m.privateBoard(v) {
+		return channel.Waiting{}
+	}
+	return m.p.Waiting(v.ID)
+}
 
 func (m *pluginMessage) Once(context.Context) error {
 	if _, err := m.plugin(); err != nil { // Follow needs to know what the channel is: the message waits for that

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -105,7 +106,7 @@ func (n *Node) assistantInstructionDirectoryPrepared(cwd string) bool {
 	if key == "" || n.dir == "" {
 		return false
 	}
-	rel, err := filepath.Rel(assistantPrepareDir(n.stateRoot()), key)
+	rel, err := filepath.Rel(assistantPrepareDir(assistantguest.StateRoot(n.dir, n.home)), key)
 	if err != nil || rel == "." || rel == ".." || filepath.IsAbs(rel) || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return false
 	}

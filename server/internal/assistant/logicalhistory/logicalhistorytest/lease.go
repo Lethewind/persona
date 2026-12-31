@@ -6,17 +6,16 @@ package logicalhistorytest
 
 import (
 	"context"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/db"
+	"testing"
+	"time"
 )
 
 // HeldLease is a live lease at epoch, as the store grants one, released when the test ends.
 func HeldLease(t testing.TB, ctx context.Context, epoch int64) *logicalhistory.HeldLease {
 	t.Helper()
-	h, _, err := logicalhistory.New(nil, port{}).AcquireLogicalLease(ctx, grant{}, "server", "test-lease", epoch, db.LeaseSend, "test", "", false)
+	h, _, err := logicalhistory.New(nil, logicalhistory.WithDeviceServices(port{})).AcquireLogicalLease(ctx, grant{}, "server", "test-lease", epoch, db.LeaseSend, "test", "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,8 +23,8 @@ func HeldLease(t testing.TB, ctx context.Context, epoch int64) *logicalhistory.H
 	return h
 }
 
-// port names the manager the lease is held by; nothing else of the write port is reached.
-type port struct{ logicalhistory.WritePort }
+// port names the manager the lease is held by; nothing else of the device port is reached.
+type port struct{ logicalhistory.DeviceServices }
 
 func (port) Epoch() string { return "" }
 

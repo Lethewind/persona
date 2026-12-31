@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -15,6 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/wireids"
+	"net/http"
+	"time"
 )
 
 // A logical conversation's input queue, as its owner sees it (docs/operations/logical-input-reconciliation.md
@@ -53,7 +52,7 @@ type logicalInputDeadlineStore interface {
 // it go on now rather than at the next sweep. Before the deadline it does nothing: the reconciler asks again.
 func (s *Component) expireLogicalInput(ctx context.Context, st LogicalSwitchStore, c *db.LogicalConversation, input db.ConversationInput, reason string) error {
 	store, ok := st.(logicalInputDeadlineStore)
-	now := s.w.Now()
+	now := s.devices.Now()
 	if !ok || input.ClaimedAt.IsZero() || now.Sub(input.ClaimedAt) < LogicalInputDeliveryDeadline {
 		return nil
 	}
@@ -68,22 +67,22 @@ func (s *Component) expireLogicalInput(ctx context.Context, st LogicalSwitchStor
 	}
 	s.LogicalRebind(ctx, next)
 	s.LogicalChanged()
-	s.w.PublishSoon()
-	s.w.HistoryWake()
+	s.historyFeed.PublishSoon()
+	s.historyFeed.HistoryWake()
 	if next == nil || next.Deleted {
 		return nil
 	}
 	s.LogicalInputFailed(ctx, st, next.MachineID, next.SessionID, input.ClientMsgID)
-	return s.w.DrainLogicalInput(ctx, st, next)
+	return s.DrainLogicalInput(ctx, st, next)
 }
 
 // A failed input may never produce a turn-end event. Release only its own
 // unstarted turn and recheck held relays through the ordinary idle gates.
 func (c *Component) LogicalInputFailed(ctx context.Context, st LogicalSwitchStore, machine, id, msg string) {
-	c.w.RelayReleaseUnstartedTurn(id, msg)
-	if c.w.QueuedFor(id) > 0 {
+	c.delivery.RelayReleaseUnstartedTurn(id, msg)
+	if c.delivery.QueuedFor(id) > 0 {
 		if pending, err := st.ConversationInputPending(ctx, machine, id); err == nil && !pending {
-			c.w.DrainIfIdle(ctx, machine, id)
+			c.delivery.DrainIfIdle(ctx, machine, id)
 		}
 	}
 }
@@ -145,7 +144,7 @@ func (c *Component) LogicalOwnerAction(w http.ResponseWriter, r *http.Request, s
 	for _, m := range machines {
 		owned = owned || m == machine
 	}
-	if !owned || !c.w.Models().KeepsPickOn(r.Context(), session, machine) {
+	if !owned || !c.models.Models().KeepsPickOn(r.Context(), session, machine) {
 		apierr.Write(w, http.StatusNotFound, errors.New("no such message"))
 		return true
 	}
@@ -170,8 +169,8 @@ func (c *Component) LogicalOwnerAction(w http.ResponseWriter, r *http.Request, s
 	if changed {
 		c.host.Logf("assistant: owner %s on expired input %s of %s/%s", action, textfmt.Short(msg), machine, textfmt.Short(session))
 		c.LogicalChanged()
-		c.w.PublishSoon()
-		c.w.HistoryWake() // a retried input drains now
+		c.historyFeed.PublishSoon()
+		c.historyFeed.HistoryWake() // a retried input drains now
 	}
 	apierr.WriteJSON(w, logicalOwnerActionReply{OK: true, Repeated: !changed})
 	return true

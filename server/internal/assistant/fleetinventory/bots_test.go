@@ -1,6 +1,7 @@
 package fleetinventory_test
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
@@ -13,6 +14,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
+	"github.com/nwverse/persona/server/internal/assistant/sidebar"
+	"github.com/nwverse/persona/server/internal/assistant/todo/journey"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
+	"github.com/nwverse/persona/server/internal/assistant/todo/timeline/history"
+	"github.com/nwverse/persona/server/internal/assistant/todo/timeline/timelinewire"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -416,5 +422,78 @@ func TestRowsOfUnknownOwners(t *testing.T) {
 	row := archivedRow("row", "/bots/helper")
 	if got, ok, err := fleetinventory.Unworded(rule, "studio")(row, false, context.Canceled); ok || err != context.Canceled || got.Title != "SECRET" {
 		t.Errorf("a row that was not read: %+v, %t, %v", got, ok, err)
+	}
+}
+
+// Task and direction titles can outlive a chat's row. Exercise both a cached
+// row with an archive mark and a full legacy record loaded on the first read.
+func TestWithheldRunProjections(t *testing.T) {
+	ctx, now := t.Context(), time.Unix(1700000000, 0).UTC()
+	row := archivedRow("run", "/bots/helper")
+	row.Activity, row.Asks, row.AttentionReason, row.LastText = "SECRET activity", "SECRET ask", "SECRET reason", "SECRET words"
+	row.Work = &proto.WorkState{Phase: proto.WorkBlocked, On: proto.WaitExternal, Wait: "SECRET wait", Then: "SECRET next", Line: "SECRET line",
+		Closeout: &proto.Closeout{Status: proto.CloseoutBlocked, Waiting: "SECRET waiting", Missing: "SECRET missing"}}
+	row.Subagents = []proto.Subagent{{ID: "child", Description: "SECRET child"}}
+	row.UpdatedAt, row.ArchiveChangedAt = now, &now
+	links := []timelinewire.Agent{{MachineID: "studio", SessionID: "run", Title: "SECRET link", LinkedAt: now}}
+	direction := []sidebar.DirectionSession{{MachineID: "studio", SessionID: "run", Title: "SECRET direction"}}
+	block := ruledFolders{folder: row.Cwd}
+	for _, state := range []string{proto.StateWorking, proto.StateNeedsYou, proto.StateIdle} {
+		row.State = state
+		for _, listed := range []bool{false, true} {
+			row.Archived = !listed
+			records := map[string]archiveread.Record{archiveread.RuntimeListID("studio", "run"): {Session: archiveread.KeepSession(row), Archived: row.Archived, ChangedAt: now}}
+			var archive archiveread.Publication
+			load := func(_ context.Context, machine, id string) (proto.Session, bool, error) {
+				archive.Store(&records)
+				r, ok := archiveread.RowOf(machine, id, records)
+				return r, ok, nil
+			}
+			want := map[string]bool{"run": true}
+			var original []byte
+			for i, rules := range []ruledFolders{block, {folder: row.Cwd, nobodys: []string{"run"}}, {}} {
+				v := fleetinventory.NewTaskVisibility(rules, &archive, load)
+				runs := fleetinventory.VisibleTitles(ctx, v, links, func(a *timelinewire.Agent) (string, string, *string) { return a.MachineID, a.SessionID, &a.Title })
+				group := fleetinventory.VisibleTitles(ctx, v, direction, func(a *sidebar.DirectionSession) (string, string, *string) { return a.MachineID, a.SessionID, &a.Title })
+				var rows []proto.Session
+				if listed {
+					rows = []proto.Session{row}
+				}
+				rows, err := v.Complete(ctx, "studio", want, rows, nil, t.Logf)
+				if err != nil || len(rows) != 1 || len(group) != 1 || len(runs) != 1 || rows[0].Cwd != row.Cwd || rows[0].State != state || rows[0].Archived != row.Archived {
+					t.Fatalf("run identity or access changed: %+v %v", rows, err)
+				}
+				task := timelinewire.Todo{ID: "task", CreatedAt: now, Agents: runs}
+				timeline := history.Derive(timelinewire.Input{Todo: task, Sessions: rows, Loc: time.UTC})
+				in, err := journey.DecodeInput(task)
+				if err != nil {
+					t.Fatal(err)
+				}
+				in.Now = now
+				facts := []projection.Facts{{ID: task.ID, CreatedAt: now, Loc: time.UTC, Agents: []projection.Agent{{MachineID: "studio", SessionID: "run", Title: runs[0].Title, LinkedAt: &now}}, Sessions: rows}}
+				views := projection.Views(facts, now)
+				placement, _ := json.Marshal([]any{views[0].Phase, views[0].Section, views[0].Reason, projection.Counts(facts, views)})
+				if i == 0 {
+					original = placement
+				} else if !bytes.Equal(original, placement) {
+					t.Errorf("placement changed: %s vs %s", original, placement)
+				}
+				if i != 0 && (!reflect.DeepEqual(runs, links) || !reflect.DeepEqual(group, direction) || !reflect.DeepEqual(rows[0].Work, row.Work)) {
+					t.Error("ordinary chat was not fully restored")
+				}
+				for name, part := range map[string]any{"rows": rows, "links": runs, "direction": group, "timeline": timeline, "journey": journey.Build(in), "views": views} {
+					data, err := json.Marshal(part)
+					// Only a working run has a live timeline entry. An archived
+					// run does not contribute a working line to the task summary.
+					showsWords := name != "timeline" && name != "views" || state == proto.StateWorking && (listed || name == "timeline")
+					if err != nil || i == 0 && bytes.Contains(data, []byte("SECRET")) || i != 0 && showsWords && !bytes.Contains(data, []byte("SECRET")) {
+						t.Errorf("%s listed=%t blocked=%t %s: %s %v", state, listed, i == 0, name, data, err)
+					}
+				}
+				if links[0].Title != "SECRET link" || direction[0].Title != "SECRET direction" || row.Work.Wait != "SECRET wait" || row.Work.Closeout.Waiting != "SECRET waiting" || row.Subagents[0].Description != "SECRET child" {
+					t.Fatal("source history changed")
+				}
+			}
+		}
 	}
 }

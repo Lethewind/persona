@@ -14,23 +14,6 @@ import (
 // installation, SQLite/rollout indexing, remote attachment and session listing. The node's own default home
 // (~/.codex / LegacyHome) is never blocked.
 
-func (n *Node) defaultCodexHomesLocked(pass *listFS) (def, legacy string) {
-	def = canonicalCodexHomeIn(n.codexHome(), n.home, pass)
-	if n.codices != nil {
-		legacy = n.codices.config.LegacyHome
-	}
-	return def, legacy
-}
-
-func (n *Node) codexDirBlockedBy(raw, canon, def, legacy string, patterns []string, pass *listFS) bool {
-	return codexhome.NewHomeBlocker(n.home, func() string {
-		return realHome(n.home)
-	}, func(raw string) string {
-		return canonicalCodexHomeIn(raw, n.home, pass)
-	}).Blocked(raw, canon, def, legacy, patterns)
-}
-
-// codexDirBlockedLocked checks whether home matches the active blocklist. Caller holds n.codices.mu.
 func (n *Node) codexDirBlockedLocked(home string) bool {
 	if n == nil || n.codices == nil {
 		return false
@@ -43,7 +26,10 @@ func (n *Node) codexDirBlockedWith(home, legacy string, patterns []string, pass 
 		return false
 	}
 	def := canonicalCodexHomeIn(n.codexHome(), n.home, pass)
-	return n.codexDirBlockedBy(home, canonicalCodexHomeIn(home, n.home, pass), def, legacy, patterns, pass)
+	canon := canonicalCodexHomeIn(home, n.home, pass)
+	return codexhome.BlockedCanonical(n.home, home, canon, def, legacy, patterns, func(raw string) string {
+		return canonicalCodexHomeIn(raw, n.home, pass)
+	})
 }
 
 // The default home's canonical path is shared with the pass's other path lookups. The blocklist and legacy home
@@ -74,9 +60,12 @@ func (n *Node) setBlockedCodexDirs(patterns []string) {
 	before := r.blockedDirs
 	changed := !slices.Equal(before, patterns)
 	r.blockedDirs = patterns
-	def, legacy := n.defaultCodexHomesLocked(nil)
+	def := canonicalCodexHome(n.codexHome(), n.home)
+	legacy := r.config.LegacyHome
 	isBlocked := func(home string) bool {
-		return n.codexDirBlockedBy(home, canonicalCodexHome(home, n.home), def, legacy, patterns, nil)
+		return codexhome.BlockedCanonical(n.home, home, canonicalCodexHome(home, n.home), def, legacy, patterns, func(raw string) string {
+			return canonicalCodexHome(raw, n.home)
+		})
 	}
 	prunedHomes, closedRemotes = n.removeCodexHomesLocked(isBlocked)
 	r.mu.Unlock()
@@ -168,12 +157,7 @@ func (n *Node) finishCodexHomeRemoval(homes []string, closed []*codexRemote, not
 	}
 	if len(homes) > 0 {
 		codexNativeQueueCache.Delete(homes...)
-		r.index.mu.Lock()
-		for _, h := range homes {
-			delete(r.index.homes, h)
-			delete(r.index.probes, h)
-		}
-		r.index.mu.Unlock()
+		r.index.Forget(homes)
 	}
 	if !notify {
 		return
@@ -205,7 +189,7 @@ func (n *Node) listCodexDirs() []proto.CodexDir {
 		return []proto.CodexDir{}
 	}
 	r.mu.Lock()
-	def, legacy := n.defaultCodexHomesLocked(nil)
+	legacy := r.config.LegacyHome
 	patterns := slices.Clone(r.blockedDirs)
 	homes := slices.Clone(r.config.Homes)
 	found := slices.Clone(r.foundHomes)
@@ -221,43 +205,7 @@ func (n *Node) listCodexDirs() []proto.CodexDir {
 	}
 	r.mu.Unlock()
 
-	defaultHome := firstNonEmpty(legacy, def)
-	var out []proto.CodexDir
-	var seen []string
-	add := func(dir, source string, isDef bool) {
-		canon := canonicalCodexHome(dir, n.home)
-		if canon == "" || slices.Contains(seen, canon) {
-			return
-		}
-		seen = append(seen, canon)
-		blocked := !isDef && n.codexDirBlockedBy(dir, canon, def, legacy, patterns, nil)
-		sessions := 0
-		if !blocked {
-			sessions = threadCounts[canon]
-			if sessions == 0 {
-				sessions = codexhome.CountRolloutFiles(canon)
-			}
-		}
-		out = append(out, proto.CodexDir{
-			Path:     canon,
-			Default:  isDef,
-			Blocked:  blocked,
-			Source:   source,
-			Running:  running[canon],
-			Sessions: sessions,
-		})
-	}
-	if defaultHome != "" {
-		add(defaultHome, "default", true)
-	}
-	for _, h := range homes {
-		add(h, "found", codexhome.IsDefaultHome(canonicalCodexHome(h, n.home), def, legacy))
-	}
-	for _, h := range found {
-		add(h, "found", codexhome.IsDefaultHome(canonicalCodexHome(h, n.home), def, legacy))
-	}
-	if out == nil {
-		return []proto.CodexDir{}
-	}
-	return out
+	def := canonicalCodexHome(n.codexHome(), n.home)
+	canonicalize := func(raw string) string { return canonicalCodexHome(raw, n.home) }
+	return codexhome.ListDirs(n.home, def, legacy, patterns, homes, found, running, threadCounts, canonicalize)
 }

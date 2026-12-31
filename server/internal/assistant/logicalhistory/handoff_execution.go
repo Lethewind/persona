@@ -3,15 +3,14 @@ package logicalhistory
 import (
 	"cmp"
 	"context"
-	"strings"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"strings"
+	"time"
 )
 
 // HandoffExecution is the launcher and model a logical conversation's previous segment ran, for the next segment's
@@ -21,7 +20,7 @@ func HandoffExecution(row proto.Session, c *db.LogicalConversation, items []prot
 	return strings.TrimSpace(prev.Launcher), cmp.Or(strings.TrimSpace(prev.Model), strings.TrimSpace(row.Model), segmentrotate.LastAssistantModel(items))
 }
 
-// EarlyHandoffTailLimit returns the tail item count logicalSwitchHandoff must read before an early return.
+// EarlyHandoffTailLimit returns the tail item count LogicalSwitchHandoff must read before an early return.
 // Persisted/runtime summary or reference-carry fast paths read the 40-item trailing tool tail whenever the row needs it.
 func EarlyHandoffTailLimit(row proto.Session, c *db.LogicalConversation) int {
 	if segmentrotate.NeedsTrailingToolHandoff(row) {

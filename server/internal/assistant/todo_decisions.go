@@ -166,7 +166,7 @@ func (s *Service) reportConcernRoute(w http.ResponseWriter, r *http.Request, id,
 	case err != nil:
 		apierr.Write(w, http.StatusInternalServerError, err)
 	default:
-		apierr.WriteJSON(w, map[string]any{"todo": t, "closed": closed})
+		apierr.WriteJSON(w, map[string]any{"todo": t.Told(r.Context(), s.taskRunLinks), "closed": closed})
 	}
 }
 
@@ -428,7 +428,7 @@ func (s *Service) renderTodoDecisionsContext(ctx context.Context, todoID string,
 	for _, id := range ids {
 		if t, ok := s.todoNow(id); ok {
 			todos[id] = t
-			for _, a := range t.Agents {
+			for _, a := range s.taskRunLinks(ctx, t.Agents) {
 				agents[[2]string{a.MachineID, a.SessionID}] = a.Title
 			}
 		}

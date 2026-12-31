@@ -174,7 +174,7 @@ func (s *Service) relayOrQueueOn(ctx context.Context, machine, to string, msg re
 		machine = s.directionMachine(ctx, s.settings(ctx), to)
 	}
 	c, ok := s.session(ctx, machine, to)
-	suppress := ok && s.conversationExecutionView(machine, to, c, false).SuppressDirectSend()
+	suppress := ok && s.logicalHistory().ConversationExecutionView(machine, to, c, false).SuppressDirectSend()
 	if !ok || c.Status == proto.StatusWorking || c.Starting || suppress || s.relayWaits(to, msg) {
 		if s.queueRelay(to, msg) > 0 {
 			s.publish(ctx) // shown waiting above its composer

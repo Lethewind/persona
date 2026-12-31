@@ -48,6 +48,7 @@
   "secret_kept": "保存済み。空欄のままなら変わりません",
   "channel_auth": "認証方式",
   "channel_proxy": "プロキシ",
+  "channel_proxy_upgrade_required": "このプロキシには非表示の認証情報が保存されています。Hub を更新するか、他の変更を保存する前にプロキシを明示的にクリアまたは置き換えてください。",
   "channel_endpoints": "対応するプロトコル",
   "channel_scope": "コンピュータ",
   "scope_all": "すべてのコンピュータ",

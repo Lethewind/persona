@@ -116,6 +116,37 @@ func TestRunAddsConversationSpaceAndProject(t *testing.T) {
 	}
 }
 
+func TestResolvedSpaceDomain(t *testing.T) {
+	cases := []struct {
+		name       string
+		space      string
+		configured string
+		want       string
+	}{
+		{name: "main empty omitted", space: "", configured: "", want: ""},
+		{name: "main with configured ignored", space: "", configured: "work", want: ""},
+		{name: "builtin health unset returns health", space: "health", configured: "", want: "health"},
+		{name: "builtin health uppercase returns health", space: " HEALTH ", configured: "", want: "health"},
+		{name: "builtin health overrides non-health config", space: "health", configured: "work", want: "health"},
+		{name: "unset named work-like space defaults work", space: "team-ops", configured: "", want: "work"},
+		{name: "unset life slug defaults work", space: "life", configured: "", want: "work"},
+		{name: "unset life-space slug defaults work", space: "life-space", configured: "", want: "work"},
+		{name: "explicit work returned", space: "team-ops", configured: "work", want: "work"},
+		{name: "explicit life returned", space: "family-hub", configured: "life", want: "life"},
+		{name: "explicit work on life-space returned", space: "life-space", configured: "work", want: "work"},
+		{name: "explicit general returned", space: "shared-room", configured: "general", want: "general"},
+		{name: "explicit health returned", space: "clinic-notes", configured: "health", want: "health"},
+		{name: "unrecognized non-empty domain omitted", space: "team-ops", configured: "custom", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResolvedSpaceDomain(tc.space, tc.configured); got != tc.want {
+				t.Fatalf("ResolvedSpaceDomain(%q, %q) = %q, want %q", tc.space, tc.configured, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestExplicitSpaceDomain(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -147,12 +178,13 @@ func TestExplicitSpaceDomain(t *testing.T) {
 	}
 }
 
-func TestRunAndSessionPlacesEmitOnlyExplicitAndHealthSpaceDomain(t *testing.T) {
+func TestRunAndSessionPlacesEmitHubResolvedSpaceDomain(t *testing.T) {
 	now := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 	list := []proto.Session{
 		{SessionID: "conv-main", UpdatedAt: now},
 		{SessionID: "conv-unset-work", UpdatedAt: now},
 		{SessionID: "conv-unset-life", UpdatedAt: now},
+		{SessionID: "conv-unset-life-space", UpdatedAt: now},
 		{SessionID: "conv-explicit-work", UpdatedAt: now},
 		{SessionID: "conv-explicit-life", UpdatedAt: now},
 		{SessionID: "conv-health", UpdatedAt: now},
@@ -162,6 +194,7 @@ func TestRunAndSessionPlacesEmitOnlyExplicitAndHealthSpaceDomain(t *testing.T) {
 	explicitDomainBySpace := map[string]string{
 		"team-unset":    "",
 		"life":          "",
+		"life-space":    "",
 		"team-explicit": "work",
 		"family-hub":    "life",
 		"health":        "",
@@ -170,13 +203,14 @@ func TestRunAndSessionPlacesEmitOnlyExplicitAndHealthSpaceDomain(t *testing.T) {
 	o.main = "conv-main"
 	o = o.Places(func(_ context.Context, _ []string) (map[string]string, map[string]string) {
 		return map[string]string{
-			"conv-main":          "",
-			"conv-unset-work":    "team-unset",
-			"conv-unset-life":    "life",
-			"conv-explicit-work": "team-explicit",
-			"conv-explicit-life": "family-hub",
-			"conv-health":        "health",
-			"conv-leader":        "",
+			"conv-main":             "",
+			"conv-unset-work":       "team-unset",
+			"conv-unset-life":       "life",
+			"conv-unset-life-space": "life-space",
+			"conv-explicit-work":    "team-explicit",
+			"conv-explicit-life":    "family-hub",
+			"conv-health":           "health",
+			"conv-leader":           "",
 		}, map[string]string{"conv-leader": "proj-alpha"}
 	}).SpaceDomain(func(_ context.Context, space string) string {
 		return explicitDomainBySpace[space]
@@ -184,13 +218,14 @@ func TestRunAndSessionPlacesEmitOnlyExplicitAndHealthSpaceDomain(t *testing.T) {
 
 	res := Run(t.Context(), o, list)
 	want := map[string]string{
-		"conv-main":          "",
-		"conv-unset-work":    "",
-		"conv-unset-life":    "",
-		"conv-explicit-work": "work",
-		"conv-explicit-life": "life",
-		"conv-health":        "health",
-		"conv-leader":        "",
+		"conv-main":             "",
+		"conv-unset-work":       "work",
+		"conv-unset-life":       "work",
+		"conv-unset-life-space": "work",
+		"conv-explicit-work":    "work",
+		"conv-explicit-life":    "life",
+		"conv-health":           "health",
+		"conv-leader":           "",
 	}
 	for _, it := range res.Items {
 		if it.SpaceDomain != want[it.ID] {
@@ -210,22 +245,22 @@ func TestRunAndSessionPlacesEmitOnlyExplicitAndHealthSpaceDomain(t *testing.T) {
 		}
 	}
 
-	// Next-turn explicit domain update takes effect immediately on SessionPlaces,
-	// while still omitting unset spaces and emitting "health" for built-in health.
-	explicitDomainBySpace["team-unset"] = "work"
+	// Next-turn explicit domain update takes effect immediately on SessionPlaces.
+	explicitDomainBySpace["life-space"] = "life"
 	places, err := o.SessionPlaces(t.Context(), sessionIDs(
-		"conv-main", "conv-unset-work", "conv-unset-life", "conv-explicit-life", "conv-health", "conv-leader",
+		"conv-main", "conv-unset-work", "conv-unset-life", "conv-unset-life-space", "conv-explicit-life", "conv-health", "conv-leader",
 	))
 	if err != nil {
 		t.Fatal(err)
 	}
 	wantPlaces := map[string]string{
-		"conv-main":          "",
-		"conv-unset-work":    "work",
-		"conv-unset-life":    "",
-		"conv-explicit-life": "life",
-		"conv-health":        "health",
-		"conv-leader":        "",
+		"conv-main":             "",
+		"conv-unset-work":       "work",
+		"conv-unset-life":       "work",
+		"conv-unset-life-space": "life",
+		"conv-explicit-life":    "life",
+		"conv-health":           "health",
+		"conv-leader":           "",
 	}
 	for _, it := range places.Items {
 		id := it.ID.String()

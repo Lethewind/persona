@@ -469,7 +469,8 @@ class AssistantRunningOverviewTrayTest {
         assertEquals(listOf(SessionKey("box", "worker-check")), openedAgents)
 
         // Non-expandable row opens task sheet directly on tap
-        rule.onNodeWithTag("assistant-progress-todo:task-direct").performScrollTo().performClick()
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("assistant-progress-todo:task-direct"))
+        rule.onNodeWithTag("assistant-progress-todo:task-direct").performClick()
         rule.waitForIdle()
         assertEquals(TaskSheet.Task("task-direct"), host.sheet.value)
         rule.onAllNodesWithTag("assistant-row-steps-task-direct").assertCountEquals(0)

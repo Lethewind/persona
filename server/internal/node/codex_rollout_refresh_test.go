@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"log"
 	"maps"
 	"os"
@@ -62,8 +63,8 @@ func TestCodexListKeepsHistoryDuringTitleReload(t *testing.T) {
 				writeIndex(original, now.Add(-time.Minute))
 
 				var logs bytes.Buffer
-				index := &n.codices.index
-				index.logf = log.New(&logs, "", 0).Printf
+				index := n.codices.index
+				n.logger = log.New(&logs, "", 0)
 				assertList := func(wantTitle string) {
 					t.Helper()
 					pass := newListRound()
@@ -107,9 +108,7 @@ func TestCodexListKeepsHistoryDuringTitleReload(t *testing.T) {
 					restoreOpen()
 				})
 				if reader == "index warm-up" {
-					index.mu.Lock()
-					index.homes[home].fresh = time.Time{}
-					index.mu.Unlock()
+					index.Invalidate(home)
 					go n.indexCodexHome(home, time.Now().Add(codexhome.DefaultListWait))
 				} else {
 					go threadTitle(home, id)
@@ -158,7 +157,7 @@ func TestCodexListKeepsCompletedRolloutsDuringHomeIndexScan(t *testing.T) {
 				home := canonicalCodexHome(n.codexHome(), n.home)
 				const id = "bef00000-0000-4000-8000-000000000011"
 				path := writeCodexTestRollout(t, home, id, n.home, "codex-tui", "cli", time.Now())
-				index := &n.codices.index
+				index := n.codices.index
 				var baseline proto.Session
 				if tc.firstScan {
 					// A rollout lookup can complete before the first home index scan has verified the home.
@@ -170,16 +169,17 @@ func TestCodexListKeepsCompletedRolloutsDuringHomeIndexScan(t *testing.T) {
 					if baseline.Status != proto.StatusOffline || baseline.Capabilities == nil || !baseline.Capabilities.Read {
 						t.Fatalf("baseline is not readable history: %+v", baseline)
 					}
-					index.mu.Lock()
-					index.homes[home].fresh = time.Time{}
-					index.mu.Unlock()
-					synctest.Sleep(codexAppDBRefresh)
+					index.Invalidate(home)
+					synctest.Sleep(appdb.Refresh)
 				}
 				var logs bytes.Buffer
-				index.logf = log.New(&logs, "", 0).Printf
-				index.mu.Lock()
-				index.refreshGrace = tc.expiredGrace
-				index.mu.Unlock()
+				n.logger = log.New(&logs, "", 0)
+				index = codexhome.NewHomeIndex(0, 0, tc.expiredGrace)
+				n.codices.index = index
+				if !tc.firstScan {
+					primeCodexHome(index, home, true, false, time.Minute)
+					index.Invalidate(home)
+				}
 				entered, release := blockCodexGlobsFor(t, n, home, &codexAppDBGlob)
 				n.indexCodexHome(home, time.Time{})
 				select {
@@ -203,9 +203,6 @@ func TestCodexListKeepsCompletedRolloutsDuringHomeIndexScan(t *testing.T) {
 				if tc.expiredGrace > 0 {
 					synctest.Sleep(tc.expiredGrace + time.Millisecond)
 				}
-				index.mu.Lock()
-				run := index.homes[home].run
-				index.mu.Unlock()
 				type listResult struct {
 					rows []proto.Session
 					pass *listRound
@@ -259,11 +256,8 @@ func TestCodexListKeepsCompletedRolloutsDuringHomeIndexScan(t *testing.T) {
 				} else if !strings.Contains(logs.String(), "reason=scan_or_probe_stalled snapshot_rows=1") {
 					t.Fatalf("unavailable home log = %q, want scan_or_probe_stalled with one completed row", &logs)
 				}
-				index.mu.Lock()
-				sameRun := run != nil && index.homes[home].run == run
-				index.mu.Unlock()
-				if !sameRun || !n.codexHomeStalled(home) || n.codexHomeReadable(home, time.Now().Add(codexhome.DefaultListWait)) {
-					t.Fatal("list changed the in-flight index run or non-list home availability")
+				if !n.codexHomeStalled(home) || n.codexHomeReadable(home, time.Now().Add(codexhome.DefaultListWait)) {
+					t.Fatal("list changed the in-flight index availability")
 				}
 
 				release()
@@ -287,44 +281,115 @@ func TestCodexListRejectsIneligibleHomeIndexSnapshots(t *testing.T) {
 		noSnapshot bool
 		probe      bool
 		cacheBusy  bool
+		healthy    bool
 	}{
 		{name: "previous_scan_failed"},
 		{name: "previous_scan_absent", previousOK: true, absent: true},
 		{name: "no_completed_snapshot", previousOK: true, noSnapshot: true},
 		{name: "probe_in_progress", previousOK: true, probe: true},
 		{name: "rollout_cache_busy", previousOK: true, cacheBusy: true},
+		{name: "healthy_control", previousOK: true, healthy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				n := boundedTestNode(t)
 				home := canonicalCodexHome(n.codexHome(), n.home)
-				index := &n.codices.index
-				now := time.Now()
-				scan := &codexHomeScan{ok: tc.previousOK, absent: tc.absent}
-				wantReason := codexhome.ReasonStall
-				if tc.probe {
-					index.probes = map[string]*codexHomeRun{home: {started: now, done: make(chan struct{})}}
-					wantReason = codexhome.ReasonProbeRunning
-				} else {
-					scan.run = &codexHomeRun{started: now.Add(-codexhome.DefaultScanWait), done: make(chan struct{})}
+				index := n.codices.index
+
+				// Establish the named previous scan outcome through the real
+				// public Scan completion path, then invalidate it so the status
+				// call below joins a new blocked run instead of reading fresh state.
+				primedOK, primedAbsent, _ := index.Scan(home, time.Now().Add(time.Second),
+					func(*codexhome.ScanRun, int) (time.Duration, bool, bool) {
+						return time.Minute, tc.previousOK, tc.absent
+					}, nil)
+				if primedOK != tc.previousOK || primedAbsent != tc.absent {
+					t.Fatalf("prime scan = (%t, %t), want (%t, %t)", primedOK, primedAbsent, tc.previousOK, tc.absent)
 				}
-				index.homes = map[string]*codexHomeScan{home: scan}
+				index.Invalidate(home)
+
+				entered := make(chan struct{})
+				unblock := make(chan struct{})
+				finished := make(chan struct{})
+				var releaseOnce sync.Once
+				release := func() {
+					releaseOnce.Do(func() {
+						close(unblock)
+						<-finished
+					})
+				}
+				defer release()
+				if tc.probe {
+					go func() {
+						index.ProbeWithFailure(home, time.Now().Add(time.Hour), func() []string {
+							close(entered)
+							<-unblock
+							return nil
+						})
+						close(finished)
+					}()
+				} else {
+					go func() {
+						index.Scan(home, time.Now().Add(time.Hour), func(*codexhome.ScanRun, int) (time.Duration, bool, bool) {
+							close(entered)
+							<-unblock
+							return 0, false, false
+						}, nil)
+						close(finished)
+					}()
+				}
+				<-entered
+				if tc.probe {
+					// A probe younger than the scan budget is reported as running;
+					// the other cases cross the budget while remaining inside grace.
+					synctest.Sleep(time.Millisecond)
+				} else {
+					synctest.Sleep(codexhome.DefaultScanWait + time.Millisecond)
+					if !index.Stalled(home) {
+						t.Fatal("precondition: blocked scan is not over its wait budget")
+					}
+				}
+
 				cache := rolloutCacheFor(home)
 				cache.lock("test-index-snapshot")
 				if !tc.noSnapshot {
 					cache.publishCompleted(&rolloutSnapshot{})
 				}
+				hasCompletedSnapshot := cache.completed != nil
+				if hasCompletedSnapshot == tc.noSnapshot {
+					t.Fatalf("precondition: completed snapshot present=%t, noSnapshot=%t", hasCompletedSnapshot, tc.noSnapshot)
+				}
 				if tc.cacheBusy {
+					if holder, _ := cache.lockHolder(); holder != "test-index-snapshot" {
+						t.Fatalf("precondition: cache holder = %q, want test-index-snapshot", holder)
+					}
 					defer cache.unlock()
 				} else {
 					cache.unlock()
 				}
+
 				pass := newListRound()
 				pass.rollouts.index = index
+				now := time.Now()
 				ok, absent, failure := n.codexListHomeStatus(home, now.Add(codexhome.DefaultListWait), pass.rolloutFacts())
-				if ok || absent || failure.reason != wantReason || pass.rolloutFacts().refreshingRollouts(home) {
-					t.Fatalf("home status = (%t, %t, %q), refreshing=%t, want unavailable with reason %q",
-						ok, absent, failure.reason, pass.rolloutFacts().refreshingRollouts(home), wantReason)
+				wantReason := codexhome.ReasonStall
+				if tc.probe {
+					wantReason = codexhome.ReasonProbeRunning
+				}
+				if tc.healthy {
+					wantReason = ""
+				}
+				if !tc.probe && failure.ScanRun() != nil {
+					canReuse := index.CanUseSnapshotForScan(home, failure.ScanRun())
+					wantVerified := tc.previousOK && !tc.absent
+					if canReuse != wantVerified {
+						t.Fatalf("snapshot gate reusable=%t, want %t (previous ok=%t absent=%t)", canReuse, wantVerified, tc.previousOK, tc.absent)
+					}
+				}
+				refreshing := pass.rolloutFacts().refreshingRollouts(home)
+				if ok != tc.healthy || absent || failure.Reason() != wantReason || refreshing != tc.healthy {
+					t.Fatalf("home status = (%t, %t, %q), refreshing=%t, want ok=%t reason=%q refreshing=%t",
+						ok, absent, failure.Reason(), refreshing, tc.healthy, wantReason, tc.healthy)
 				}
 			})
 		})
@@ -354,14 +419,15 @@ func TestCodexListRolloutCacheContention(t *testing.T) {
 					missing = "bef00000-0000-4000-8000-000000000013"
 				)
 				path := writeCodexTestRollout(t, home, id, n.home, "codex-tui", "cli", time.Now())
-				index := &n.codices.index
-				index.refreshGrace = grace
+				index := n.codices.index
+				index = codexhome.NewHomeIndex(0, 0, grace)
+				n.codices.index = index
 				baseline := requireCodexSession(t, n.codexSessions(map[string]bool{}), id)
 				if baseline.Status != proto.StatusOffline || !baseline.Capabilities.Read {
 					t.Fatalf("baseline is not readable history: %+v", baseline)
 				}
 				var logs bytes.Buffer
-				index.logf = log.New(&logs, "", 0).Printf
+				n.logger = log.New(&logs, "", 0)
 				expireRollouts(home, false)
 				cache := rolloutCacheFor(home)
 				unlock := cache.unlock
@@ -486,12 +552,13 @@ func TestCodexListKeepsCompletedRolloutsDuringOlderRefresh(t *testing.T) {
 			t.Fatal(err)
 		}
 		expireRollouts(home, true)
-		index := &n.codices.index
+		index := n.codices.index
 		const grace = 2 * time.Second
-		index.mu.Lock()
-		index.homes[home].fresh = time.Time{}
-		index.refreshGrace = grace
-		index.mu.Unlock()
+		index.Invalidate(home)
+		index = codexhome.NewHomeIndex(0, 0, grace)
+		n.codices.index = index
+		primeCodexHome(index, home, true, false, time.Minute)
+		index.Invalidate(home)
 		entered, release := blockCodexGlobsFor(t, n, home, &rolloutRefreshGlob)
 		first := encode(list())
 		select {
@@ -534,7 +601,7 @@ func TestCodexListKeepsCompletedRolloutsDuringOlderRefresh(t *testing.T) {
 
 		unavailable := newListRound()
 		unavailable.rollouts.index = index
-		unavailable.rolloutFacts().markHomeUnavailable(home, codexHomeFailure{reason: codexhome.ReasonError})
+		unavailable.rolloutFacts().markHomeUnavailable(home, codexhome.NewHomeFailure(codexhome.ReasonError))
 		if _, _, ok := scanRollouts(home, unavailable.rolloutFacts(), nil); ok {
 			t.Fatal("the refresh snapshot overrode a home already marked unavailable")
 		}
@@ -594,8 +661,8 @@ func TestCodexListRejectsFirstRolloutRefreshWithoutSnapshot(t *testing.T) {
 			Capabilities: &proto.SessionCapabilities{Read: true},
 		}}
 		// Independently verify the home to exercise the missing rollout snapshot guard.
-		index := &n.codices.index
-		if !index.available(home, time.Now().Add(codexhome.DefaultListWait), func() (time.Duration, bool) { return time.Second, true }) {
+		index := n.codices.index
+		if !index.Available(home, time.Now().Add(codexhome.DefaultListWait), func() (time.Duration, bool) { return time.Second, true }) {
 			t.Fatal("could not prime index readiness")
 		}
 		entered, release := blockCodexGlobsFor(t, n, home, &rolloutRefreshGlob)
@@ -638,12 +705,8 @@ func TestCodexListUsesCachedAppReadersDuringRolloutRefresh(t *testing.T) {
 	src := codexSource{home: home, thread: id}
 	app := &codexAppState{}
 	codexAppStates.Store(home, codexAppStateCache{state: app})
-	codexAppDBs.Lock()
-	codexAppDBs.byHome[home] = &codexAppDB{byID: map[string]codexAppThread{id: {ID: id}}}
-	codexAppDBs.Unlock()
-	codexPagedDBs.Lock()
-	codexPagedDBs.byHome[home] = &codexAppDB{byID: map[string]codexAppThread{id: {ID: id, Paginated: true}}}
-	codexPagedDBs.Unlock()
+	seedCodexAppRows(home, map[string]appdb.Thread{id: {ID: id}}, nil, nil)
+	seedCodexPagedRows(home, map[string]appdb.Thread{id: {ID: id, Paginated: true}})
 
 	appGlob, numberedGlob := codexAppDBGlob, codexNumberedDBGlob
 	noGlob := func(pattern string) ([]string, error) {
@@ -654,12 +717,8 @@ func TestCodexListUsesCachedAppReadersDuringRolloutRefresh(t *testing.T) {
 	t.Cleanup(func() {
 		codexAppDBGlob, codexNumberedDBGlob = appGlob, numberedGlob
 		codexAppStates.Delete(home)
-		codexAppDBs.Lock()
-		delete(codexAppDBs.byHome, home)
-		codexAppDBs.Unlock()
-		codexPagedDBs.Lock()
-		delete(codexPagedDBs.byHome, home)
-		codexPagedDBs.Unlock()
+		appdb.StateRows.Invalidate(home)
+		appdb.PagedRows.Invalidate(home)
 	})
 	pass := newListRound()
 	pass.rollouts.refreshingHomes = map[string]bool{home: true}
@@ -734,12 +793,11 @@ func TestCodexListKeepsJoinedLiveHerdrPaneStableDuringRolloutRefresh(t *testing.
 		want := encodeRow(baselineRows)
 
 		expireRollouts(home, true)
-		index := &n.codices.index
 		const grace = 2 * time.Second
-		index.mu.Lock()
-		index.homes[home].fresh = time.Time{}
-		index.refreshGrace = grace
-		index.mu.Unlock()
+		index := codexhome.NewHomeIndex(0, 0, grace)
+		n.codices.index = index
+		primeCodexHome(index, home, true, false, time.Minute)
+		index.Invalidate(home)
 		entered, release := blockCodexGlobsFor(t, n, home, &rolloutRefreshGlob)
 		first := encodeRow(list())
 		select {

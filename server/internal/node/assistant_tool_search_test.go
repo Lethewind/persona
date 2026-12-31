@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
@@ -161,7 +162,7 @@ func toolSearchStartOf(t *testing.T, f *cliFixture, launcher string, execution m
 	}
 	settings := "-"
 	if s, err := readLauncherSettings(settingsArg(nowOf(p).Cmd.Args), p.StartedWith().Cwd, os.Getenv("HOME")); err == nil {
-		if v, ok := settingsEnv(s)[toolSearchEnv]; ok {
+		if v, ok := assistantrecovery.SettingsEnv(s)[toolSearchEnv]; ok {
 			settings = v
 		}
 	}

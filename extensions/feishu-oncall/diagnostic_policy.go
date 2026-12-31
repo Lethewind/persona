@@ -11,6 +11,7 @@ const (
 
 // This is a task_plan fragment for the supervisor. Only Persona grants access.
 type evidencePlan struct {
+	Machine     string              `json:"machine_id,omitempty"`
 	Mode        string              `json:"mode"`
 	Readonly    bool                `json:"readonly"`
 	ReadScopes  map[string][]string `json:"read_scopes,omitempty"`
@@ -22,6 +23,15 @@ func (c extConfig) diagnosticEnabled() bool {
 }
 
 func (c extConfig) evidencePlan() evidencePlan {
+	p := c.basePlan()
+	p.Machine = c.machine()
+	if p.Machine != "" {
+		p.Instruction = "Use only feishuoncall_diagnose for evidence. Delegate only on machine_id and bind with that ID. On disconnection wait for the same machine. No fallback. Keep grants private to the bound worker. "
+	}
+	return p
+}
+
+func (c extConfig) basePlan() evidencePlan {
 	switch c.EvidenceMode {
 	case modeMain:
 		return evidencePlan{Mode: modeMain, Readonly: true, Instruction: "Use feishuoncall_diagnose or an authorized read-only CLI. Share this run’s sanitized summary only. Never assign an empty task. "}

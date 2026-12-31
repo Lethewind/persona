@@ -26,6 +26,7 @@ CREATE INDEX IF NOT EXISTS idx_delivery_handoff ON oncall_deliveries(handoff_sta
 }
 
 type deliveryOptions struct {
+	traceRoot               string
 	source, triggerSenderID string
 	live, silent            bool
 	reviewFinishedAtMs      int64

@@ -9,6 +9,7 @@ import (
 
 	assistantmemory "github.com/nwverse/persona/server/internal/node/assistant/memory"
 	"github.com/nwverse/persona/server/internal/node/localext"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 )
 
@@ -187,7 +188,7 @@ func TestOneMemoryLeavesGuestsAndHealthAlone(t *testing.T) {
 	writeNote(t, n.private, "side.md", "from a side conversation\n", time.Time{})
 
 	recordtest.Put(n.state, "guest-1", recordtest.Row{Launcher: "claude", Guest: []string{"lark_agent_reply"}})
-	recordtest.Put(n.state, "room-1", recordtest.Row{Launcher: "claude", Guest: []string{"meeting_lines"}, GuestKind: guestMeeting})
+	recordtest.Put(n.state, "room-1", recordtest.Row{Launcher: "claude", Guest: []string{"meeting_lines"}, GuestKind: sessionassistant.GuestMeeting})
 	for _, id := range []string{"guest-1", "room-1"} {
 		start, err := n.assistantCompactionSettings(id, n.cwd, "", assistantCompaction{profile: n.privateProfile})
 		if err != nil {
@@ -196,7 +197,7 @@ func TestOneMemoryLeavesGuestsAndHealthAlone(t *testing.T) {
 		if s, err := readLauncherSettings(start, n.cwd, n.home); err != nil || s["autoMemoryDirectory"] != nil {
 			t.Errorf("%s: the start's settings name a memory directory: %v %v", id, s["autoMemoryDirectory"], err)
 		}
-		path, err := n.guestSettingsFile(id, n.cwd, n.privateProfile, start, false)
+		path, err := n.isolatedSettingsFile(id, n.cwd, n.privateProfile, start, false, false)
 		if err != nil {
 			t.Fatal(err)
 		}

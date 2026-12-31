@@ -243,7 +243,8 @@ func (s *Component) scheduledDispatchDecision(ctx context.Context, w DelayedWait
 	_, recorded := findScheduledOccurrenceRun(sc.Runs, d)
 	sc.Mu.Unlock()
 
-	if !found || recorded || !cur.supportedMode() {
+	if !found || recorded || cur.hasModuleOwner() || !cur.supportedMode() {
+		// A frozen module task's pending dispatch is dropped without a run or skip record.
 		return scheduledDispatchPlan{}, nil
 	}
 	if !cur.occurrenceStart(!d.RunManual && cur.Calendar()).Equal(d.StartedAt) {

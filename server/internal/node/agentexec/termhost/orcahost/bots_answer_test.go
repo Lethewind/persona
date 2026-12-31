@@ -71,7 +71,10 @@ func (l *listLocal) KeepBotQuestions(kept []orcawire.BotQuestion) {
 	l.mu.Unlock()
 }
 
-func (l *listLocal) BotsChanged() {
+func (l *listLocal) BotsChanged(ofBots map[string]proto.BotRef) {
+	if ofBots != nil {
+		return // it has none as nobody's
+	}
 	l.mu.Lock()
 	l.told++
 	l.mu.Unlock()

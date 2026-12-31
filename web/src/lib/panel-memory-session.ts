@@ -3,7 +3,7 @@
 import { useEffect, useRef } from "react";
 import { agentOpenMode } from "./agent-open";
 import { BASE } from "./base";
-import { clearPanelHistory, closePanel, directoryPanelKey, getPanel, openPanel, subscribePanel, type Panel } from "./panel";
+import { clearPanelHistory, closePanel, directoryPanelKey, getPanel, openPanel, panelOwner, subscribePanel, type Panel } from "./panel";
 
 /** The panels that belong to the session the page shows (the ones App closes when the page moves on). */
 export type SessionPanel = Extract<Panel, { kind: "files" | "git" | "review" | "changes" | "file" | "preview" | "background" | "message" | "sides" }>;
@@ -152,7 +152,10 @@ const SESSION_KINDS = new Set<Panel["kind"]>(["files", "git", "review", "changes
 export function belongsTo(p: Panel | null, pane: { mid: string; sid: string } | null | undefined): p is SessionPanel {
   if (!p || !pane) return false;
   if (p.kind === "file") return true;
-  return SESSION_KINDS.has(p.kind) && "mid" in p && "sid" in p && p.mid === pane.mid && p.sid === pane.sid;
+  if (!SESSION_KINDS.has(p.kind) || !("mid" in p) || !("sid" in p)) return false;
+  const owner = panelOwner(p);
+  if (owner) return owner.mid === pane.mid && owner.sid === pane.sid;
+  return p.mid === pane.mid && p.sid === pane.sid;
 }
 
 const OWNERLESS = new Set<Panel["kind"]>(["link", "usage", "inbox-chat", "screen", "card-details", "extension-conversation", "extension"]);

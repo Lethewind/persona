@@ -6,16 +6,15 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/task/turns"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
-	"github.com/nwverse/persona/server/internal/assistant/task/turns"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const testUnlinkedReason = "assistant-tasks.check_agy_unlinked"
@@ -386,7 +385,7 @@ func TestAgyUnlinkedLogicalSwitchQueuesOnlyShortReason(t *testing.T) {
 		received = p.Text
 		return map[string]bool{"ok": true}, nil
 	})
-	if err := s.drainLogicalInput(ctx, st, c); err != nil {
+	if err := s.logicalHistory().DrainLogicalInput(ctx, st, c); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(received, reason) || !strings.Contains(received, otherContext) || strings.Contains(received, candidate.SessionID) {

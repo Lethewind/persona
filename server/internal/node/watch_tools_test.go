@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"path/filepath"
 	"testing"
 )
@@ -12,7 +13,7 @@ func TestStoredToolsShowOnlyCurrentUnfinishedCalls(t *testing.T) {
 	turn := historyTurn{thread: appChat, id: "t1", status: "inProgress", ordinal: 1, items: [][2]string{item, {"reasoning", `{"id":"r1","status":"inProgress"}`}}}
 	writeCodexHistory(t, home, []historyTurn{{thread: appChat, id: "older", status: "inProgress", items: [][2]string{item}}, turn})
 	query := func() (int, bool, bool) {
-		s, err := storedLiveTools(context.Background(), filepath.Join(home, "thread_history_1.sqlite"), codexAppThread{ID: appChat})
+		s, err := storedLiveTools(context.Background(), filepath.Join(home, "thread_history_1.sqlite"), appdb.Thread{ID: appChat})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -170,3 +170,13 @@ func ParseAppRowOrigin(threadSource, source, originator string) Origin {
 	o.parent, o.guardian, o.sub = parent, guardian, o.sub || sub
 	return o
 }
+
+// AppRowOrigin classifies a cached App row. Rows read through the sidebar /
+// migrated discovery path keep their preparsed desktop origin; direct
+// threads-table reads use the raw column classification.
+func AppRowOrigin(t appdb.Thread) Origin {
+	if t.Discoverable() {
+		return NewAppThreadRow(t).Origin()
+	}
+	return AppThreadOriginParts(t.ThreadSource, t.Source, t.Originator)
+}

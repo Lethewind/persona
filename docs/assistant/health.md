@@ -858,7 +858,7 @@ Checkup reports are usually PDFs dozens of pages long. If only the chat history 
 - **Entry point (#4656)**: with only the input box's `+`, it is not obvious you can upload, so the Health page has an explicit **Upload a Checkup Report**: on the web below the home input box, on iOS / Mac at the front of **Try Asking**.
   Tapping it picks a PDF or images (images are also uploaded as files, with the original kept in `reports/` as well). Once everything is uploaded, a health chat starts automatically (`modules/health/reports.ts`, `FileUploads.startAll`) with the paths in the first message;
   it still starts if you leave the page mid-upload. To test the whole path: iOS launch argument `-showReportUpload <file name>[,<file name>…]` (on the mock hub, look for `POST …/files?dest=health` and `POST /api/v1/assistant/conversations`); with `-showReportUploadMB <n>` each file is that big and stays on its way a while.
-- **View and delete (#4998)**: **Checkup Reports** on the Health page lists reports in `reports/` (`server/internal/node/healthreports.go`): an original and its same-named `.md` record count as one report; record-only reports (photos sent in chat) count too.
+- **View and delete (#4998)**: **Checkup Reports** on the Health page lists reports in `reports/` (`server/internal/node/machineops/local/reports.go`): an original and its same-named `.md` record count as one report; record-only reports (photos sent in chat) count too.
   View the structured record, open the original or delete. Deletion is permanent and removes both original and record; **content already mentioned in chats and health memory is not deleted with them**, as the confirmation explains. Names must identify a single regular file in `reports/`; symlinks, directories and `../` are rejected.
   On the web it is on the home page (`modules/health/HealthReports.tsx`); iOS / Mac use a separate page (`HealthReportsView.swift`). An old node returns 409 `node_outdated`, which the page displays. APIs live in `server/internal/devices/healthreports.go`, forwarded by hub (`devicewire.Routes`).
   Screenshot arguments: `-openReportRecord YES` (open the first report's record directly), `-showReportDelete YES` (show delete confirmation directly), both starting from the reports page.
@@ -1005,9 +1005,20 @@ extension keeps a receipt for each workout UUID, and the manager records the wor
 before its report task may be deleted or cleaned up, so retries, restarts and deletion
 do not recreate it even when the extension's receipt was lost. While that record cannot
 be written, or Health is being handed over, the task stays. A task the owner moved out of
-Health or switched off still counts as the workout's and is left as it is. A manager from this version
-on needs an extension that asks for the task itself; an older one answers 503 without
-keeping anything, and the phone sends the report again after the extension is updated. Turning the switch off clears the local pending uploads; already
+Health or switched off still counts as the workout's and is left as it is. An extension before 0.1.22
+does not ask for the task itself, and it is not updated until the owner confirms its new
+permissions. For these versions the manager makes the task first and names it in the upload.
+Only a duplicate on a newly created task proves a prior receipt and warrants deletion with a
+permanent receipt. If the reply was lost, the extension may already have saved the workout.
+A duplicate on retry keeps the task, which may run before confirmation. An explicit refusal
+discards only an unconfirmed task and leaves no permanent receipt. The manager remembers failed
+cleanup in memory and retries it before reusing the task, so a corrected report gets fresh data.
+Acceptance by a current extension clears any pending cleanup for that workout.
+Cleanup has a separate 10-second deadline for cancellable work. The schedule lock can take
+longer and saving has its own five-second timeout. The manager serializes older uploads,
+allows current uploads to run together and rechecks the version after waiting.
+This goes when those versions leave the support window (`health.pre-0.1.22-workout-upload` in the
+retirement ledger). Turning the switch off clears the local pending uploads; already
 accepted reports may still complete. Re-enabling starts a new consent window.
 
 ## Offline daily summary cache

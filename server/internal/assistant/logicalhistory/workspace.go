@@ -13,10 +13,10 @@ import (
 func (s *Component) WorkspaceSegment(ctx context.Context, root assistantwire.SessionRef, method string, p map[string]any) (json.RawMessage, error) {
 	switch method {
 	case "assistant.segment.check", "assistant.segment.prepare", "assistant.segment.receipt":
-		return s.w.PhysicalCall(ctx, PhysicalSwitch, 0, nil, root.MachineID, method, p)
+		return s.devices.PhysicalCall(ctx, PhysicalSwitch, 0, nil, root.MachineID, method, p)
 	case "assistant.segment.input":
 		if p["empty_prepare"] == nil {
-			return s.w.PhysicalCall(ctx, PhysicalReadOnly, 0, nil, root.MachineID, method, p)
+			return s.devices.PhysicalCall(ctx, PhysicalReadOnly, 0, nil, root.MachineID, method, p)
 		}
 		store, ok := s.host.Store().(LogicalConversationStore)
 		if !ok {
@@ -32,7 +32,7 @@ func (s *Component) WorkspaceSegment(ctx context.Context, root assistantwire.Ses
 			return nil, db.ErrExtensionBindingConflict
 		}
 		p["segment_epoch"] = c.Epoch
-		return s.w.PhysicalCall(lease.LeaseCtx(), PhysicalLeased, c.Epoch, lease, root.MachineID, method, p)
+		return s.devices.PhysicalCall(lease.LeaseCtx(), PhysicalLeased, c.Epoch, lease, root.MachineID, method, p)
 	default:
 		return nil, db.ErrExtensionBindingConflict
 	}

@@ -100,7 +100,7 @@ func (n *pullCapturingNode) handle(_ context.Context, method string, params json
 		if off <= 0 {
 			off = 4096
 		}
-		return proto.NodeUpdatePullResult{ID: id, Offset: off}, nil
+		return proto.NodeUpdatePullResult{ID: proto.NodeUpdateID(id), Offset: off}, nil
 	case "node.update.begin":
 		var p proto.NodeUpdateBeginParams
 		if err := json.Unmarshal(params, &p); err != nil {

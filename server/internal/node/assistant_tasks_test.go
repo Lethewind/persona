@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"pgregory.net/rapid"
@@ -609,7 +610,7 @@ func TestAdoptedTasksPersistAfterStateReload(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			old, next := codexTestNode(t), codexTestNode(t)
 			residentOf(old, next)
-			next.bgWait.ps = func() map[int]psRow { return map[int]psRow{} } // the session list's real ps can outlast the waits below
+			next.backgroundWatch.SetProcessProbe(func() map[int]subagentlife.ProcessRow { return map[int]subagentlife.ProcessRow{} }) // the session list's real ps can outlast the waits below
 			p, conn, _, oldHub := installCodexTaskFixture(t, old, func(v *procNow) { v.Tasks, v.TasksObserved = nil, false })
 			codex := p
 			claude, observe := strings.Contains(name, "Claude"), strings.Contains(name, "replaces")

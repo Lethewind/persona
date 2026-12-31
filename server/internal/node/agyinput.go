@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agyinput"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/procinfo"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -67,7 +68,7 @@ func (n *Node) inputOrchDeps() agy.InputOrchDeps {
 			}, true
 		},
 		Conversation:      n.agyConversation,
-		ValidConversation: uuidRe.MatchString,
+		ValidConversation: sessionassistant.UUIDPattern.MatchString,
 		RootFor:           n.agyRootFor,
 		Store:             &n.cx.input,
 		PaneProcesses:     n.paneProcesses,

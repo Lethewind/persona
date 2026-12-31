@@ -26,6 +26,7 @@ import (
 	_ "github.com/nwverse/persona/server/internal/modules/all/node" // the modules that run on the node (Provider seams)
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
+	"github.com/nwverse/persona/server/internal/node/assistant/tui"
 	"github.com/nwverse/persona/server/internal/node/machineops"
 	"github.com/nwverse/persona/server/internal/node/machineops/doctor"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
@@ -133,8 +134,8 @@ func Run(ctx context.Context, stop func(), args []string, b Build) (handled bool
 				CommandName() + " launch --ticket <ticket> -- claude [claude args…]")
 		}
 		return true, runLaunch(stop, ticket, rest[0], rest[1:]) // launch.go: bounded wait for the node, Ctrl-C ends it
-	case "assistant-tui": // an assistant conversation's interactive Claude Code, as claude -p to the node (node/assistant_tui.go)
-		os.Exit(node.AssistantTUI(rest, os.Stdin, os.Stdout, os.Stderr))
+	case "assistant-tui": // an assistant conversation's interactive Claude Code, as claude -p to the node (node/assistant/tui)
+		os.Exit(tui.AssistantTUI(node.MatchClaudeStartDialog, rest, os.Stdin, os.Stdout, os.Stderr))
 	case "model-source": // final Codex provider attribution, after launcher expansion
 		return true, node.ModelSourceLaunch(rest)
 	case "codex-start": // a Codex launcher with the phone's first message, read from a file (node/codex_start.go)

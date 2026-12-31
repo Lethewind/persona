@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"io"
 	"path/filepath"
 	"strings"
@@ -11,137 +12,36 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
 
-// The Codex App keeps its threads in <CODEX_HOME>/state_<n>.sqlite (table threads). Since it moved their history into
-// thread_history_1.sqlite (history_mode "paginated") it deletes their rollouts, so most chats in its sidebar have none and
-// rollouts lists none of them (#3305: 12 of a sidebar's 21 chats were missing from Agents). codexAppThreads reads the rows of
-// the chats the sidebar lists (codexAppState.sidebar): one the database has, unarchived, is listed as the sidebar lists it —
-// through its rollout while the file is there, whatever its age, else from its row alone (title, directory, last update).
-// An id in the sidebar's lists that the database lacks is a chat deleted in the App, which the sidebar does not show either.
-//
-// The database is read with the system sqlite3, read-only, as the Messages and Cindy readers are (cindybridge.go), also
-// while the App has it closed (codexDBTarget). Without sqlite3, without the database, or with a schema these columns are
-// not in, nothing more is listed than before.
-
-// codexAppDBRefresh: how often the database is looked at; it is read again only when it or the sidebar's lists changed.
-const codexAppDBRefresh = 5 * time.Second
-
-// codexAppSidebarMax bounds the ids put in one query; a sidebar lists far fewer.
-const codexAppSidebarMax = 2000
-
-type codexAppThread struct {
-	ID             string `json:"id"`
-	RolloutPath    string `json:"rolloutPath"`
-	Title          string `json:"title"`
-	Cwd            string `json:"cwd"`
-	Source         string `json:"source"`
-	Originator     string `json:"originator"`
-	UpdatedAtMs    int64  `json:"updatedAtMs"`
-	AttachedParent string `json:"attachedParent"`
-	ThreadSource   string `json:"threadSource"`
-	Paginated      bool   `json:"-"`
-	// Model and Effort are what the App runs the chat with (its model and reasoning_effort columns, #6501): its
-	// history in the App's database says neither. Empty in a schema without them.
-	Model  string `json:"model"`
-	Effort string `json:"effort"`
-	// includeRunning projects completed items of a trailing inProgress turn; rebuildOnChange keeps TRAE's full-revision rebuilds.
-	includeRunning  bool
-	rebuildOnChange bool
-	// Pre-parsed origin computed once when read from SQLite so 1s list passes avoid repeating json.Unmarshal.
-	parsedOrigin codexdesktop.Origin
-	originParsed bool
-}
-
-func (t codexAppThread) updated() time.Time {
-	if t.UpdatedAtMs <= 0 {
-		return time.Time{}
-	}
-	return time.UnixMilli(t.UpdatedAtMs).UTC()
-}
-
-// origin is where the thread came from as its database row says, for a row whose rollout is gone (codexThreadOriginIn):
-// its source is the rollout's session_meta source, a plain string ("vscode", "exec") or a subagent's object
-// (codexdesktop.ParseCodexSourceObject), and every row read is the App's (readCodexAppThreads). It names no root and no start time.
-func (t codexAppThread) origin() codexdesktop.Origin {
-	if t.originParsed {
-		return t.parsedOrigin
-	}
-	return t.computeOrigin()
-}
-
-func (t codexAppThread) computeOrigin() codexdesktop.Origin {
-	return codexdesktop.AppThreadOriginParts(t.ThreadSource, t.Source, t.Originator)
-}
-
-type codexAppDB struct {
-	at               time.Time // when the database was last looked at
-	stamp            string    // the database's files and the sidebar's ids when last read
-	realHome         string    // realPath(home) when cached, so symlinked and canonical homes match
-	byID             map[string]codexAppThread
-	questionArchives *codexdesktop.QuestionArchives
-	archived         map[string]bool // thread ids with archived != 0 in state_*.sqlite
-	gen              uint64          // incremented whenever byID is updated from SQLite
-	// sqliteMissingUntil backs off database reads (and their path Globs) after the system sqlite3 CLI was found absent.
-	// Unlike at, this also bounds fresh callers, which otherwise bypass the refresh TTL on every high-frequency re-entry.
-	sqliteMissingUntil time.Time
-}
-
-type codexAppThreadsCursor struct {
-	db  *codexAppDB
-	gen uint64
-}
-
-var codexAppDBs = struct {
-	sync.Mutex
-	byHome map[string]*codexAppDB
-}{byHome: map[string]*codexAppDB{}}
+// The Codex App keeps its threads in <CODEX_HOME>/state_<n>.sqlite (table threads). The
+// selection, schema fallback, row decoding and archived-id rules live in appdb; this file
+// binds the per-home caches to the node's sqlite3 program, App sidebar snapshot and
+// registry registration.
 
 // codexAppDBGlob is what codexAppDBPath globs with (a test counts the globs).
 var codexAppDBGlob = filepath.Glob
 
-// codexAppDBPath is the newest state database in home (state_5.sqlite in 2026-11): its number goes up with its schema.
-// The numeric selection rule lives in appdb.StateDBPath; the root glob seam is kept for the list-pass glob count.
 func codexAppDBPath(home string) string {
 	return appdb.StateDBPath(home, codexAppDBGlob)
 }
 
 // codexAppThreads: the database's unarchived rows of the chats the Codex App's sidebar lists, by thread id; nil without
-// the App's state or its database. The list is rebuilt every second and asks for each row: within codexAppDBRefresh the
+// the App's state or its database. The list is rebuilt every second and asks for each row: within appdb.Refresh the
 // last answer is given without touching a file. A read that fails keeps the last rows read.
-func codexAppThreads(home string) map[string]codexAppThread {
+func codexAppThreads(home string) map[string]appdb.Thread {
 	rows, _ := codexAppThreadsWithCursor(home, false)
 	return rows
 }
 
-// cachedCodexApp returns a snapshot of the last indexed threads and archives without filesystem I/O.
-func cachedCodexApp(home string) codexAppDB {
-	codexAppDBs.Lock()
-	defer codexAppDBs.Unlock()
-	if c := codexAppDBs.byHome[home]; c != nil {
-		return *c
+func codexAppThreadsWithCursor(home string, pending bool) (map[string]appdb.Thread, appdb.Cursor) {
+	before := appdb.StateRows.Begin(home, time.Now(), false, false)
+	if before.Fresh() {
+		return before.Rows(), before.Cursor()
 	}
-	return codexAppDB{}
-}
-
-func codexAppThreadsWithCursor(home string, pending bool) (map[string]codexAppThread, codexAppThreadsCursor) {
-	codexAppDBs.Lock()
-	c := codexAppDBs.byHome[home]
-	if c == nil {
-		c = &codexAppDB{}
-		codexAppDBs.byHome[home] = c
-	}
-	now := time.Now()
-	if now.Sub(c.at) < codexAppDBRefresh {
-		rows, cur := c.byID, codexAppThreadsCursor{db: c, gen: c.gen}
-		codexAppDBs.Unlock()
-		return rows, cur
-	}
-	c.at = now // one caller looks; the others keep the last answer meanwhile
-	last, lastStamp, lastGen := c.byID, c.stamp, c.gen
-	codexAppDBs.Unlock()
 
 	app := loadCodexAppState(home)
 	db := ""
@@ -156,28 +56,24 @@ func codexAppThreadsWithCursor(home string, pending bool) (map[string]codexAppTh
 			stamp = files + "sidebar:" + strings.Join(app.sidebar, ",")
 		}
 	}
-	if stamp == lastStamp {
-		return last, codexAppThreadsCursor{db: c, gen: lastGen}
+	if stamp == before.Stamp() {
+		return before.Rows(), before.Cursor()
 	}
-	var rows map[string]codexAppThread
+	var rows map[string]appdb.Thread
 	var archived map[string]bool
 	var questions *codexdesktop.QuestionArchives
 	if db != "" && app != nil {
 		var err error
 		if rows, err = readCodexAppThreads(context.Background(), db, app.sidebar); err != nil {
-			return last, codexAppThreadsCursor{db: c, gen: lastGen}
+			return before.Rows(), before.Cursor()
 		}
 	}
 	if db != "" {
 		archived, questions = codexdesktop.ReadArchives(context.Background(), home, db, files, querySQLite)
 	}
 	realHome := realPath(home)
-	codexAppDBs.Lock()
-	defer codexAppDBs.Unlock()
-	c.gen++
-	c.questionArchives = questions
-	c.realHome, c.byID, c.archived, c.stamp = realHome, rows, archived, stamp
-	return rows, codexAppThreadsCursor{db: c, gen: c.gen}
+	cursor, _ := appdb.StateRows.FinishIfCurrent(home, before.Cursor(), stamp, realHome, archived, rows, questions)
+	return rows, cursor
 }
 
 func readCodexArchivedIDs(ctx context.Context, db string) map[string]bool {
@@ -185,24 +81,15 @@ func readCodexArchivedIDs(ctx context.Context, db string) map[string]bool {
 }
 
 // cachedCodexArchivedInDBMaps returns the immutable cached archived-id sets for home across both SQLite caches.
-// Callers in a list pass look up the sets once per home instead of locking both global caches per thread.
 func cachedCodexArchivedInDBMaps(home string) [2]map[string]bool {
 	if home == "" {
 		return [2]map[string]bool{}
 	}
 	real := sync.OnceValue(func() string { return realPath(home) })
-	lookup := func(byHome map[string]*codexAppDB) map[string]bool {
-		return appdb.CachedArchivedIDs(byHome, home, real, func(c *codexAppDB) appdb.ArchivedEntry {
-			return appdb.NewArchivedEntry(c.realHome, c.archived)
-		})
+	return [2]map[string]bool{
+		appdb.StateRows.CachedArchived(home, real),
+		appdb.PagedRows.CachedArchived(home, real),
 	}
-	codexAppDBs.Lock()
-	appArch := lookup(codexAppDBs.byHome)
-	codexAppDBs.Unlock()
-	codexPagedDBs.Lock()
-	pagedArch := lookup(codexPagedDBs.byHome)
-	codexPagedDBs.Unlock()
-	return [2]map[string]bool{appArch, pagedArch}
 }
 
 // cachedCodexArchivedInDB reports whether the cached state_*.sqlite snapshot for home marks thread archived.
@@ -220,19 +107,14 @@ func fileStamp(path string) string { return codexdesktop.FileStamp(path) }
 // the migrated App's sidebar chats and their subagents, which have no legacy sidebar key (#6388). Exec runs are not
 // sidebar chats; subagent rows must stay available so their origin and guardian filters still work once the rollout
 // is gone (#8191). Shared app-server chats can carry the paired persona/vscode stamp (#10438).
-// That second read is a separate query so a schema without the originator column keeps the explicit
-// sidebar answer instead of failing it.
-func readCodexAppThreads(ctx context.Context, db string, ids []string) (map[string]codexAppThread, error) {
-	// The discovery filter and source classification live in
-	// codexdesktop.ReadDiscoverableAppThreads (W10-1a2); the node keeps its
-	// registry DTO and the injectable sqlite program seam.
-	rows, err := codexdesktop.ReadDiscoverableAppThreads(ctx, db, ids, codexSQLiteProgram)
+func readCodexAppThreads(ctx context.Context, db string, ids []string) (map[string]appdb.Thread, error) {
+	rows, err := codexdesktop.ReadDiscoverableAppThreads(ctx, db, ids, codexhistory.SQLiteProgram)
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[string]codexAppThread, len(rows))
+	byID := make(map[string]appdb.Thread, len(rows))
 	for id, r := range rows {
-		byID[id] = codexAppThread{
+		row := appdb.Thread{
 			ID:             r.ID(),
 			RolloutPath:    r.RolloutPath(),
 			Title:          r.Title(),
@@ -244,31 +126,23 @@ func readCodexAppThreads(ctx context.Context, db string, ids []string) (map[stri
 			ThreadSource:   r.ThreadSource(),
 			Model:          r.Model(),
 			Effort:         r.Effort(),
-			includeRunning: r.Running(),
-			parsedOrigin:   r.Origin(),
-			originParsed:   true,
+			IncludeRunning: r.Running(),
 		}
+		row.MarkDiscoverable()
+		byID[id] = row
 	}
 	return byID, nil
 }
 
-func readCodexThreads(ctx context.Context, db, where string) (map[string]codexAppThread, error) {
-	rows, err := appdb.ReadThreads(ctx, db, where, codexSQLiteProgram)
+func readCodexThreads(ctx context.Context, db, where string) (map[string]appdb.Thread, error) {
+	rows, err := appdb.ReadThreads(ctx, db, where, codexhistory.SQLiteProgram)
 	if err != nil {
 		return nil, err
 	}
-	byID := map[string]codexAppThread{}
+	byID := map[string]appdb.Thread{}
 	for id, r := range rows {
-		t := codexAppThread{
-			ID: r.ID, RolloutPath: r.RolloutPath, Title: r.Title, Cwd: r.Cwd,
-			Source: r.Source, Originator: r.Originator, UpdatedAtMs: r.UpdatedAtMs,
-			AttachedParent: r.AttachedParent, ThreadSource: r.ThreadSource,
-			Model: r.Model, Effort: r.Effort,
-		}
-		t.includeRunning = t.Originator == "codex-tui" || strings.TrimSpace(t.Source) == "cli"
-		t.parsedOrigin = t.computeOrigin()
-		t.originParsed = true
-		byID[id] = t
+		r.IncludeRunning = r.Originator == "codex-tui" || strings.TrimSpace(r.Source) == "cli"
+		byID[id] = r
 	}
 	return byID, nil
 }
@@ -292,7 +166,7 @@ func (n *Node) linkCodexSidesIn(list []proto.Session, pass *rolloutRound) {
 		if absent {
 			continue
 		}
-		for id, row := range cachedCodexApp(home).byID {
+		for id, row := range appdb.StateRows.Snapshot(home) {
 			if !validID(row.AttachedParent) || row.AttachedParent == id {
 				continue
 			}
@@ -315,16 +189,16 @@ func querySQLite(ctx context.Context, db, q string, into any) error {
 
 // Queries containing terminal titles can use stdin to keep user text out of the process list.
 func readSQLiteJSON(ctx context.Context, db string, input io.Reader, into any, query ...string) error {
-	sqlite, err := codexSQLiteProgram()
+	sqlite, err := codexhistory.SQLiteProgram()
 	if err != nil {
 		return err
 	}
 	return sqlitecli.ReadJSON(ctx, sqlite, db, input, into, query...)
 }
 
-func codexAppThreadOfIn(src codexSource, pass *rolloutRound) (codexAppThread, bool) {
+func codexAppThreadOfIn(src codexSource, pass *rolloutRound) (appdb.Thread, bool) {
 	if src.path != "" {
-		return codexAppThread{}, false
+		return appdb.Thread{}, false
 	}
 	t, ok := pass.appThreads(src.home)[src.thread]
 	return t, ok
@@ -335,17 +209,19 @@ func codexAppThreadOfIn(src codexSource, pass *rolloutRound) (codexAppThread, bo
 // when Codex compressed a rollout whose SQLite row still points to .jsonl), else with none.
 func (n *Node) registerCodexAppThreads(home string, pass *listFS) {
 	threads, cursor := codexAppThreadsWithCursor(home, n.pendingIxSessions.Load() != nil)
-	cachedCodexApp(home).questionArchives.Verify()
+	if archives, ok := appdb.StateRows.Extra(home).(*codexdesktop.QuestionArchives); ok && archives != nil {
+		archives.Verify()
+	}
 	if len(threads) == 0 || n.codices == nil {
 		return
 	}
 	canonical := canonicalCodexHome(home, n.home)
-	if canonical == "" || (n.sessionScope != nil && !sameScopePath(canonical, n.sessionScope.codex)) {
+	if canonical == "" || (n.sessionScope != nil && !nodeassistant.SameScopePath(canonical, n.sessionScope.codex)) {
 		return
 	}
 	r := n.codices
 	r.mu.Lock()
-	if cursor.gen > 0 && len(r.threads) > 0 && r.appThreadsGen[home] == cursor {
+	if cursor.Generation() > 0 && len(r.threads) > 0 && r.appThreadsGen[home] == cursor {
 		r.mu.Unlock()
 		return
 	}
@@ -385,11 +261,11 @@ func (n *Node) registerCodexAppThreads(home string, pass *listFS) {
 		}
 		n.registerCanonicalCodex(canonical, t.ID, path)
 	}
-	if cursor.gen > 0 {
+	if cursor.Generation() > 0 {
 		r.mu.Lock()
 		if r.config.LegacyHome == legacy {
 			if r.appThreadsGen == nil {
-				r.appThreadsGen = map[string]codexAppThreadsCursor{}
+				r.appThreadsGen = map[string]appdb.Cursor{}
 			}
 			r.appThreadsGen[home] = cursor
 		}

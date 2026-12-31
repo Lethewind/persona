@@ -52,9 +52,7 @@ func opaqueTestHomes(t *testing.T) (legacy, home string) {
 	return legacy, home
 }
 
-func newOpaqueTestLookup(clock func() time.Time, glob func(string) ([]string, error)) (*OpaqueLookup, map[string]OpaqueEntry) {
-	cache := map[string]OpaqueEntry{}
-	var mu sync.Mutex
+func newOpaqueTestLookup(clock func() time.Time, glob func(string) ([]string, error)) (*OpaqueLookup, map[string]opaqueEntry) {
 	opts := []OpaqueOption{}
 	if clock != nil {
 		opts = append(opts, WithOpaqueClock(clock))
@@ -62,7 +60,8 @@ func newOpaqueTestLookup(clock func() time.Time, glob func(string) ([]string, er
 	if glob != nil {
 		opts = append(opts, WithOpaqueGlob(glob))
 	}
-	return NewOpaqueLookup(cache, &mu, opts...), cache
+	lookup := NewOpaqueLookup(opts...)
+	return lookup, lookup.cache
 }
 
 func opaqueRolloutPath(t *testing.T, home, id string) string {
@@ -395,9 +394,7 @@ func TestScanPatternsEscapesGlobMetaInHome(t *testing.T) {
 			wantPath := filepath.Join(dayDir, "rollout-"+old.Format("2006-01-02T15-04-05")+"-"+opaqueRemoteRaw+".jsonl")
 
 			var logged []string
-			cache := map[string]OpaqueEntry{}
-			var mu sync.Mutex
-			lookup := NewOpaqueLookup(cache, &mu, WithOpaqueLog(func(format string, args ...any) {
+			lookup := NewOpaqueLookup(WithOpaqueLog(func(format string, args ...any) {
 				logged = append(logged, format)
 			}))
 			scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
@@ -481,8 +478,7 @@ func TestOpaqueLookupResolveNilCacheConcurrentRace(t *testing.T) {
 	hitID := codexhome.SourceID(home, opaqueRemoteRaw, legacy)
 	missID := codexhome.SourceID(home, "bbbbbbbb-0000-4000-8000-000000000000", legacy)
 
-	var mu sync.Mutex
-	lookup := NewOpaqueLookup(nil, &mu, WithOpaqueClock(func() time.Time { return now }))
+	lookup := NewOpaqueLookup(WithOpaqueClock(func() time.Time { return now }))
 	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
 
 	var wg sync.WaitGroup

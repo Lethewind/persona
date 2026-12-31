@@ -16,6 +16,7 @@ import (
 	light "github.com/nwverse/persona/server/internal/node/agentexec/light"
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/node/agentexec/t3code"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
@@ -39,7 +40,7 @@ func (n *Node) terminalModelQueueRow(s *proto.Session) {
 	if !n.modelQueuePane(s.SessionID, s.PaneID, s.Agent) {
 		return
 	}
-	isGuest, _, _, _, _ := n.guestSessionInfoFast(s.SessionID, s.Cwd)
+	isGuest, _, _, _, _ := n.guests(nil).Lookup(s.SessionID, s.Cwd, false)
 	runtimeextras.MarkTerminalModelQueue(s, isGuest)
 }
 
@@ -408,7 +409,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 		return proto.Resolution{Dismiss: true}, nil
 	}
 	if ix.Kind == proto.IxPlan {
-		if planGuest, _, _, _, _ := n.guestSessionInfo(ix.SessionID, cmp.Or(sessionCwd, ix.Cwd)); planGuest {
+		if planGuest, _, _, _, _ := n.guests(nil).Resolve(ix.SessionID, cmp.Or(sessionCwd, ix.Cwd)); planGuest {
 			h.clearPendingPlanMode(ix.SessionID)
 			return proto.Resolution{Dismiss: true}, nil
 		}
@@ -431,7 +432,7 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 		return res, err
 	}
 	if ix.Kind == proto.IxPlan && h.traits().plansHere && !h.isDaemon() && !strings.Contains(ix.SessionID, subagentSep) {
-		if isGuest, _, _, _, _ := n.guestSessionInfo(ix.SessionID, cmp.Or(sessionCwd, ix.Cwd)); isGuest {
+		if isGuest, _, _, _, _ := n.guests(nil).Resolve(ix.SessionID, cmp.Or(sessionCwd, ix.Cwd)); isGuest {
 			h.clearPendingPlanMode(ix.SessionID)
 			return proto.Resolution{Dismiss: true}, nil
 		}
@@ -445,9 +446,9 @@ func (n *Node) runtimeAsk(ctx context.Context, h *runtimeConn, params json.RawMe
 			}
 		}
 	}
-	isGuestCard, _, _, _, _ := n.guestSessionInfo(ix.SessionID, cmp.Or(sessionCwd, ix.Cwd))
+	isGuestCard, _, _, _, _ := n.guests(nil).Resolve(ix.SessionID, cmp.Or(sessionCwd, ix.Cwd))
 	if !isGuestCard && assistantSid != "" && assistantSid != ix.SessionID {
-		isGuestCard, _, _, _, _ = n.guestSessionInfo(assistantSid, cmp.Or(sessionCwd, ix.Cwd))
+		isGuestCard, _, _, _, _ = n.guests(nil).Resolve(assistantSid, cmp.Or(sessionCwd, ix.Cwd))
 	}
 	if isGuestCard {
 		res.Always = false
@@ -483,7 +484,7 @@ func (n *Node) agyPlanModeAllowed(id, mode string) bool {
 	if n.isReadonlyProtected(nil, id) {
 		return false
 	}
-	isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(id, "")
 	return nodekit.AgyPlanModeAllowed(id, mode, proto.PermissionModes, isGuest, n.state != nil && n.assistantOrigin(id) == originInbox)
 }
 
@@ -499,7 +500,7 @@ func (n *Node) applyAgyPlanApprovedMode(h *runtimeConn, id string, pending pendi
 	if !n.agyPlanModeAllowed(id, applied) {
 		return false
 	}
-	isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(id, "")
 	allowed, degraded := nodekit.AgyPlanApprovedTransition(pending.requested, applied, isGuest, n.state != nil && n.assistantOrigin(id) == originInbox)
 	if !allowed {
 		return false
@@ -588,7 +589,7 @@ func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interac
 	if err != nil {
 		return nil, true, err
 	}
-	isGuest, _, _, _, _ := n.guestSessionInfo(session, sessionCwd)
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(session, sessionCwd)
 	nonGuest := !isGuest
 	mode, _ := n.modesOf(session)
 	rowMode := runtimeextras.RowPermissionMode(hasRow, s)
@@ -596,7 +597,7 @@ func (n *Node) runtimeAssistantCommandGate(ctx context.Context, ix proto.Interac
 	res, handled := runtimeextras.CommandGateOutcomeResolution(
 		out.decision, string(ix.ContinueApprovalID), out.approvalID, out.reason, out.card, gateIx.ID,
 		out.pending, out.dismiss, out.userDenied, out.reasonCode, out.userNote,
-		out.editedText, original, nonGuest, editable, assistantWriteBoundaryReason,
+		out.editedText, original, nonGuest, editable, nodeassistant.WriteBoundaryReason,
 		mode, rowMode, isInbox, requestMode,
 		func(card proto.LarkLetThrough, edited string) error {
 			return n.applyLarkProxyEdit(ctx, cfg, session, card, call, edited)
@@ -617,7 +618,7 @@ func (n *Node) runtimeAlwaysKeys(h *runtimeConn, rt string, ix *proto.Interactio
 	h.mu.Unlock()
 	origin := n.assistantOrigin(assistantSid)
 	return runtimeextras.RuntimeAlwaysKeys(ix, rt, cursor.ECursorACPRuntimeID, assistantSid, origin, n.home, inSpace, isAsstSession, keepAlways, remoteCap, h.remoteAgent(), h.assistantEnvironment(), origin == originInbox, func(id, cwd string) bool {
-		isGuest, _, _, _, _ := n.guestSessionInfo(id, cwd)
+		isGuest, _, _, _, _ := n.guests(nil).Resolve(id, cwd)
 		return isGuest
 	}, n.isRemoteRuntimeSession, runtimeextras.IsTruncatedCommandNote, func(input json.RawMessage) string {
 		return runtimeextras.FileRuleScope(input, n.home, runtimeextras.IsTruncatedCommandNote, realPath)

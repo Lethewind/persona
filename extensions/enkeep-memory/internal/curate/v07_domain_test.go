@@ -174,3 +174,29 @@ func TestV07SinglePrimaryDomainNoWorkLifeSplit(t *testing.T) {
 		t.Fatalf("second entry on same (day,ref,quote) got domain=%q, want single primary domain %q", got, entry.Work)
 	}
 }
+
+func TestHubSpaceDomainPrecedenceAndOlderHubFallback(t *testing.T) {
+	obs := schema.Observation{Facet: string(entry.World), Type: "decision", Text: "Keep weekly planning notes structured."}
+	cases := []struct {
+		name        string
+		space       string
+		spaceDomain string
+		want        string
+	}{
+		{name: "hub resolved work overrides life-space slug", space: "life-space", spaceDomain: entry.Work, want: entry.Work},
+		{name: "hub resolved work overrides exact life slug", space: "life", spaceDomain: entry.Work, want: entry.Work},
+		{name: "explicit hub life domain wins on neutral slug", space: "team-ops", spaceDomain: entry.Life, want: entry.Life},
+		{name: "builtin health defaults to life", space: "health", spaceDomain: "", want: entry.Life},
+		{name: "older hub omitting space_domain keeps legacy life slug fallback", space: "life", spaceDomain: "", want: entry.Life},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			u := &Unit{Ref: "chats/persona-space-test"}
+			u.Meta.Space = tc.space
+			u.Meta.SpaceDomain = tc.spaceDomain
+			if got := inferObservationDomain(u, entry.World, entry.SessionDirectHuman, obs); got != tc.want {
+				t.Fatalf("inferObservationDomain(space=%q, space_domain=%q) = %q, want %q", tc.space, tc.spaceDomain, got, tc.want)
+			}
+		})
+	}
+}

@@ -229,12 +229,13 @@ type liveIndexStateDiff struct {
 // the background alongside RecallIndex. DocIDs are partitioned so [0..publicCount)
 // are non-private entries and [publicCount..totalDocs) are owner-private entries.
 type recallLiveInvertedIndex struct {
-	baseState   *store.State
-	snapSeq     uint64
-	deltaGen    uint64
-	buildGen    uint64
-	excluded    excludedContactSet
-	entityNames map[string][]string
+	baseState      *store.State
+	snapSeq        uint64
+	deltaGen       uint64
+	buildGen       uint64
+	spaceDomainsFP string
+	excluded       excludedContactSet
+	entityNames    map[string][]string
 
 	docs           []*entry.Entry
 	docFlags       []uint8
@@ -1064,7 +1065,18 @@ func buildRecallLiveIndexCtx(
 	excluded excludedContactSet,
 	snapSeq, deltaGen, buildGen uint64,
 ) *recallLiveInvertedIndex {
-	idx, _ := buildRecallLiveIndexCtxErr(ctx, st, entityNames, excluded, snapSeq, deltaGen, buildGen)
+	return buildRecallLiveIndexCtxWithSpaces(ctx, st, entityNames, excluded, nil, snapSeq, deltaGen, buildGen)
+}
+
+func buildRecallLiveIndexCtxWithSpaces(
+	ctx context.Context,
+	st *store.State,
+	entityNames map[string][]string,
+	excluded excludedContactSet,
+	spaceDomains map[string]string,
+	snapSeq, deltaGen, buildGen uint64,
+) *recallLiveInvertedIndex {
+	idx, _ := buildRecallLiveIndexCtxErrWithSpaces(ctx, st, entityNames, excluded, spaceDomains, snapSeq, deltaGen, buildGen)
 	return idx
 }
 
@@ -1075,16 +1087,28 @@ func buildRecallLiveIndexCtxErr(
 	excluded excludedContactSet,
 	snapSeq, deltaGen, buildGen uint64,
 ) (*recallLiveInvertedIndex, error) {
+	return buildRecallLiveIndexCtxErrWithSpaces(ctx, st, entityNames, excluded, nil, snapSeq, deltaGen, buildGen)
+}
+
+func buildRecallLiveIndexCtxErrWithSpaces(
+	ctx context.Context,
+	st *store.State,
+	entityNames map[string][]string,
+	excluded excludedContactSet,
+	spaceDomains map[string]string,
+	snapSeq, deltaGen, buildGen uint64,
+) (*recallLiveInvertedIndex, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, nil
 	}
 	idx := &recallLiveInvertedIndex{
-		baseState:   st,
-		snapSeq:     snapSeq,
-		deltaGen:    deltaGen,
-		buildGen:    buildGen,
-		excluded:    excluded,
-		entityNames: entityNames,
+		baseState:      st,
+		snapSeq:        snapSeq,
+		deltaGen:       deltaGen,
+		buildGen:       buildGen,
+		spaceDomainsFP: memsrc.SpaceDomainsFingerprint(spaceDomains),
+		excluded:       excluded,
+		entityNames:    entityNames,
 	}
 	if st == nil || len(st.Entries) == 0 {
 		return idx, nil
@@ -1102,7 +1126,7 @@ func buildRecallLiveIndexCtxErr(
 		if e != nil && len(e.Members) > 0 {
 			clusterEntries = append(clusterEntries, e)
 		}
-		cls, ok := liveEligibleEntryClass(st, e, entityNames, excluded, true)
+		cls, ok := liveEligibleEntryClassWithSpaces(st, e, entityNames, excluded, spaceDomains, true)
 		if !ok {
 			continue
 		}
@@ -1945,6 +1969,9 @@ func queryLiveRecallCandidatesWithIndex(
 
 	var suppressed map[uint32]struct{}
 	var deltaEntries []*entry.Entry
+	if inv != nil && inv.spaceDomainsFP != memsrc.SpaceDomainsFingerprint(in.SpaceDomains) {
+		inv = nil
+	}
 	if inv == nil {
 		if in.State != nil && len(in.State.Entries) > 0 {
 			deltaEntries = make([]*entry.Entry, 0, len(in.State.Entries))
@@ -2017,7 +2044,7 @@ func queryLiveRecallCandidatesWithIndex(
 		if i&255 == 0 && ctx != nil && ctx.Err() != nil {
 			return nil, nil
 		}
-		if !liveEligibleEntry(in.State, e, derived.entityNames, derived.excluded, allowLife) || req.ExitQuarantine.Has(e.ID) {
+		if !liveEligibleEntryWithSpaces(in.State, e, derived.entityNames, derived.excluded, in.SpaceDomains, allowLife) || req.ExitQuarantine.Has(e.ID) {
 			continue
 		}
 		totalDocs++
@@ -2366,7 +2393,7 @@ func queryLiveRecallCandidatesWithIndex(
 	seen := make(map[string]bool, topN+len(wantIDs))
 	if in.State != nil && topN > 0 {
 		for _, h := range winSlice {
-			src := recallSourceFromEntryWithLookup(in.State, h.e, derived.entityNames, derived.excluded)
+			src := recallSourceFromEntryWithLookupSpaces(in.State, h.e, derived.entityNames, derived.excluded, in.SpaceDomains)
 			if entryTombstoned(in.State, h.e, derived.excluded, in.Tombstones) {
 				src.Tombstoned = true
 			}

@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
@@ -205,16 +206,11 @@ func TestClaudeResumeKeepsInterveningChanges(t *testing.T) {
 		return n.state.StartClaude(id, func(string) string { return id }, at,
 			"claude", "/w", recordwire.TerminalExecution{Model: "claude"}, modelhttp.Source{}, recordwire.ClaudeStart{Readonly: true}, p)
 	}
-	bookWith := func(n *Node, model *recordwire.QueuedModel) *switchShare {
-		sh := n.switches()
-		sh.mu.Lock()
-		if sh.queuedModels == nil {
-			sh.queuedModels = map[string]*recordwire.QueuedModel{}
-		}
+	bookWith := func(n *Node, model *recordwire.QueuedModel) *modelpool.TerminalPicks {
+		sh := n.books().Picks()
 		if model != nil {
-			sh.queuedModels[id] = model
+			sh.Queue(id, model)
 		}
-		sh.mu.Unlock()
 		return sh
 	}
 
@@ -343,9 +339,7 @@ func TestClaudeResumeKeepsInterveningChanges(t *testing.T) {
 			sh := bookWith(n, a)
 			p := n.resumeSelection(id, record.PickClaim{})
 			b := pick(2*time.Second, "opus")
-			sh.mu.Lock()
-			sh.queuedModels[id] = b // book changes before the record lock is taken
-			sh.mu.Unlock()
+			sh.Queue(id, b) // book changes before the record lock is taken
 			var sent recordtest.Row
 			persistRow(n.state, &sent)
 			clear := startClaude(n, p)
@@ -356,23 +350,19 @@ func TestClaudeResumeKeepsInterveningChanges(t *testing.T) {
 			if got.PendingModel != nil {
 				t.Fatalf("the stored pick was written: %+v", got.PendingModel)
 			}
-			sh.mu.Lock()
-			mem := sh.queuedModels[id]
-			sh.mu.Unlock()
+			mem := sh.Queued(id)
 			if mem != b || mem.Error != "" {
 				t.Fatalf("the shared book kept %p, want the newer pointer %p", mem, b)
 			}
 			if clear {
-				n.finishResumePick(id, p)
+				n.books().Picks().SettleResume(id, p)
 			}
 		}},
 		{"waitingForRecordWrite/cancelled", func(t *testing.T) {
 			n, _ := testNode(t)
 			sh := bookWith(n, pick(time.Second, "opus"))
 			p := n.resumeSelection(id, record.PickClaim{})
-			sh.mu.Lock()
-			delete(sh.queuedModels, id) // book changes before the record lock is taken
-			sh.mu.Unlock()
+			sh.Queue(id, nil) // book changes before the record lock is taken
 			var sent recordtest.Row
 			persistRow(n.state, &sent)
 			startClaude(n, p)
@@ -380,9 +370,7 @@ func TestClaudeResumeKeepsInterveningChanges(t *testing.T) {
 			if !ok || got.PendingModel != nil {
 				t.Fatalf("cancellation not inherited: ok=%v model=%+v", ok, got.PendingModel)
 			}
-			sh.mu.Lock()
-			mem := sh.queuedModels[id]
-			sh.mu.Unlock()
+			mem := sh.Queued(id)
 			if mem != nil {
 				t.Fatalf("the cancelled memory pick stayed: %+v", mem)
 			}
@@ -402,10 +390,8 @@ func TestClaudeResumeKeepsInterveningChanges(t *testing.T) {
 			if !clear {
 				t.Fatal("the committed failed pick should report as clearable")
 			}
-			n.finishResumePick(id, p)
-			sh.mu.Lock()
-			left := sh.queuedModels[id]
-			sh.mu.Unlock()
+			n.books().Picks().SettleResume(id, p)
+			left := sh.Queued(id)
 			if left != nil {
 				t.Fatal("the settled memory pick was not removed")
 			}
@@ -428,16 +414,11 @@ func TestClaudeResumeKeepsInterveningChanges(t *testing.T) {
 			go func() { done <- startClaude(n, p) }()
 			<-committed
 			other, _ := testNode(t)
-			other.share.Store(n.switches())
-			sh := n.switches()
+			other.carriedBooks = n.books()
+			sh := n.books().Picks()
 			b := pick(2*time.Second, "opus")
-			other.putQueuedModel(id, b) // the other connection writes through the shared switch book
-			sh.mu.Lock()
-			if sh.modelRetries == nil {
-				sh.modelRetries = map[string]queuedModelRetry{}
-			}
-			sh.modelRetries[id] = queuedModelRetry{at: b.At, status: proto.StatusIdle}
-			sh.mu.Unlock()
+			other.switching().QueueModel(id, b) // the other connection writes through the shared switch book
+			sh.ObserveQueued(id, b.At, proto.StatusWorking)
 			close(release)
 			clear := <-done
 			if sent.PendingModel == nil || sent.PendingModel.Error == "" || sent.PendingModel.Model != "opus" {
@@ -449,12 +430,12 @@ func TestClaudeResumeKeepsInterveningChanges(t *testing.T) {
 			if !clear {
 				t.Fatal("the committed failed pick should report as clearable")
 			}
-			n.finishResumePick(id, p) // late cleanup must leave the newer instance and its retry
-			if sh.queuedModels[id] != b {
-				t.Fatalf("the newer memory pick was removed: %+v", sh.queuedModels[id])
+			n.books().Picks().SettleResume(id, p) // late cleanup must leave the newer instance and its retry
+			if sh.Queued(id) != b {
+				t.Fatalf("the newer memory pick was removed: %+v", sh.Queued(id))
 			}
-			if retry, ok := sh.modelRetries[id]; !ok || retry.at != b.At {
-				t.Fatalf("the newer retry was removed: %+v", sh.modelRetries[id])
+			if rested, _ := sh.ObserveQueued(id, b.At, proto.StatusIdle); !rested {
+				t.Fatal("the newer retry was removed: its last status is forgotten")
 			}
 		}},
 	}

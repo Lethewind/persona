@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -437,12 +438,15 @@ func TestAgyMetaCacheRejectsEscapingLogsLink(t *testing.T) {
 func codexDirBlockedBeforePollCache(n *Node, home string) bool {
 	n.codices.mu.Lock()
 	patterns := slices.Clone(n.codices.blockedDirs)
-	def, legacy := n.defaultCodexHomesLocked(nil)
+	def := canonicalCodexHome(n.codexHome(), n.home)
+	legacy := n.codices.config.LegacyHome
 	n.codices.mu.Unlock()
 	if len(patterns) == 0 {
 		return false
 	}
-	return n.codexDirBlockedBy(home, canonicalCodexHome(home, n.home), def, legacy, patterns, nil)
+	return codexhome.BlockedCanonical(n.home, home, canonicalCodexHome(home, n.home), def, legacy, patterns, func(raw string) string {
+		return canonicalCodexHome(raw, n.home)
+	})
 }
 
 func BenchmarkCodexPollDirectoryFilter(b *testing.B) {

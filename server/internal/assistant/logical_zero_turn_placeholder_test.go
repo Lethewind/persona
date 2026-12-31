@@ -59,7 +59,7 @@ func setupZeroTurnPlaceholderRig(t *testing.T, earlierFrozen int, missingMode st
 			t.Fatal(err)
 		}
 	}
-	req, _ := json.Marshal(logicalSwitchRequest{
+	req, _ := json.Marshal(convswitch.LogicalSwitchRequest{
 		OperationID:    "initial-switch",
 		ExpectedEpoch:  1,
 		MachineID:      "server",
@@ -131,7 +131,7 @@ func setupZeroTurnPlaceholderRig(t *testing.T, earlierFrozen int, missingMode st
 			if launcher == "claude" || launcher == "sub" {
 				engine = "claude"
 			}
-			return segmentTarget{Registered: true, Engine: engine, Prepare: true, SupervisionPolicy: true}, nil
+			return devicewire.SegmentTarget{Registered: true, Engine: engine, Prepare: true, SupervisionPolicy: true}, nil
 		case "assistant.segment.prepare":
 			rig.mu.Lock()
 			rig.prepared++
@@ -378,7 +378,7 @@ func TestZeroTurnPlaceholderSendSelfHealsAndDeliversFirstTurn(t *testing.T) {
 			t.Fatalf("conversation_send should report and keep a receiver-queued receipt for side-chat: reply %q, relay queue %+v", reply, q)
 		}
 		waitFor(t, "zero-turn placeholder self-heal delivery", func() bool {
-			rig.s.logicalSweep(ctx)
+			rig.s.logicalHistory().LogicalSweep(ctx)
 			return len(rig.sentTo("recovered-seg-1")) == 1
 		})
 		// The sweep delivers the first turn and then settles the switch in the same goroutine; the send returns
@@ -411,7 +411,7 @@ func TestZeroTurnPlaceholderSendSelfHealsAndDeliversFirstTurn(t *testing.T) {
 			t.Fatalf("direct session.send did not queue for self-heal: %s handled=%v err=%v", raw, handled, err)
 		}
 		waitFor(t, "direct session.send self-heal delivery", func() bool {
-			rig.s.logicalSweep(ctx)
+			rig.s.logicalHistory().LogicalSweep(ctx)
 			return len(rig.sentTo("recovered-seg-1")) == 1
 		})
 		delivered := rig.sentTo("recovered-seg-1")[0]
@@ -427,7 +427,7 @@ func TestZeroTurnPlaceholderSendSelfHealsAndDeliversFirstTurn(t *testing.T) {
 			t.Fatalf("queue under active switch: %s handled=%v err=%v", raw, handled, err)
 		}
 		waitFor(t, "rollback and delivery to intact source segment", func() bool {
-			rig.s.logicalSweep(ctx)
+			rig.s.logicalHistory().LogicalSweep(ctx)
 			return len(rig.sentTo("side-chat")) == 1
 		})
 		c, err := rig.d.LogicalConversation(ctx, "server", "side-chat")
@@ -506,7 +506,7 @@ func TestMissingTranscriptWithRealHistoryRemainsProtected(t *testing.T) {
 					case DeviceSessionsList:
 						return map[string]any{"sessions": []proto.Session{{SessionID: "main-chat", Cwd: "/home/u/.persona/assistant", Assistant: true, Rev: 100}}}, nil
 					case "assistant.segment.check":
-						return segmentTarget{Registered: true, Engine: "codex", Prepare: true, SupervisionPolicy: true}, nil
+						return devicewire.SegmentTarget{Registered: true, Engine: "codex", Prepare: true, SupervisionPolicy: true}, nil
 					case "assistant.segment.prepare":
 						return map[string]any{"session_id": "should-not-activate", "prepared": true}, nil
 					case DeviceSessionItems:
@@ -638,7 +638,7 @@ func TestMissingTranscriptWithRealHistoryRemainsProtected(t *testing.T) {
 			}
 
 			// 4. Switch must NOT freeze the corrupted segment at 0.
-			req, _ := json.Marshal(logicalSwitchRequest{OperationID: "unsafe-switch", ExpectedEpoch: origEpoch, MachineID: "server", Launcher: "claude"})
+			req, _ := json.Marshal(convswitch.LogicalSwitchRequest{OperationID: "unsafe-switch", ExpectedEpoch: origEpoch, MachineID: "server", Launcher: "claude"})
 			active, _ := afterSend.Active()
 			if err := rig.d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{
 				OperationID: "unsafe-switch", ExpectedEpoch: origEpoch, SourceSegment: active.ID, Request: req,
@@ -649,7 +649,7 @@ func TestMissingTranscriptWithRealHistoryRemainsProtected(t *testing.T) {
 				t.Fatal(err)
 			}
 			switching, _ := rig.d.LogicalConversation(ctx, "server", "side-chat")
-			if err := rig.s.advanceLogicalConversation(ctx, rig.d, switching); err == nil {
+			if err := rig.s.logicalHistory().AdvanceLogicalConversation(ctx, rig.d, switching); err == nil {
 				t.Fatal("advanceLogicalConversation froze corrupted real segment at 0")
 			}
 			finalConv, err := rig.d.LogicalConversation(ctx, "server", "side-chat")
@@ -688,7 +688,7 @@ func TestZeroTurnSlowListLagDoesNotRollbackOrTriggerRecovery(t *testing.T) {
 		rig.laggingList = true
 		rig.mu.Unlock()
 
-		req, _ := json.Marshal(logicalSwitchRequest{
+		req, _ := json.Marshal(convswitch.LogicalSwitchRequest{
 			OperationID:    "slow-list-switch",
 			ExpectedEpoch:  2,
 			MachineID:      "server",
@@ -710,7 +710,7 @@ func TestZeroTurnSlowListLagDoesNotRollbackOrTriggerRecovery(t *testing.T) {
 		}
 
 		waitFor(t, "delivery to prepared target despite lagging manager list", func() bool {
-			rig.s.logicalSweep(ctx)
+			rig.s.logicalHistory().LogicalSweep(ctx)
 			return len(rig.sentTo("recovered-seg-1")) == 1
 		})
 		// The sweep delivers the first turn and then accepts the switch in the same goroutine; the send returns
@@ -744,7 +744,7 @@ func TestZeroTurnSlowListLagDoesNotRollbackOrTriggerRecovery(t *testing.T) {
 			t.Fatalf("queue first turn: handled=%v err=%v", handled, err)
 		}
 		waitFor(t, "delivery to active target when probe times out", func() bool {
-			rig.s.logicalSweep(ctx)
+			rig.s.logicalHistory().LogicalSweep(ctx)
 			return len(rig.sentTo("prepared-zero-turn")) == 1
 		})
 		if rolledBack := rig.sentTo("side-chat"); len(rolledBack) != 0 {
@@ -766,7 +766,7 @@ func TestZeroTurnSlowListLagDoesNotRollbackOrTriggerRecovery(t *testing.T) {
 			t.Fatalf("conversation_send failed: %v", err)
 		}
 		waitFor(t, "delivery to healthy prepared-zero-turn without replacement", func() bool {
-			rig.s.logicalSweep(ctx)
+			rig.s.logicalHistory().LogicalSweep(ctx)
 			return len(rig.sentTo("prepared-zero-turn")) == 1
 		})
 		rig.mu.Lock()
@@ -860,7 +860,7 @@ func TestZeroTurnPreparedEmptyGenerationNeedsExplicitStateAndNoDelivery(t *testi
 			}
 			if tc.want {
 				zero := 0
-				if !rig.s.isZeroTurnEmptyTail(ctx, c, active, historyPage{History: page.History, ToSeq: &zero}, nil) {
+				if !rig.s.logicalHistory().IsZeroTurnEmptyTail(ctx, c, active, historyPage{History: page.History, ToSeq: &zero}, nil) {
 					t.Fatal("empty generation page refused despite prepared proof")
 				}
 			}
@@ -887,7 +887,7 @@ func TestZeroTurnPreparedEmptyHistoryRecoveryCarriesHandoffOnce(t *testing.T) {
 		t.Fatalf("send refused: %v %v", handled, err)
 	}
 	waitFor(t, "empty generation recovery first delivery", func() bool {
-		rig.s.logicalSweep(ctx)
+		rig.s.logicalHistory().LogicalSweep(ctx)
 		return len(rig.sentTo("recovered-seg-1")) == 1
 	})
 	conversationSwitchTestSettle(t, rig.s)

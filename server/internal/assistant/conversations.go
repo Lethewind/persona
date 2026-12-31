@@ -1257,7 +1257,7 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 		}
 		if c.Status == proto.StatusWorking || c.Starting {
 			marks = append(marks, "running")
-		} else if mark := s.conversationExecutionViewWith(ctx, c.MachineID, c.SessionID, c, false, pending, false).ListMark(); mark != "" {
+		} else if mark := s.logicalHistory().ConversationExecutionViewWith(ctx, c.MachineID, c.SessionID, c, false, pending, false).ListMark(); mark != "" {
 			marks = append(marks, mark)
 		}
 		if c.Archived {
@@ -1337,7 +1337,7 @@ func (s *Service) toolConversationRead(ctx context.Context, self string, args js
 		return "", err
 	}
 	head := fmt.Sprintf("「%s」 %s (%s)", conversationName(c, s.settings(ctx).Main), c.SessionID, stateNames[c.State]) +
-		s.conversationExecutionView(c.MachineID, c.SessionID, c, false).ReadHeaderSuffix(c.State)
+		s.logicalHistory().ConversationExecutionView(c.MachineID, c.SessionID, c, false).ReadHeaderSuffix(c.State)
 	return readTranscriptText(ctx, notice+head, s.logicalHistory().ReadLink(ctx, c.SessionID, a.Query), items, a.transcriptReadOptions) + segments, nil
 }
 func (s *Service) toolConversationRename(ctx context.Context, self string, args json.RawMessage) (string, error) {
@@ -1646,6 +1646,9 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if err != nil {
 		return "", err
 	}
+	if mode != keptwatch.WakeImmediate && s.handovers.HasOpen(self, c.SessionID, s.relayHandoverMarks) {
+		return "", keptwatch.ErrOpenHandover
+	}
 	ct := s.autonomyEngine().PropagateTaint(ctx, "", self, nil, a.Text, nil, "", false, time.Now())
 	if mode == keptwatch.WakeNever {
 		n, ok := s.keepRelayLater(c.SessionID, relayMsg{From: self, FromTitle: from, Tool: "conversation_send", Text: a.Text, At: time.Now().UTC(), NoWake: true, ContentTaint: ct})
@@ -1677,9 +1680,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if err != nil {
 		return "", err
 	}
-	fanoutChecked, fanoutAccepted := false, false
-	var fanoutPrev time.Time
-	var fanoutHadPrev bool
+	fanoutAccepted := false
 	fanoutAt := time.Now()
 	if quote == nil && (!cfg.UrgentRelay || !effectiveUrgent) {
 		admitted, prev, hadPrev := s.admitFanout(ctx, self, c.SessionID, fanoutAt)
@@ -1693,10 +1694,9 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 			s.publish(ctx)
 			return keptwatch.KeptAnswer(conversationName(c, cfg.Main), n, due.Sub(fanoutAt)), nil
 		}
-		fanoutChecked, fanoutPrev, fanoutHadPrev = true, prev, hadPrev
 		defer func() {
-			if fanoutChecked && !fanoutAccepted {
-				s.sendFanout.Restore(self, c.SessionID, fanoutPrev, fanoutHadPrev, fanoutAt)
+			if !fanoutAccepted {
+				s.sendFanout.Restore(self, c.SessionID, prev, hadPrev, fanoutAt)
 			}
 		}()
 	}

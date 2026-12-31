@@ -8,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { initI18n } from "../../../i18n";
 import enTaskWorkspace from "../locales/en/task-workspace.json";
 import { DirectionOkrSection } from "./DirectionOkrSection";
-import type { OkrBoard, OkrGuidanceStatus, OkrKeyResult } from "../api";
+import type { OkrBoard, OkrKeyResult } from "../api";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -159,27 +159,6 @@ function boardWithKeyResults(): OkrBoard {
   };
 }
 
-function guidanceFor(board: OkrBoard): OkrGuidanceStatus {
-  return {
-    direction_id: board.direction_id,
-    tenure_id: board.tenure_id,
-    state: "tracking",
-    revision: 1,
-    muted: false,
-    can_propose: true,
-    can_decide: false,
-    readiness: {
-      ready: true,
-      delivery_evidence: true,
-      baseline_evidence: true,
-      missing: [],
-      checked_at: NOW_ISO,
-    },
-    review: { cycle_id: board.cycle?.cycle.id, ready: false, achieved: false, metrics: [], checked_at: NOW_ISO },
-    summary: { ...board, generated_at: NOW_ISO },
-  };
-}
-
 describe("DirectionOkrSection key-result layout", () => {
   let host: HTMLDivElement;
   let root: Root;
@@ -212,7 +191,6 @@ describe("DirectionOkrSection key-result layout", () => {
   function mockBoard(board: OkrBoard) {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
-      if (url.includes("/guidance")) return json(guidanceFor(board));
       if (url.includes("/okr/directions/")) return json(board);
       return json({}, 404);
     });

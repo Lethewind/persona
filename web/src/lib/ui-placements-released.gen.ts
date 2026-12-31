@@ -1514,7 +1514,6 @@ export const WEB_UI_PLACEMENTS_RELEASED: Readonly<Record<string, Readonly<Partia
       count_rule: "none",
       entries: [
         { id: "module/task-workspace/direction-okr", visibility: "pinned" },
-        { id: "module/task-workspace/direction-okr-collection", visibility: "hidden" },
       ],
     },
     "web:regular": {
@@ -1523,7 +1522,6 @@ export const WEB_UI_PLACEMENTS_RELEASED: Readonly<Record<string, Readonly<Partia
       count_rule: "none",
       entries: [
         { id: "module/task-workspace/direction-okr", visibility: "pinned" },
-        { id: "module/task-workspace/direction-okr-collection", visibility: "hidden" },
       ],
     },
   },

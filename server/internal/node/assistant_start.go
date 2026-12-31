@@ -21,6 +21,8 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
+	"github.com/nwverse/persona/server/internal/node/assistant/tui"
 	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/secgate"
@@ -50,7 +52,7 @@ func (n *Node) claudeResumeFallback(id, configDir string, requireTranscript bool
 	if configDir == "" || !validID(id) {
 		return false
 	}
-	dir := n.assistantConfigPath(configDir)
+	dir := n.profiles().ConfigPath(configDir)
 	if n.sessionScope != nil {
 		return sessionScopeWithin(n.sessionScope.claude, filepath.Join(dir, "projects")) &&
 			nodekit.ClaudeProfileHasTranscript(dir, id, n.scopedTranscriptAllows)
@@ -89,14 +91,14 @@ func (n *Node) spawnAssistantWith(id, cwd, launcher string, resume, spare bool, 
 	}
 	defer done()
 	agent := n.agentOf(launcher)
-	if isGuest, isRoom, guestKind, guestTools, _ := n.guestSessionInfo(id, cwd); isGuest {
+	if isGuest, isRoom, guestKind, guestTools, _ := n.guests(nil).Resolve(id, cwd); isGuest {
 		if sessionassistant.CheckGuestToolsForKind(guestKind, guestTools) != nil {
 			if isRoom {
-				return nil, errRoomRecord
+				return nil, assistantguest.ErrRoomRecord
 			}
-			return nil, errGuestAgent
+			return nil, assistantguest.ErrAgent
 		}
-		if err := n.checkGuestCwd(isRoom, cwd); err != nil {
+		if err := n.guestPaths(nil).CheckCwd(isRoom, cwd); err != nil {
 			return nil, err
 		}
 		if agent != "claude" {
@@ -104,10 +106,10 @@ func (n *Node) spawnAssistantWith(id, cwd, launcher string, resume, spare bool, 
 			// that runs another agent by now it would get that agent's tools and the owner's setup. assistant.send
 			// refuses it before this; a compaction (assistant_compact.go) resumes a process that is not running
 			// through here alone.
-			return nil, errGuestAgent
+			return nil, assistantguest.ErrAgent
 		}
-	} else if (executionOption(options).Visitor || n.isVisitorSession(id)) && agent != "claude" {
-		n.logVisitorWithoutIsolation(id, cmp.Or(agent, launcher))
+	} else if (executionOption(options).Visitor || n.sessionFlags().Visitor(id)) && agent != "claude" {
+		n.logf("%s", nodekit.VisitorUnisolatedLog(id, cmp.Or(agent, launcher)))
 	}
 	if agent == traexAgent {
 		// The main-repo TRAE app-server launch is retired; active TRAE runs on the runtime/remote-driver extension.
@@ -133,13 +135,13 @@ func (n *Node) visitorMCPAndTools(id string) []string {
 // whole built-in tool set in place of the assistant's list. A guest, a supervision round and an Inbox conversation keep
 // theirs; the MCP servers, permission and deny rules are the same.
 func (n *Node) claudeAssistantMCPFlags(id, cwd string, toolSet string, inbox bool, mounts assistantwire.AssistantMCPMounts, direct bool) ([]string, bool) {
-	if isGuest, _, kind, guestTools, _ := n.guestSessionInfo(id, cwd); isGuest { // assistant_guest.go: nothing else of the below
+	if isGuest, _, kind, guestTools, _ := n.guests(nil).Resolve(id, cwd); isGuest { // assistant/guest: nothing else of the below
 		st, _ := n.state.Get(id)
 		return nodekit.GuestMCPFlags(n.bin, nodekit.AssistantMCPEnv(id, n.dir), kind,
-			meetingGuestDefaultBuiltinTools, meetingGuestWebReadBuiltinTools, guestTools,
-			sessionassistant.MeetingWebReadAllowed(kind, st.GuestWebRead()), kind == guestMeeting), false
+			sessionassistant.MeetingGuestDefaultBuiltinTools, sessionassistant.MeetingGuestWebReadBuiltinTools, guestTools,
+			sessionassistant.MeetingWebReadAllowed(kind, st.GuestWebRead()), kind == sessionassistant.GuestMeeting), false
 	}
-	if n.isVisitorSession(id) {
+	if n.sessionFlags().Visitor(id) {
 		return n.visitorMCPAndTools(id), false
 	}
 	inbox = toolSet == "" && inbox
@@ -173,9 +175,9 @@ func (n *Node) assistantCLICommand(shell, launcher, cwd string, itself bool, arg
 		env = osproc.PowerShellEnvironment(shell, env)
 		env = append(withoutEnv(env, []string{claude.PowerShellToolEnv}), claude.PowerShellToolEnv+"=1")
 	}
-	command := n.launcherCommandIn(launcher, envValue(env, "CLAUDE_CONFIG_DIR"), scriptPath)
+	command := n.profiles().LauncherCommand(launcher, envValue(env, "CLAUDE_CONFIG_DIR"), scriptPath)
 	if itself {
-		command = commandInProfile(localClaudeCommand(), envValue(env, "CLAUDE_CONFIG_DIR"), scriptPath)
+		command = nodeassistant.CommandInProfile(localClaudeCommand(), envValue(env, "CLAUDE_CONFIG_DIR"), scriptPath)
 	}
 	// Restore command gates after shell startup resets PATH. SessionStart does
 	// the same for Bash tool calls after Claude restores its shell snapshot.
@@ -214,10 +216,10 @@ func (n *Node) assistantCLICommand(shell, launcher, cwd string, itself bool, arg
 func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, round spawnRound, options ...modelExecution) (*nodeassistant.Process, error) {
 	if goos == "windows" {
 		home, _ := os.UserHomeDir()
-		cwd = claudeHomeStartDirectory(goos, "claude", cwd, home, n.assistantDirOf(".persona/assistant"))
+		cwd = claudeHomeStartDirectory(goos, "claude", cwd, home, assistantguest.AssistantDirOf(n.dir, n.home, ".persona/assistant"))
 	}
 	if round.anchor != "" {
-		isGuest, _, _, _, _ := n.guestSessionInfo(id, cwd)
+		isGuest, _, _, _, _ := n.guests(nil).Resolve(id, cwd)
 		if !resume || spare || isGuest {
 			return nil, errors.New("a supervision round resumes a Claude conversation")
 		}
@@ -240,9 +242,9 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 	if err := n.checkExternalAssistant(startCtx, id, launcher, execution, spare); err != nil {
 		return nil, err
 	}
-	isGuest, isRoom, guestKind, guestTools, _ := n.guestSessionInfo(id, cwd)
-	visitor := !isGuest && (execution.Visitor || n.isVisitorSession(id))
-	router := !isGuest && !visitor && (execution.IsRouter() || n.isRouterSession(id))
+	isGuest, isRoom, guestKind, guestTools, _ := n.guests(nil).Resolve(id, cwd)
+	visitor := !isGuest && (execution.Visitor || n.sessionFlags().Visitor(id))
+	router := !isGuest && !visitor && (execution.IsRouter() || n.sessionFlags().Router(id))
 	if visitor && (spare || round.anchor != "") {
 		return nil, nodekit.ErrVisitorWarm
 	}
@@ -250,16 +252,16 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 		return nil, refusal(assistantwire.CodeRouterRuntimeUnsupported, "router session cannot use a warm spare or supervision round", nil)
 	}
 	if visitor && proto.IsExternalLauncher(launcher) {
-		n.logVisitorWithoutIsolation(id, launcher)
+		n.logf("%s", nodekit.VisitorUnisolatedLog(id, launcher))
 	}
 	if isGuest {
 		if sessionassistant.CheckGuestToolsForKind(guestKind, guestTools) != nil {
 			if isRoom {
-				return nil, errRoomRecord // a meeting's room never runs with the assistant's tools
+				return nil, assistantguest.ErrRoomRecord // a meeting's room never runs with the assistant's tools
 			}
-			return nil, errGuestAgent
+			return nil, assistantguest.ErrAgent
 		}
-		if err := n.checkGuestCwd(isRoom, cwd); err != nil {
+		if err := n.guestPaths(nil).CheckCwd(isRoom, cwd); err != nil {
 			return nil, err
 		}
 	}
@@ -267,18 +269,18 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 		return nil, err
 	}
 	catalog := n.launchCatalog(startCtx, id, cwd, round.toolSet, isGuest, !isGuest && !visitor && !execution.TurnResumeToolsDisabled)
-	guest := isGuest // a guest, a meeting's room too (assistant_guest.go)
+	guest := isGuest // a guest, a meeting's room too (assistant/guest)
 	isolated := guest || visitor
 	var writePolicy proto.AssistantWriteBoundary
 	if !isolated {
-		writePolicy = n.launchWritePolicy(startCtx, id, execution)
+		writePolicy = n.writes().Launch(startCtx, id, execution.Execution)
 	}
-	execution.ConfigDir, err = n.assistantProfileSelection(context.Background(), id, launcher, execution.ConfigDir, resume)
+	execution.ConfigDir, err = n.selectProfile(context.Background(), id, launcher, execution.ConfigDir, resume)
 	if err != nil {
 		return nil, err
 	}
-	configDir := n.assistantConfigDir(launcher, execution.ConfigDir)
-	configPath := n.assistantConfigPath(execution.ConfigDir)
+	configDir := n.profiles().ConfigDir(launcher, execution.ConfigDir)
+	configPath := n.profiles().ConfigPath(execution.ConfigDir)
 	if isolated {
 		// Guests and visitors never load owner source settings; only create their private profile.
 		if err := os.MkdirAll(configPath, 0o700); err != nil {
@@ -348,11 +350,11 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 	if settingsErr != nil {
 		return nil, settingsErr
 	}
-	if n.guestKindOf(id) == guestMeeting && !guest {
-		return nil, errRoomRecord // a meeting's room never runs with the assistant's tools
+	if n.guests(nil).Kind(id) == sessionassistant.GuestMeeting && !guest {
+		return nil, assistantguest.ErrRoomRecord // a meeting's room never runs with the assistant's tools
 	}
-	if guest { // none of the owner's Claude Code setup (assistant_guest.go)
-		if settings, settingsErr = n.guestSettingsFile(id, cwd, configPath, settings, hooks == ""); settingsErr != nil {
+	if guest { // none of the owner's Claude Code setup (assistant/guest)
+		if settings, settingsErr = n.isolatedSettingsFile(id, cwd, configPath, settings, hooks == "", false); settingsErr != nil {
 			return nil, settingsErr
 		}
 		settings, settingsErr = n.sourceClaudeSettingsFor(startCtx, launcher, cwd, settings, configPath, sourceSession(assistantModelSource(execution), id), true)
@@ -361,7 +363,7 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 		}
 		args = append(args, sessionassistant.GuestSettingArgs()...)
 	} else if visitor { // none of the owner's Claude Code setup, CLAUDE.md, rules, or auto-memory
-		if settings, settingsErr = n.visitorSettingsFile(id, cwd, configPath, settings, hooks == ""); settingsErr != nil {
+		if settings, settingsErr = n.isolatedSettingsFile(id, cwd, configPath, settings, hooks == "", true); settingsErr != nil {
 			return nil, settingsErr
 		}
 		settings, settingsErr = n.sourceClaudeSettingsFor(startCtx, launcher, cwd, settings, configPath, sourceSession(assistantModelSource(execution), id), true)
@@ -379,7 +381,11 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 	var fixedEffort string
 	if !isolated && !proto.IsExternalLauncher(launcher) {
 		fixedEffort = n.fixedAssistantEffort(cwd, configPath, settings, compaction)
-		_, wanted := n.tuiStartModes(id, "", execution)
+		_, tuiSavedEffort := n.modesOf(id)
+		n.mu.Lock()
+		tuiRawEffort := n.settings.Effort(id)
+		n.mu.Unlock()
+		_, wanted := tui.StartModes("", tuiSavedEffort, tuiRawEffort, execution.Execution)
 		if err := nodeassistant.CheckFixedAssistantEffort(fixedEffort, wanted); err != nil {
 			return nil, err
 		}
@@ -440,7 +446,7 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 		startEnv = append(startEnv, toolSearchEnv+"="+toolSearch.env)
 	}
 	env := identity.Environment(withoutEnv(os.Environ(), []string{toolSearchEnv, categoriesEnv, categoriesFileEnv}), append(startEnv, compaction.env()...)...)
-	env = n.claudeProcessEnv(env, configDir)
+	env = n.profiles().ProcessEnv(env, configDir)
 	if cacheProxy != nil {
 		env = identity.Environment(env,
 			"ANTHROPIC_BASE_URL="+cacheProxy.BaseURL(),
@@ -488,7 +494,7 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 	if err != nil {
 		return nil, fmt.Errorf("prepare assistant MCP config: %w", err)
 	}
-	itself := resume && n.claudeItself(id, launcher)
+	itself := resume && n.profiles().ClaudeItself(id, launcher, n.transcriptPath(id))
 	if itself {
 		n.logger.Printf("assistant %s: started on the Agent SDK: resumes with claude itself in its recorded profile, not the claude launcher", short(id))
 	}
@@ -496,7 +502,7 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 	// Interactive Claude Code in place of claude -p when the setting asks for it (assistant_tui.go): the bridge gets
 	// both commands, and runs the print-mode one when the interactive one does not start. Not for an external
 	// launcher, whose adapter is the command.
-	var tui bool
+	var wantTUI bool
 	var promptSuggestions bool
 	// Only a conversation started with the boundary says so in its hooks (nodeclient.Request.WriteBoundary): never one
 	// that inherited the variable from the node's own environment.
@@ -513,24 +519,30 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 			return nil, err
 		}
 	} else {
-		tui, tuiNote = tuiWanted(execution, guest, spare, round, wantMode)
-		if n.claudePromptSuggestionsWanted(startCtx, launcher, procOrigin, isolated, router, spare, tui, round, execution) {
+		wantTUI, tuiNote = tui.Wanted(execution.Interactive, guest, spare, round.anchor, wantMode)
+		if n.claudePromptSuggestionsWanted(startCtx, launcher, procOrigin, isolated, router, spare, wantTUI, round, execution) {
 			args = append(args, "--prompt-suggestions")
 			promptSuggestions = true
 		}
 		cmd = n.assistantCLICommand(shell, launcher, cwd, itself, args, env)
-		if tui {
-			tuiMode, tuiEffort = n.tuiStartModes(id, wantMode, execution)
-			full := withStartModes(args, tuiMode, tuiEffort)
-			interactive := n.assistantCLICommand(shell, launcher, cwd, itself, tuiArgs(full), env)
-			inputJournal, inputLaunch = n.tuiInputPath(id), newUUID()
+		if wantTUI {
+			_, tuiSavedEffort := n.modesOf(id)
+			n.mu.Lock()
+			tuiRawEffort := n.settings.Effort(id)
+			n.mu.Unlock()
+			tuiMode, tuiEffort = tui.StartModes(wantMode, tuiSavedEffort, tuiRawEffort, execution.Execution)
+			full := tui.WithStartModes(args, tuiMode, tuiEffort)
+			interactive := n.assistantCLICommand(shell, launcher, cwd, itself, tui.Args(full), env)
+			inputJournal, inputLaunch = tui.InputPath(n.dir, id), newUUID()
 			printCmd := n.assistantCLICommand(shell, launcher, cwd, itself, full, env)
-			cmd, tuiLine = n.assistantTUICommand(tuiSpec{Session: id, Cwd: cwd, Resume: resume, AcceptBypass: tuiMode == proto.ModeBypass,
-				ConfigDirs: slices.Compact(append([]string{envValue(env, "CLAUDE_CONFIG_DIR")}, n.claudeDirsOwner().ConfigDirs()...)), SubmitConfirm: execution.TUISubmitConfirm,
-				InputJournal: inputJournal, InputLaunch: inputLaunch}, interactive, printCmd)
+			spec := tui.NewSpec(id, cwd,
+				slices.Compact(append([]string{envValue(env, "CLAUDE_CONFIG_DIR")}, n.claudeDirsOwner().ConfigDirs()...)),
+				resume, tuiMode == proto.ModeBypass, execution.TUISubmitConfirm,
+				inputJournal, inputLaunch)
+			cmd, tuiLine = tui.Command(n.bin, spec, interactive, printCmd)
 		}
 	}
-	cmd, err = n.confineClaudeStart(writePolicy, cwd, cmd)
+	cmd, err = n.writes().ConfineClaude(writePolicy, cwd, cmd, n.claudeDirsOwner().DefaultDir())
 	if err != nil {
 		return nil, err
 	}
@@ -550,7 +562,7 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 	// launcher environment/policy can override a flag. SyncSettings must
 	// receive its ACK before the user's first input, just as for live changes.
 	mode, effort := startMode, ""
-	if tui {
+	if wantTUI {
 		mode, effort = tuiMode, tuiEffort // its start flags: nothing to set by control request (Process.SyncSettings)
 	}
 	effects := assistantClaudeStart{n: n, spare: spare, isolated: isolated, router: router, main: execution.IsMain, inbox: execution.Origin == originInbox}
@@ -569,10 +581,10 @@ func (n *Node) startClaude(goos, id, cwd, launcher string, resume, spare bool, r
 		CompactIdleAt: compaction.idle(), DeclaredWindow: compaction.declared(), Endpoint: compaction.endpoint,
 		ToolSearchEnv: toolSearch.env, ToolSearchOff: toolSearch.forceOff,
 		Round: round.anchor != "" && !round.rewind, RequireInit: round.anchor != "", ToolSet: round.toolSet,
-		TUI: tui, TUINote: tuiNote, PromptSuggestions: promptSuggestions, InputJournal: inputJournal, InputLaunch: inputLaunch, ControlWait: n.controlWait, StartupWait: n.startupWait},
+		TUI: wantTUI, TUINote: tuiNote, PromptSuggestions: promptSuggestions, InputJournal: inputJournal, InputLaunch: inputLaunch, ControlWait: n.controlWait, StartupWait: n.startupWait},
 		processExecution.Execution, processExecution.opening, runner, effects).Resumes(resume).Through(cacheProxy).Says(tuiLine).
 		Holds(cleanupMCP, cleanupAdapter, releaseGates)
-	if local, managed := n.managed.Launcher(launcher); managed && local.Local && !tui {
+	if local, managed := n.managed.Launcher(launcher); managed && local.Local && !wantTUI {
 		var dir, note string
 		if !resume {
 			dir, note = n.localFirstTurnOf(startCtx, launcher, configDir)
@@ -664,7 +676,7 @@ func (n *Node) AssistantExited(p *nodeassistant.Process, waitErr error) {
 	o.emitLive(p, "")
 	o.notifySessions()
 	if p.StartedWith().TUI || p.StartedWith().Round { // a supervision round runs without the bridge that replays what waits
-		go o.recoverTUIInputs(o.firstPromptParent, id)
+		go o.tuiOwner().Recover(o.firstPromptParent, o.firstPromptParent, o.serveCtx, id)
 	}
 }
 

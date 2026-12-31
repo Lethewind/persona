@@ -71,7 +71,7 @@ func TestRequestedModelIsTheLatestPickInTheApp(t *testing.T) {
 		t.Fatalf("after a pick: requested %v, model %q", row.RequestedModel, row.Model)
 	}
 	// a launcher switch to its default drops the pick: the start record (the new launcher's) says it again
-	n.noteSwitchedModel("agent", proto.PendingSwitch{Launcher: "other"})
+	switchConnection{n}.NoteSwitchedModel("agent", proto.PendingSwitch{Launcher: "other"})
 	recordtest.Put(n.state, "agent", recordtest.Row{Launcher: "other"})
 	row = proto.Session{SessionID: "agent"}
 	n.decorateState(&row, true)

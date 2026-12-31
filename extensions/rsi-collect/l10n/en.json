@@ -41,6 +41,10 @@
     "bucket_uploader": {
       "title": "Bucket uploader",
       "description": "Enter a trusted executable path or a command with {src} for the sanitized folder and {dst} for the bucket directory and bundle key. Keep credentials in the uploader."
+    },
+    "oncall_auto": {
+      "title": "Collect new On-Call rounds",
+      "description": "Check the case store every minute for new On-Call rounds. Manual scheduling disables automatic uploads."
     }
   }
 }

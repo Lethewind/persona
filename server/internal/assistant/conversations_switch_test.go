@@ -7,6 +7,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -17,15 +27,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/convswitch"
-	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // These tests deliberately use only the existing service, database and fake-hub
@@ -209,7 +210,7 @@ func TestConversationSwitchesIsolatedHubDemo(t *testing.T) {
 		t.Helper()
 		var report conversationSwitchTestReport
 		waitFor(t, "isolated hub batch "+id, func() bool {
-			r.s.logicalSweep(context.Background())
+			r.s.logicalHistory().LogicalSweep(context.Background())
 			code, raw := call(http.MethodGet, "/api/v1/assistant/conversation-switches/"+id, "")
 			report = conversationSwitchTestDecode(t, code, raw)
 			return conversationSwitchTestItemFor(t, report, "fresh-chat").Outcome == "switched"
@@ -310,7 +311,7 @@ func TestConversationSwitchesRefuseIndependentChanges(t *testing.T) {
 			t.Fatalf("independent single switch: %d %s", code, raw)
 		}
 		waitFor(t, "the independent switch to activate", func() bool {
-			r.s.logicalSweep(context.Background())
+			r.s.logicalHistory().LogicalSweep(context.Background())
 			c, err := r.d.LogicalConversation(context.Background(), "server", "fresh-chat")
 			return err == nil && c != nil && c.Switch != nil && c.Switch.OperationID == "independent-operation" && c.Switch.Phase == "active"
 		})
@@ -367,7 +368,7 @@ func TestConversationSwitchesRefuseIndependentChanges(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for sweepCtx.Err() == nil {
-				r.s.logicalSweep(sweepCtx)
+				r.s.logicalHistory().LogicalSweep(sweepCtx)
 			}
 		}()
 		defer func() {
@@ -612,11 +613,11 @@ func TestConversationSwitchRestoreUsesRecordedItemMachine(t *testing.T) {
 func conversationSwitchTestLimit(t *testing.T, s *Service, limit time.Duration) {
 	t.Helper()
 	conversationSwitchTestSettle(t, s)
-	old := logicalSwitchPrepareLimit
-	logicalSwitchPrepareLimit = limit
+	old := logicalhistory.SwitchPrepareLimit
+	logicalhistory.SwitchPrepareLimit = limit
 	t.Cleanup(func() {
 		conversationSwitchTestSettle(t, s)
-		logicalSwitchPrepareLimit = old
+		logicalhistory.SwitchPrepareLimit = old
 	})
 }
 
@@ -647,7 +648,7 @@ func conversationSwitchTestWaitSwitch(t *testing.T, r *conversationSwitchTestRig
 	t.Helper()
 	var op *db.ConversationSwitch
 	waitFor(t, "operation "+phase+" with "+want, func() bool {
-		r.s.logicalSweep(context.Background())
+		r.s.logicalHistory().LogicalSweep(context.Background())
 		var err error
 		op, err = r.d.ConversationSwitch(context.Background(), item.Machine, item.ConversationID, item.OperationID)
 		return err == nil && op != nil && op.Phase == phase && strings.Contains(op.Error, want)
@@ -700,7 +701,7 @@ func TestConversationSwitchReceiptRetriesAfterDisconnect(t *testing.T) {
 			r.f.answerNode("assistant.segment.receipt", func(string, json.RawMessage) (any, error) { return nil, tt.err })
 			var op *db.ConversationSwitch
 			waitFor(t, "failed receipt check to be recorded", func() bool {
-				r.s.logicalSweep(t.Context())
+				r.s.logicalHistory().LogicalSweep(t.Context())
 				var err error
 				op, err = r.d.ConversationSwitch(t.Context(), item.Machine, item.ConversationID, item.OperationID)
 				return err == nil && op != nil && (op.Phase == "rejected" || op.Error == tt.err.Error())
@@ -748,7 +749,7 @@ func TestConversationSwitchUnknownReceiptEndsRefusedWithItsReason(t *testing.T) 
 	op := conversationSwitchTestWaitSwitch(t, r, item, "in_doubt", "fake receipt unavailable")
 	created := op.CreatedAt
 	for range 3 {
-		r.s.logicalSweep(context.Background())
+		r.s.logicalHistory().LogicalSweep(context.Background())
 		conversationSwitchTestSettle(t, r.s)
 	}
 	if report := conversationSwitchTestStatus(t, r.s, started.BatchID); conversationSwitchTestItemFor(t, report, "fresh-chat").Outcome != "switching" {
@@ -802,7 +803,7 @@ func TestConversationSwitchPastItsLimitRollsBackAndTellsTheMainConversation(t *t
 	conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"fresh-chat": "refused"})
 	conversationSwitchTestOnSource(t, r, item, 1)
 	for range 3 {
-		r.s.logicalSweep(context.Background())
+		r.s.logicalHistory().LogicalSweep(context.Background())
 		conversationSwitchTestSettle(t, r.s)
 	}
 	for _, conversation := range []string{"main-chat", "fresh-chat"} {
@@ -816,11 +817,11 @@ func TestConversationSwitchPastItsLimitRollsBackAndTellsTheMainConversation(t *t
 
 // The default limit is minutes, not the half hour a stuck switch used to keep its conversation unreachable for.
 func TestConversationSwitchPrepareLimitIsMinutes(t *testing.T) {
-	if logicalSwitchPrepareLimit > 10*time.Minute || logicalSwitchPrepareLimit < time.Minute {
-		t.Fatalf("prepare limit %s", logicalSwitchPrepareLimit)
+	if logicalhistory.SwitchPrepareLimit > 10*time.Minute || logicalhistory.SwitchPrepareLimit < time.Minute {
+		t.Fatalf("prepare limit %s", logicalhistory.SwitchPrepareLimit)
 	}
-	if logicalSummaryTimeout > time.Minute || logicalSummaryTimeout*4 > logicalSwitchPrepareLimit {
-		t.Fatalf("summary timeout %s must leave the switch room within its limit %s", logicalSummaryTimeout, logicalSwitchPrepareLimit)
+	if logicalhistory.SummaryTimeout > time.Minute || logicalhistory.SummaryTimeout*4 > logicalhistory.SwitchPrepareLimit {
+		t.Fatalf("summary timeout %s must leave the switch room within its limit %s", logicalhistory.SummaryTimeout, logicalhistory.SwitchPrepareLimit)
 	}
 }
 
@@ -841,7 +842,7 @@ func TestConversationSwitchPreparedTargetEndsAndIsClosed(t *testing.T) {
 	}
 	conversationSwitchTestOnSource(t, r, item, 2)
 	waitFor(t, "the abandoned target to close", func() bool {
-		r.s.logicalSweep(context.Background())
+		r.s.logicalHistory().LogicalSweep(context.Background())
 		for _, call := range conversationSwitchTestAllCalls(r) {
 			if call.Method == "session.close" && strings.Contains(string(call.Params), "prepared-chat-1") {
 				return true
@@ -911,7 +912,7 @@ func TestConversationSwitchRestoreLeavesASwitchThatActivated(t *testing.T) {
 			return map[string]any{"session_id": "late-chat", "prepared": true}, nil
 		})
 		waitFor(t, "the switch to activate", func() bool {
-			r.s.logicalSweep(context.Background())
+			r.s.logicalHistory().LogicalSweep(context.Background())
 			c, err := r.d.LogicalConversation(context.Background(), item.Machine, item.ConversationID)
 			return err == nil && c != nil && c.Epoch == item.ExpectedEpoch+1
 		})
@@ -996,7 +997,7 @@ func TestConversationSwitchCancelDuringRetireLeavesTheSourceUsable(t *testing.T)
 	r := newConversationSwitchTestRig(t)
 	hold := conversationSwitchTestHoldOn(r, "assistant.segment.retire")
 	started, item := conversationSwitchTestStart(t, r)
-	go r.s.logicalSweep(context.Background())
+	go r.s.logicalHistory().LogicalSweep(context.Background())
 	select {
 	case <-hold.entered:
 	case <-time.After(5 * time.Second):
@@ -1148,7 +1149,7 @@ func TestConversationSwitchBatchLeavesPoolAvailable(t *testing.T) {
 	swept := make(chan struct{})
 	go func() {
 		defer close(swept)
-		r.s.logicalSweep(ctx)
+		r.s.logicalHistory().LogicalSweep(ctx)
 	}()
 	defer func() {
 		cancel()
@@ -1211,7 +1212,7 @@ func TestConversationSwitchCancelWhileWaitingForPreparation(t *testing.T) {
 					t.Fatalf("preparation claim: won=%t, err=%v", won, err)
 				}
 			}
-			r.s.logicalSweep(ctx)
+			r.s.logicalHistory().LogicalSweep(ctx)
 			defer func() {
 				cancel()
 				conversationSwitchTestSettle(t, r.s)
@@ -1232,7 +1233,7 @@ func TestConversationSwitchCancelWhileWaitingForPreparation(t *testing.T) {
 			if err != nil || len(candidates) != 1 || candidates[0].SessionID != "late-candidate" || candidates[0].OperationID != item.OperationID {
 				t.Fatalf("late preparation was not retained for cleanup: %+v, %v", candidates, err)
 			}
-			r.s.logicalSweep(ctx)
+			r.s.logicalHistory().LogicalSweep(ctx)
 			candidates, err = r.d.ConversationPreparedCandidates(ctx)
 			if err != nil || len(candidates) != 0 {
 				t.Fatalf("abandoned candidate was not cleaned up: %+v, %v", candidates, err)
@@ -1264,7 +1265,7 @@ func TestConversationSwitchAgyResumeOrHandoff(t *testing.T) {
 				if err := json.Unmarshal(raw, &p); err != nil {
 					return nil, err
 				}
-				result := segmentTarget{Registered: true, Prepare: true, Engine: "agy|runtime:agy", SupervisionPolicy: true}
+				result := devicewire.SegmentTarget{Registered: true, Prepare: true, Engine: "agy|runtime:agy", SupervisionPolicy: true}
 				if p["resume_session"] == "fresh-chat" && p["launcher"] == "agy-wrapper" {
 					checked.Store(true)
 					if loaded {

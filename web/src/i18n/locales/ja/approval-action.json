@@ -50,6 +50,11 @@
   "message_preview_truncated": "メッセージ本文が不完全なため、許可できません。完全な内容を再度用意してください。",
   "message_preview_missing": "メッセージ本文が受信されていないため、許可できません。",
   "message_preview_subject": "件名",
+  "message_preview_reply": "返信",
   "message_preview_attachments": "添付ファイル",
-  "message_preview_no_body": "本文はなく、件名と添付ファイルのみ送信されます。"
+  "message_preview_no_body": "本文はなく、件名と添付ファイルのみ送信されます。",
+  "message_preview_truncated_meta": "プレビューは切り詰められました（{reason}）。全文は {original} 文字です。",
+  "message_preview_truncated_meta_unknown_length": "プレビューは切り詰められました（{reason}）。全文の文字数は不明です。",
+  "message_preview_truncated_editable": "編集後の本文が送信されます。",
+  "message_preview_truncated_reason_unknown": "文字数制限"
 }

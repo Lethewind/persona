@@ -4,12 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"strings"
-	"sync"
-	"testing"
-	"time"
-
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
@@ -31,7 +25,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/maincompact"
 	"github.com/nwverse/persona/server/internal/assistant/memorydream"
 	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/modruntime"
 	"github.com/nwverse/persona/server/internal/assistant/notifygate"
 	"github.com/nwverse/persona/server/internal/assistant/notifylog"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
@@ -43,26 +36,26 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/secrets"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
-	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
-	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/tonecards"
 	"github.com/nwverse/persona/server/internal/assistant/topics"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistant/workouts"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/wireids"
 	"github.com/nwverse/persona/server/internal/workflowbudget"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 )
 
 // Models collaborator ports (DirectionPort, ConversationPolicyPort, WorkflowBudgetPort) are explicit compile-time
@@ -1201,207 +1194,6 @@ func TestAllNonFrozenConstructorsFailFast(t *testing.T) {
 		}, func(p LarkAgentModelPorts) { NewLarkAgentModel(nonNilBase, p) })
 		if NewLarkAgentModel(nonNilBase, full) == nil {
 			t.Fatal("NewLarkAgentModel returned nil")
-		}
-	})
-
-	t.Run("NewLogicalHistory", func(t *testing.T) {
-		var setMachine string
-		full := LogicalHistoryPorts{
-			CachedFeed:            func(string, []proto.FeedID) []assistantwire.FeedItem { return nil },
-			Canonical:             func(m string) string { return m },
-			ConversationAvailable: func(context.Context, string, string) error { return nil },
-			Handoff:               func(string, []prompts.HandoffTurn, bool) (json.RawMessage, error) { return nil, nil },
-			HiddenFromExtension:   func(context.Context, string) bool { return false },
-			HistoryAnswer: func(context.Context, string, string, json.RawMessage) (json.RawMessage, bool, error) {
-				return nil, false, nil
-			},
-			HistoryRewound: func(string, string) {},
-			Hub:            func() ports.Hub { return nil },
-			IsMain:         func(context.Context, string, string) bool { return false },
-			ListedSession:  func(context.Context, string, string) (proto.Session, bool) { return proto.Session{}, false },
-			LogicalChanged: func() {},
-			LogicalConversation: func(context.Context, ports.LogicalConversationStore, string, string) (*db.LogicalConversation, error) {
-				return nil, nil
-			},
-			LogicalRewind: func(context.Context, string, devicewire.NodeCall) (json.RawMessage, bool, error) {
-				return nil, false, nil
-			},
-			MissingTranscript:        func(error) bool { return false },
-			PhysicalDevices:          func() ports.Devices { return nil },
-			PresentFeed:              func(context.Context, []assistantwire.FeedItem) {},
-			RawFeed:                  func(context.Context, string, time.Time) ([]assistantwire.FeedItem, error) { return nil, nil },
-			ReadPhysical:             func(context.Context, string, string, any) (json.RawMessage, error) { return nil, nil },
-			Refusal:                  func(context.Context, string) error { return nil },
-			SupersedeQuotes:          func(context.Context, string, []string) {},
-			Supervises:               func(context.Context, string) bool { return false },
-			UnwrittenSegmentReadable: func(context.Context, *db.LogicalConversation, logwire.Segment) bool { return false },
-			DeviceLayer:              func() ports.Devices { return nil },
-			Epoch:                    func() string { return "e1" },
-			PhysicalSameMachine:      func(a, b string) bool { return a == b },
-			PhysicalAliases:          func(m string) []string { return []string{m} },
-			PhysicalLogicalIndex: func(map[[2]string]*db.LogicalConversation, string, string) (*db.LogicalConversation, error) {
-				return nil, nil
-			},
-			LogicalCall: func(context.Context, string, string, json.RawMessage) (json.RawMessage, bool, error) {
-				return nil, false, nil
-			},
-			LogicalCaller: func(context.Context, string, string) (string, string, *db.LogicalConversation, error) {
-				return "", "", nil, nil
-			},
-			NodeRequest:      func(context.Context, string, string, json.RawMessage) (any, bool, error) { return nil, false, nil },
-			NodeAnswer:       func(context.Context, string, string, json.RawMessage) (any, bool, error) { return nil, false, nil },
-			NodeEvent:        func(string, string, json.RawMessage) bool { return false },
-			Tool:             func(context.Context, assistantwire.ToolCall) proto.ToolResult { return proto.ToolResult{} },
-			ModuleRuntime:    func() *modruntime.Runtime { return nil },
-			Models:           func() *models.Component { return nil },
-			WakeSchedule:     func() {},
-			ActiveSupervisor: func(context.Context, string) (supervisionstore.Record, bool) { return supervisionstore.Record{}, false },
-			SupervisionRoleOf: func(context.Context, string) supervisionrole.Role {
-				var zero supervisionrole.Role
-				return zero
-			},
-			SupervisionRuntimeRefusal: func(context.Context, string) error { return nil },
-			ElicitationReachable:      func(proto.Interaction) bool { return false },
-			PendingInteractions:       func() []proto.Interaction { return nil },
-			SettingsMachineID:         func(context.Context) string { return "m1" },
-			SegmentsEnabled:           func(context.Context) bool { return true },
-			GuestOf:                   func(context.Context, string, string) ([]string, bool, error) { return nil, false, nil },
-			Followed:                  func(string, string) bool { return false },
-			MachinePhysicallyOffline:  func(context.Context, string) bool { return false },
-			ReadNotedSpaces:           func(context.Context, []string) (map[string]string, error) { return nil, nil },
-			TrackStrictness:           func(context.Context, string) int { return 0 },
-			DirectionClearFacts:       func(context.Context, string) (bool, bool, bool) { return false, false, false },
-			LogicalTargetCheck:        func(context.Context, string, string) (bool, string, error) { return false, "", nil },
-			UnlistedSessionMissing:    func(context.Context, string, string, bool) bool { return false },
-			FleetInteraction:          func(string) (proto.Interaction, bool, bool, bool) { return proto.Interaction{}, false, false, false },
-			FleetInteractionLive:      func(string) bool { return false },
-			PersistentOwnerProposal:   func(proto.Interaction) bool { return false },
-			ReservedCardError:         func(proto.Interaction) error { return nil },
-			BusError:                  func(err error) error { return err },
-			ConversationInputHandoff: func(context.Context, ports.LogicalSwitchStore, *db.LogicalConversation, string) (json.RawMessage, error) {
-				return nil, nil
-			},
-			RelayReleaseUnstartedTurn: func(string, string) {},
-			QueuedFor:                 func(string) int { return 0 },
-			DrainIfIdle:               func(context.Context, string, string) {},
-			DrainLogicalInput:         func(context.Context, ports.LogicalSwitchStore, *db.LogicalConversation) error { return nil },
-			WakeRelaysFor:             func(string, string) {},
-			AdoptLogicalSwitchSource: func(context.Context, ports.LogicalConversationStore, string, string, proto.Session, bool, bool) (*db.LogicalConversation, error) {
-				return nil, nil
-			},
-			AdvanceLogicalSwitch: func(context.Context, ports.LogicalSwitchStore, *db.LogicalConversation, *logicalhistory.DirectionClearIntent) error {
-				return nil
-			},
-			AfterLogicalSwitchCancel:    func(context.Context, ports.LogicalSwitchStore, string, string) {},
-			ExpireLogicalSwitch:         func(context.Context, ports.LogicalSwitchStore, *db.LogicalConversation, time.Time) bool { return false },
-			LogicalSwitchTail:           func(context.Context, *db.LogicalConversation, logwire.Segment) (int, error) { return 0, nil },
-			LogicalSwitchRejectedNotice: func(context.Context, *db.LogicalConversation, *db.ConversationSwitch, string) {},
-			HistoryWake:                 func() {},
-			HistorySignal:               func(string, string, json.RawMessage) {},
-			PublishSoon:                 func() {},
-			AppendFeedItem: func(context.Context, string, bool, string, string, string, any, time.Time) (assistantwire.FeedItem, bool, error) {
-				return assistantwire.FeedItem{}, false, nil
-			},
-			SetSessions:          func(m string, _ []proto.Session) { setMachine = m },
-			SetSessionsFromNode:  func(string, []proto.Session, logicalhistory.Projection) {},
-			InOrder:              func(func()) {},
-			ForgetSearchRefusals: func() {},
-			PhysicalCall: func(context.Context, logicalhistory.PhysicalBasis, int64, *logicalhistory.HeldLease, string, string, any) (json.RawMessage, error) {
-				return nil, nil
-			},
-			Now: time.Now,
-		}
-		assertMissingPortPanic(t, "Base", func() { NewLogicalHistory(nil, nonNilRoutes, full) })
-		assertMissingPortPanic(t, "Routes", func() { NewLogicalHistory(nonNilBase, nil, full) })
-		assertRequiredPorts(t, full, []portDrop[LogicalHistoryPorts]{
-			{"CachedFeed", func(p *LogicalHistoryPorts) { p.CachedFeed = nil }},
-			{"Canonical", func(p *LogicalHistoryPorts) { p.Canonical = nil }},
-			{"ConversationAvailable", func(p *LogicalHistoryPorts) { p.ConversationAvailable = nil }},
-			{"Handoff", func(p *LogicalHistoryPorts) { p.Handoff = nil }},
-			{"HiddenFromExtension", func(p *LogicalHistoryPorts) { p.HiddenFromExtension = nil }},
-			{"HistoryAnswer", func(p *LogicalHistoryPorts) { p.HistoryAnswer = nil }},
-			{"HistoryRewound", func(p *LogicalHistoryPorts) { p.HistoryRewound = nil }},
-			{"Hub", func(p *LogicalHistoryPorts) { p.Hub = nil }},
-			{"IsMain", func(p *LogicalHistoryPorts) { p.IsMain = nil }},
-			{"ListedSession", func(p *LogicalHistoryPorts) { p.ListedSession = nil }},
-			{"LogicalChanged", func(p *LogicalHistoryPorts) { p.LogicalChanged = nil }},
-			{"LogicalConversation", func(p *LogicalHistoryPorts) { p.LogicalConversation = nil }},
-			{"LogicalRewind", func(p *LogicalHistoryPorts) { p.LogicalRewind = nil }},
-			{"MissingTranscript", func(p *LogicalHistoryPorts) { p.MissingTranscript = nil }},
-			{"PhysicalDevices", func(p *LogicalHistoryPorts) { p.PhysicalDevices = nil }},
-			{"PresentFeed", func(p *LogicalHistoryPorts) { p.PresentFeed = nil }},
-			{"RawFeed", func(p *LogicalHistoryPorts) { p.RawFeed = nil }},
-			{"ReadPhysical", func(p *LogicalHistoryPorts) { p.ReadPhysical = nil }},
-			{"Refusal", func(p *LogicalHistoryPorts) { p.Refusal = nil }},
-			{"SupersedeQuotes", func(p *LogicalHistoryPorts) { p.SupersedeQuotes = nil }},
-			{"Supervises", func(p *LogicalHistoryPorts) { p.Supervises = nil }},
-			{"UnwrittenSegmentReadable", func(p *LogicalHistoryPorts) { p.UnwrittenSegmentReadable = nil }},
-			{"DeviceLayer", func(p *LogicalHistoryPorts) { p.DeviceLayer = nil }},
-			{"Epoch", func(p *LogicalHistoryPorts) { p.Epoch = nil }},
-			{"PhysicalSameMachine", func(p *LogicalHistoryPorts) { p.PhysicalSameMachine = nil }},
-			{"PhysicalAliases", func(p *LogicalHistoryPorts) { p.PhysicalAliases = nil }},
-			{"PhysicalLogicalIndex", func(p *LogicalHistoryPorts) { p.PhysicalLogicalIndex = nil }},
-			{"LogicalCall", func(p *LogicalHistoryPorts) { p.LogicalCall = nil }},
-			{"LogicalCaller", func(p *LogicalHistoryPorts) { p.LogicalCaller = nil }},
-			{"NodeRequest", func(p *LogicalHistoryPorts) { p.NodeRequest = nil }},
-			{"NodeAnswer", func(p *LogicalHistoryPorts) { p.NodeAnswer = nil }},
-			{"NodeEvent", func(p *LogicalHistoryPorts) { p.NodeEvent = nil }},
-			{"Tool", func(p *LogicalHistoryPorts) { p.Tool = nil }},
-			{"ModuleRuntime", func(p *LogicalHistoryPorts) { p.ModuleRuntime = nil }},
-			{"Models", func(p *LogicalHistoryPorts) { p.Models = nil }},
-			{"WakeSchedule", func(p *LogicalHistoryPorts) { p.WakeSchedule = nil }},
-			{"ActiveSupervisor", func(p *LogicalHistoryPorts) { p.ActiveSupervisor = nil }},
-			{"SupervisionRoleOf", func(p *LogicalHistoryPorts) { p.SupervisionRoleOf = nil }},
-			{"SupervisionRuntimeRefusal", func(p *LogicalHistoryPorts) { p.SupervisionRuntimeRefusal = nil }},
-			{"ElicitationReachable", func(p *LogicalHistoryPorts) { p.ElicitationReachable = nil }},
-			{"PendingInteractions", func(p *LogicalHistoryPorts) { p.PendingInteractions = nil }},
-			{"SettingsMachineID", func(p *LogicalHistoryPorts) { p.SettingsMachineID = nil }},
-			{"SegmentsEnabled", func(p *LogicalHistoryPorts) { p.SegmentsEnabled = nil }},
-			{"GuestOf", func(p *LogicalHistoryPorts) { p.GuestOf = nil }},
-			{"Followed", func(p *LogicalHistoryPorts) { p.Followed = nil }},
-			{"MachinePhysicallyOffline", func(p *LogicalHistoryPorts) { p.MachinePhysicallyOffline = nil }},
-			{"ReadNotedSpaces", func(p *LogicalHistoryPorts) { p.ReadNotedSpaces = nil }},
-			{"TrackStrictness", func(p *LogicalHistoryPorts) { p.TrackStrictness = nil }},
-			{"DirectionClearFacts", func(p *LogicalHistoryPorts) { p.DirectionClearFacts = nil }},
-			{"LogicalTargetCheck", func(p *LogicalHistoryPorts) { p.LogicalTargetCheck = nil }},
-			{"UnlistedSessionMissing", func(p *LogicalHistoryPorts) { p.UnlistedSessionMissing = nil }},
-			{"FleetInteraction", func(p *LogicalHistoryPorts) { p.FleetInteraction = nil }},
-			{"FleetInteractionLive", func(p *LogicalHistoryPorts) { p.FleetInteractionLive = nil }},
-			{"PersistentOwnerProposal", func(p *LogicalHistoryPorts) { p.PersistentOwnerProposal = nil }},
-			{"ReservedCardError", func(p *LogicalHistoryPorts) { p.ReservedCardError = nil }},
-			{"BusError", func(p *LogicalHistoryPorts) { p.BusError = nil }},
-			{"ConversationInputHandoff", func(p *LogicalHistoryPorts) { p.ConversationInputHandoff = nil }},
-			{"RelayReleaseUnstartedTurn", func(p *LogicalHistoryPorts) { p.RelayReleaseUnstartedTurn = nil }},
-			{"QueuedFor", func(p *LogicalHistoryPorts) { p.QueuedFor = nil }},
-			{"DrainIfIdle", func(p *LogicalHistoryPorts) { p.DrainIfIdle = nil }},
-			{"DrainLogicalInput", func(p *LogicalHistoryPorts) { p.DrainLogicalInput = nil }},
-			{"WakeRelaysFor", func(p *LogicalHistoryPorts) { p.WakeRelaysFor = nil }},
-			{"AdoptLogicalSwitchSource", func(p *LogicalHistoryPorts) { p.AdoptLogicalSwitchSource = nil }},
-			{"AdvanceLogicalSwitch", func(p *LogicalHistoryPorts) { p.AdvanceLogicalSwitch = nil }},
-			{"AfterLogicalSwitchCancel", func(p *LogicalHistoryPorts) { p.AfterLogicalSwitchCancel = nil }},
-			{"ExpireLogicalSwitch", func(p *LogicalHistoryPorts) { p.ExpireLogicalSwitch = nil }},
-			{"LogicalSwitchTail", func(p *LogicalHistoryPorts) { p.LogicalSwitchTail = nil }},
-			{"LogicalSwitchRejectedNotice", func(p *LogicalHistoryPorts) { p.LogicalSwitchRejectedNotice = nil }},
-			{"HistoryWake", func(p *LogicalHistoryPorts) { p.HistoryWake = nil }},
-			{"HistorySignal", func(p *LogicalHistoryPorts) { p.HistorySignal = nil }},
-			{"PublishSoon", func(p *LogicalHistoryPorts) { p.PublishSoon = nil }},
-			{"AppendFeedItem", func(p *LogicalHistoryPorts) { p.AppendFeedItem = nil }},
-			{"SetSessions", func(p *LogicalHistoryPorts) { p.SetSessions = nil }},
-			{"InOrder", func(p *LogicalHistoryPorts) { p.InOrder = nil }},
-			{"ForgetSearchRefusals", func(p *LogicalHistoryPorts) { p.ForgetSearchRefusals = nil }},
-			{"PhysicalCall", func(p *LogicalHistoryPorts) { p.PhysicalCall = nil }},
-			{"Now", func(p *LogicalHistoryPorts) { p.Now = nil }},
-		}, func(p LogicalHistoryPorts) { NewLogicalHistory(nonNilBase, nonNilRoutes, p) })
-		// Verify SetSessionsFromNode is optional and falls back to SetSessions when omitted.
-		noNodeSetter := full
-		noNodeSetter.SetSessionsFromNode = nil
-		if NewLogicalHistory(nonNilBase, nonNilRoutes, noNodeSetter) == nil {
-			t.Fatal("NewLogicalHistory returned nil without optional SetSessionsFromNode")
-		}
-		h := logicalHistoryHost{Base: nonNilBase, Routes: nonNilRoutes, logicalHistoryPorts: noNodeSetter}
-		h.SetSessionsFromNode("m-fallback", nil, logicalhistory.Projection{})
-		if setMachine != "m-fallback" {
-			t.Fatalf("SetSessionsFromNode fallback saw %q, want m-fallback", setMachine)
 		}
 	})
 

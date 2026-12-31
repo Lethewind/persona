@@ -663,15 +663,26 @@ func catchWritePanic(err *error) {
 	}
 }
 
+// Only a transport that opts into interruption and supports scoped deadlines
+// can bound a cancel on the wire without closing an otherwise healthy stream.
+type ownedDeadlineWriter interface {
+	InterruptWrite()
+	SetWriteDeadline(time.Time) error
+}
+
 // Leave the writer occupied until the physical operation and its hooks return.
 func (p *Peer) writeCallLine(ctx context.Context, b []byte, label frameLabel, group *writeGroup) (<-chan error, error) {
 	done := make(chan error, 1)
 	var mu sync.Mutex
 	var started bool
+	var interrupted ownedDeadlineWriter
 	go func() {
 		var err error
 		defer func() {
 			mu.Lock()
+			if interrupted != nil {
+				_ = interrupted.SetWriteDeadline(time.Time{})
+			}
 			p.releasePlain(group, len(b))
 			done <- err
 			mu.Unlock()
@@ -708,7 +719,14 @@ func (p *Peer) writeCallLine(ctx context.Context, b []byte, label frameLabel, gr
 	if !p.isClosed() {
 		// Only the transport owner knows whether interrupting one write preserves the connection.
 		if owned, ok := p.w.(interface{ InterruptWrite() }); ok {
+			interrupted, _ = owned.(ownedDeadlineWriter)
 			owned.InterruptWrite()
+			// A partial write may close the peer before the interrupt returns.
+			// The caller still needs the cancellation that caused it.
+			if p.isClosed() {
+				return done, droppedWith(cause)
+			}
+			return done, cause
 		}
 	}
 	return done, p.incompleteWrite(cause)
@@ -754,6 +772,16 @@ func (p *Peer) filteredLine(b []byte) []byte {
 }
 
 func (p *Peer) writePlain(ctx context.Context, b, line []byte, label frameLabel, markZero bool) (bool, error) {
+	if delivery, ok := ctx.(cancelGraceContext); ok {
+		if deadline, bounded := delivery.Deadline(); bounded {
+			if w, ok := p.w.(ownedDeadlineWriter); ok {
+				if err := w.SetWriteDeadline(deadline); err != nil {
+					return false, NotSent(err)
+				}
+				defer w.SetWriteDeadline(time.Time{})
+			}
+		}
+	}
 	n, err := p.w.Write(line)
 	if err == nil && n != len(line) {
 		err = io.ErrShortWrite
@@ -902,7 +930,13 @@ func (p *Peer) sendCancel(id string, writing <-chan error, sent chan<- time.Time
 		close(done)
 		return done
 	}
-	ctx, stop := context.WithCancel(context.Background())
+	var ctx context.Context
+	var stop context.CancelFunc
+	if _, ok := p.w.(ownedDeadlineWriter); ok && !p.Framed() {
+		ctx, stop = context.WithTimeout(context.Background(), time.Second)
+	} else {
+		ctx, stop = context.WithCancel(context.Background())
+	}
 	if p.canceling == nil {
 		p.canceling = make(map[string]context.CancelFunc)
 	}
@@ -919,9 +953,7 @@ func (p *Peer) sendCancel(id string, writing <-chan error, sent chan<- time.Time
 				return
 			}
 		}
-		if sent != nil {
-			ctx = cancelGraceContext{ctx, sent}
-		}
+		ctx = cancelGraceContext{ctx, sent}
 		params, _ := Marshal(cancellation{MessageID(id)})
 		cancel := message{Event: cancelEvent, Params: params}
 		for delay := 10 * time.Millisecond; p.beforeWrite(ctx) == nil; delay = min(2*delay, 250*time.Millisecond) {
@@ -943,7 +975,7 @@ type cancelGraceContext struct {
 }
 
 func runLineWritten(ctx context.Context, hook func([]byte), b []byte) {
-	if c, ok := ctx.(cancelGraceContext); ok {
+	if c, ok := ctx.(cancelGraceContext); ok && c.sent != nil {
 		c.sent <- time.Now() // start grace at the wire boundary, before calling user code
 	}
 	hook(b)

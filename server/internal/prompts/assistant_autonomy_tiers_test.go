@@ -14,7 +14,7 @@ var tierConfirmClauses = []string{
 	"需要用户澄清或作出没有专用流程的决定时，用 `ask_user`。",
 	"模型推断、无人值守或跨轮弹确认卡；",
 	"先查证、起草，再请用户确认。",
-	"填 `owner_step`（money/outward），等用户点「开始」。",
+	"对外填 `owner_step: outward`，等用户点「开始」；`money`、`irreversible` 须点「开始」。",
 }
 
 // Text only the autonomous tier renders.
@@ -26,7 +26,7 @@ var tierAutonomousClauses = []string{
 	"全托管下只为物理解锁、登录或仅用户知道的信息用 `ask_user`。",
 	"由全托管闸门免卡建并记审计",
 	"再自行办结并汇报结果。",
-	"全托管下按策略开工并记审计。",
+	"对外填 `owner_step: outward`，全托管按策略开工记审计；`money`、`irreversible` 须点「开始」。",
 }
 
 func tierClaudeMD(tier, lang string, workGuide bool) string {

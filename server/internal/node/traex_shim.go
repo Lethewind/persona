@@ -2,6 +2,8 @@ package node
 
 import (
 	"context"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"os"
 	"os/exec"
 	"runtime"
@@ -66,7 +68,7 @@ type traexState struct {
 	at     time.Time
 }
 
-func traexThreadMap(threads map[string]codexAppThread) map[string]traex.Thread {
+func traexThreadMap(threads map[string]appdb.Thread) map[string]traex.Thread {
 	out := make(map[string]traex.Thread, len(threads))
 	for id, t := range threads {
 		out[id] = traex.Thread{ID: t.ID, Source: t.Source, Cwd: t.Cwd}
@@ -85,7 +87,7 @@ func (n *Node) traexOwnerDeps() traex.OwnerDeps {
 			m := metaOf(h, p)
 			return traex.Meta{Root: m.root, Cwd: m.cwd, Sub: m.sub}
 		},
-		Paginated: codexHistoryDBPath(home) != "",
+		Paginated: codexhistory.HistoryDBPath(home, codexNumberedDBGlob) != "",
 	}
 }
 

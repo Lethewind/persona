@@ -135,7 +135,8 @@ def list_entries(data):
 RATCHETS = (
     Ratchet("sleep", "fixed time.Sleep calls in Go tests", ["scripts/ci/sleep_baseline.json"],
             [PYTHON, "scripts/ci/sleep_ratchet.py", "--update"], timeout=300),
-    Ratchet("web-font", "hard-coded px font sizes in web/src", ["scripts/ci/web_font_baseline.json"],
+    Ratchet("web-font", "hard-coded px font sizes in web/src, and those under 11 px or in rem",
+            ["scripts/ci/web_font_baseline.json", "scripts/ci/web_font_strict_baseline.json"],
             [PYTHON, "scripts/ci/web_font_ratchet.py", "--update"], timeout=300),
     Ratchet("web-tokens", "hex colors, arbitrary radii, shadows and motion past the web tokens",
             ["scripts/ci/web_token_baseline.json"],

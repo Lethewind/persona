@@ -62,14 +62,11 @@ func (n *Node) applyHubModules(features []string) {
 	}
 }
 
+func screenLinksOn() bool { return screenport.On(nodeModules()) }
+
 // screenLinks are the screen-share module's sessions (screenport), nil when this build has none or the hub switched
 // the module off: a live screen is then the plain relayed stream, as in a build without it.
-func (n *Node) screenLinks() screenport.Links {
-	if n.links == nil || !screenport.On(nodeModules()) {
-		return nil
-	}
-	return n.links
-}
+func (n *Node) screenLinks() screenport.Links { return n.links.Active(screenLinksOn()) }
 
 func (n *Node) screenSession(pair string) screenport.Session {
 	if links := n.screenLinks(); links != nil {
@@ -78,13 +75,7 @@ func (n *Node) screenSession(pair string) screenport.Session {
 	return nil
 }
 
-func (n *Node) endScreenLinks() {
-	n.linksMu.Lock()
-	defer n.linksMu.Unlock()
-	if n.links != nil {
-		n.links.EndAll()
-	}
-}
+func (n *Node) endScreenLinks() { n.links.EndAll() }
 
 // nodeScreenHost adapts the live Node to screenport.Host for the screen-share module's per-node service. Every method
 // reads n lazily: n.streams is created when the node starts serving, after New builds the media service.

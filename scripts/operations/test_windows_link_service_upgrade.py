@@ -124,6 +124,37 @@ class WindowsLinkServiceUpgradeTests(unittest.TestCase):
                 upg.MAX_C_DRIVE_BACKUP_BYTES + 1,
                 allow_c_drive_backup=True,
             )
+
+    def test_console_service_target_can_be_repaired_with_convert_gui(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="win-link-repair-") as tmp:
+            root = Path(tmp)
+            target = root / "persona-link-service.exe"
+            candidate = root / "persona-link.exe"
+            target.write_bytes(upg.build_synthetic_pe(b"broken-cui-service", subsystem=upg.PE_SUBSYSTEM_CONSOLE))
+            candidate.write_bytes(upg.build_synthetic_pe(b"new-link", subsystem=upg.PE_SUBSYSTEM_CONSOLE))
+            status_path = root / "link.status.json"
+            status_path.write_text(json.dumps({
+                "state": "connected", "node": "online", "pid": 42,
+                "updated_at": "2026-12-31T00:00:00Z",
+            }), encoding="utf-8")
+            gui_info = upg.convert_console_to_gui_pe(candidate, root / "candidate-gui.exe")
+            sim = upg.SimulatedServiceController(target, status_path, {
+                gui_info.sha256: {
+                    "job_limit_flags": upg.REQUIRED_JOB_LIMIT_FLAGS,
+                    "reconnect_after_polls": 1,
+                },
+            })
+            report = upg.perform_upgrade(
+                target,
+                candidate,
+                root / "backups",
+                status_path,
+                sim,
+                convert_gui=True,
+                allow_c_drive_backup=True,
+            )
+            self.assertEqual(report.outcome, "upgraded")
+            self.assertEqual(upg.inspect_pe(target).subsystem, upg.PE_SUBSYSTEM_GUI)
         # Non-C: backups within binary cap pass.
         upg.validate_backup_dir_safety(Path("E:\\temp\\persona-backup"), 16 * 1024 * 1024, allow_c_drive_backup=False)
 

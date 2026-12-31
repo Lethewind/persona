@@ -179,7 +179,7 @@ func (n *Node) setCodexSettings(ctx context.Context, id string, c *codexRemote, 
 		return false, nodeassistant.CodexPermissionUnavailable(ctx)
 	}
 	t = live
-	if err := n.switchingRefusal(id); err != nil {
+	if err := n.switching().Refusal(id); err != nil {
 		return false, err
 	}
 	meta := n.metaOf(id)

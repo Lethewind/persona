@@ -204,7 +204,7 @@ func TestFoldGrantRevokedForGuest(t *testing.T) {
 	fh.mu.Unlock()
 	n.foldGrants.Grant(foldHookAgentSession, "todo_list")
 	recordtest.Put(n.state, foldHookAgentSession, recordtest.Row{GuestKind: "guest", Guest: []string{"todo_list"}})
-	if guest, _, _, _, _ := n.guestSessionInfo(foldHookAgentSession, ""); !guest || n.isAssistantSession(foldHookAgentSession) {
+	if guest, _, _, _, _ := n.guests(nil).Resolve(foldHookAgentSession, ""); !guest || n.isAssistantSession(foldHookAgentSession) {
 		t.Fatal("expected a restricted Agent session")
 	}
 	req := foldHookInput(t, foldHookAgentSession, "mcp__persona__"+compat.FoldCallTool,

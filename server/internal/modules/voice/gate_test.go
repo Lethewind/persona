@@ -104,6 +104,7 @@ func TestGateClosesWhenTheModelTakesTheAnswerIn(t *testing.T) {
 // it went at once).
 func TestEndlessVoiceDoesNotHoldTheAnswer(t *testing.T) {
 	setVar(t, &answerHoldMost, time.Second)
+	setVar(t, &userQuiet, 1200*time.Millisecond) // over answerHoldMost: no late frame lets the answer go
 	hub := newFakeHub(t)
 	up := delegatingUpstream(t)
 	pl := testPlugin(t, liveProvider(up), hub.server(t))
@@ -664,8 +665,8 @@ func TestNoUserVoiceStillRefused(t *testing.T) {
 	}{
 		{
 			name:     "quiet room",
-			speech:   time.Second,
-			echoTail: 800 * time.Millisecond,
+			speech:   300 * time.Millisecond,
+			echoTail: 100 * time.Millisecond,
 			sound: func(_ *testing.T, _ *lateCaptionUpstream, a *app, speech time.Duration) {
 				time.Sleep(speech + echoTail + 200*time.Millisecond)
 				a.sound(time.Second, 100)

@@ -21,13 +21,13 @@ func testSwitchStopped(c proto.Session) bool {
 func staticState(sess proto.Session, hasSess bool, liveRow proto.Session, isStopped, listed bool, queued int, listErr error) func(context.Context) ContinuedStopState {
 	return func(context.Context) ContinuedStopState {
 		return ContinuedStopState{
-			Session:   sess,
-			HasSess:   hasSess,
-			LiveRow:   liveRow,
-			IsStopped: isStopped,
-			Listed:    listed,
-			Queued:    queued,
-			ListErr:   listErr,
+			session:   sess,
+			hasSess:   hasSess,
+			liveRow:   liveRow,
+			isStopped: isStopped,
+			listed:    listed,
+			queued:    queued,
+			listErr:   listErr,
 		}
 	}
 }
@@ -70,8 +70,8 @@ func TestStopContinuedTaskAgentCancelledExecutionProof(t *testing.T) {
 				func(context.Context) ContinuedStopState {
 					stateReads++
 					return ContinuedStopState{
-						Session: proto.Session{MachineID: "box", SessionID: "agent01", Agent: "codex"},
-						HasSess: true,
+						session: proto.Session{MachineID: "box", SessionID: "agent01", Agent: "codex"},
+						hasSess: true,
 					}
 				},
 				func(proto.Session) bool { return false },
@@ -188,11 +188,11 @@ func TestStopContinuedTaskAgentCancelledExecutionProof(t *testing.T) {
 			func(context.Context) ContinuedStopState {
 				row, stopped, listed := StopPresenceRow(list, "agent01", testSwitchStopped)
 				return ContinuedStopState{
-					Session:   proto.Session{MachineID: "box", SessionID: "agent01", Agent: "codex"},
-					HasSess:   true,
-					LiveRow:   row,
-					IsStopped: stopped,
-					Listed:    listed,
+					session:   proto.Session{MachineID: "box", SessionID: "agent01", Agent: "codex"},
+					hasSess:   true,
+					liveRow:   row,
+					isStopped: stopped,
+					listed:    listed,
 				}
 			},
 			func(proto.Session) bool { return false },
@@ -242,11 +242,11 @@ func TestStopContinuedTaskAgentCancelledExecutionProof(t *testing.T) {
 			func(context.Context) ContinuedStopState {
 				row, stopped, listed := StopPresenceRow(list, "agent01", testSwitchStopped)
 				return ContinuedStopState{
-					Session:   proto.Session{MachineID: "box", SessionID: "agent01", Agent: "codex"},
-					HasSess:   true,
-					LiveRow:   row,
-					IsStopped: stopped,
-					Listed:    listed,
+					session:   proto.Session{MachineID: "box", SessionID: "agent01", Agent: "codex"},
+					hasSess:   true,
+					liveRow:   row,
+					isStopped: stopped,
+					listed:    listed,
 				}
 			},
 			func(proto.Session) bool { return false },
@@ -290,7 +290,7 @@ func TestStopContinuedTaskAgentCancelledExecutionProof(t *testing.T) {
 			{
 				name: "queued work after confirmed_stopped",
 				mutate: func(st *ContinuedStopState, _ *bool) {
-					st.Queued = 1
+					st.queued = 1
 				},
 				wantStop:    1,
 				wantErrPart: "cannot stop agent",
@@ -299,7 +299,7 @@ func TestStopContinuedTaskAgentCancelledExecutionProof(t *testing.T) {
 				name:     "queued work after confirmed_missing",
 				probeErr: &rpc.Error{Code: proto.CodeNotFound, Data: json.RawMessage(`{"confirmed_missing":true}`)},
 				mutate: func(st *ContinuedStopState, _ *bool) {
-					st.Queued = 1
+					st.queued = 1
 				},
 				wantStop:    1,
 				wantErrPart: "cannot stop agent",
@@ -307,7 +307,7 @@ func TestStopContinuedTaskAgentCancelledExecutionProof(t *testing.T) {
 			{
 				name: "list error on post-probe recheck",
 				mutate: func(st *ContinuedStopState, _ *bool) {
-					st.ListErr = errors.New("list rpc failed")
+					st.listErr = errors.New("list rpc failed")
 				},
 				wantStop:    0,
 				wantErrPart: "list rpc failed",
@@ -315,8 +315,8 @@ func TestStopContinuedTaskAgentCancelledExecutionProof(t *testing.T) {
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				state := ContinuedStopState{
-					Session: proto.Session{MachineID: "box", SessionID: "agent01", Agent: "codex"},
-					HasSess: true,
+					session: proto.Session{MachineID: "box", SessionID: "agent01", Agent: "codex"},
+					hasSess: true,
 				}
 				var hasApproval bool
 				var stopCalls, endCardCalls int
@@ -680,13 +680,13 @@ func TestStopContinuedTaskAgentCancelledProperties(t *testing.T) {
 			}
 			row, isStopped, isListed := StopPresenceRow(curList, "agent01", testSwitchStopped)
 			return ContinuedStopState{
-				Session:   curSess,
-				HasSess:   true,
-				LiveRow:   row,
-				IsStopped: isStopped,
-				Listed:    isListed,
-				Queued:    curQueued,
-				ListErr:   curListErr,
+				session:   curSess,
+				hasSess:   true,
+				liveRow:   row,
+				isStopped: isStopped,
+				listed:    isListed,
+				queued:    curQueued,
+				listErr:   curListErr,
 			}
 		}
 

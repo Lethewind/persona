@@ -181,7 +181,7 @@ export const ExtensionOfferResultRow = forwardRef<
           </Pill>
         </span>
         {subtitle && (
-          <span className={cx("mt-0.5 block truncate text-submeta", offer.problem ? "text-orange" : "text-ink-3")}>
+          <span className={cx("mt-0.5 block truncate text-label", offer.problem ? "text-orange" : "text-ink-3")}>
             {subtitle}
           </span>
         )}

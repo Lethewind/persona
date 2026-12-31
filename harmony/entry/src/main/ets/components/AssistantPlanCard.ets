@@ -1192,9 +1192,18 @@ export function planSubtaskContent(sub: RowStepsSubtask, stateLabel: string, env
 export struct AssistantPlanOutline {
   @Require @Param entry: TaskTrayRow;
   @Require @Param steps: RowStepsModel;
+  @Param avatarAligned: boolean = false;
   @BuilderParam subtaskButton: (sub: RowStepsSubtask) => void;
   @BuilderParam openTaskButton: (entry: TaskTrayRow) => void;
   @Local environment: NativeEnvironment = nativeEnvironment;
+
+  private stepLeftInset(): number {
+    return this.avatarAligned ? 36 : 22;
+  }
+
+  private bodyLeftInset(): number {
+    return this.avatarAligned ? 56 : 42;
+  }
 
   private checklistStatusWord(status: RowStepsChecklistStatus): string {
     switch (status) {
@@ -1268,7 +1277,7 @@ export struct AssistantPlanOutline {
           }
         }
         .width('100%')
-        .padding({ left: 22, right: 12, top: 4, bottom: 4 })
+        .padding({ left: this.stepLeftInset(), right: 12, top: 4, bottom: 4 })
         .accessibilityGroup(true)
         .accessibilityText(item.text + ' · ' + this.checklistStatusWord(item.status))
         .id('action-tray.plan-step.' + entry.id + '.' + String(idx))
@@ -1291,7 +1300,7 @@ export struct AssistantPlanOutline {
             .layoutWeight(1)
         }
         .width('100%')
-        .padding({ left: 42, right: Tokens.page, top: 4, bottom: 4 })
+        .padding({ left: this.bodyLeftInset(), right: Tokens.page, top: 4, bottom: 4 })
         .accessibilityGroup(true)
         .id('action-tray.original.' + entry.id)
       }

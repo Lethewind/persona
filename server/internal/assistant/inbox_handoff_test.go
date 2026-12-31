@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -787,13 +788,13 @@ func TestGoldenInboxHandoff(t *testing.T) {
 }
 
 // handoffCards are the write-back cards in conversation sid's feed, oldest first.
-func handoffCards(t *testing.T, h *inboxHub, sid string) []handoffCard {
+func handoffCards(t *testing.T, h *inboxHub, sid string) []assist.HandoffCard {
 	t.Helper()
 	items, err := h.Service.feedItems(context.Background(), sid, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var out []handoffCard
+	var out []assist.HandoffCard
 	for _, it := range items {
 		if it.Kind != feedInboxSuggestion {
 			continue
@@ -801,7 +802,7 @@ func handoffCards(t *testing.T, h *inboxHub, sid string) []handoffCard {
 		if it.Ref != "lark:f1:100" {
 			t.Fatalf("a card about %q", it.Ref)
 		}
-		var c handoffCard
+		var c assist.HandoffCard
 		if err := json.Unmarshal(it.Body, &c); err != nil {
 			t.Fatal(err)
 		}

@@ -150,7 +150,6 @@ func secondaryPageRegionDecls() []regionDecl {
 			id: "core/tasks.direction-okr", domain: "secondary", countRule: CountRuleNone,
 			entries: []entryDecl{
 				webEntry("module/task-workspace/direction-okr", pinned),
-				webEntry("module/task-workspace/direction-okr-collection", hidden),
 			},
 		},
 		{

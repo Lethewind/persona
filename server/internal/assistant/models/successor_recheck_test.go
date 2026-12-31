@@ -373,3 +373,79 @@ func TestSuccessorResolvedStart(t *testing.T) {
 		})
 	}
 }
+
+func newEndpointRecheckRig(t *testing.T) *successorRecheckRig {
+	t.Helper()
+	r := newSuccessorRecheckRig(t, "")
+	putLaunchers(t, r.c,
+		StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "relay-claude", Agent: "claude", Channel: "relay", BaseURL: "https://gw.example"}, Share: "all"},
+		StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "relay-codex", Agent: "codex", Channel: "relay", BaseURL: "https://gw.example"}, Share: "all"},
+	)
+	return r
+}
+
+func TestSuccessorAfterSiblingCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		r := newEndpointRecheckRig(t)
+		defer func() { r.open(); synctest.Wait() }()
+		r.c.RecordStartFailure(ctx, "box", "relay-claude", errors.New("the node could not start the agent"))
+		synctest.Wait()
+		r.c.RecordHealth(ctx, "box", "relay-codex", HealthResult{Source: HealthSourceCheck, Ok: true})
+		got, bad := r.c.LauncherUnusable(ctx, "box", "relay-claude")
+		if !bad || got.Source != HealthSourceStart {
+			t.Errorf("failed endpoint after sibling check: unusable=%v source=%q", bad, got.Source)
+		}
+		done := make(chan error, 1)
+		go func() {
+			last := proto.Session{MachineID: "box", SessionID: "old", Agent: "claude", Launcher: "relay-claude", Cwd: "workspace"}
+			resolved, _, err := r.c.ResolveTaskSuccessor(ctx, assistantwire.Device{ID: "box", Online: true, Reachable: true}, last, "todo", "", nil, "", "", nil)
+			if err == nil && resolved.LegacyLauncher != last.Launcher {
+				err = fmt.Errorf("resolved %q, want %q", resolved.LegacyLauncher, last.Launcher)
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("successor did not wait for the failed endpoint's recheck: %v", err)
+		default:
+		}
+		r.open()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if n := r.probes.Load(); n != 1 {
+			t.Fatalf("probes = %d, want only the failed start's recheck", n)
+		}
+	})
+}
+
+func TestSuccessorEndpointSourcesAcrossReload(t *testing.T) {
+	ctx := t.Context()
+	r := newEndpointRecheckRig(t)
+	r.c.RecordHealth(ctx, "box", "relay-codex", HealthResult{Source: HealthSourceCheck, Kind: ErrKindOther})
+	r.c.RecordHealth(ctx, "box", "relay-claude", HealthResult{Source: HealthSourceStart, Kind: ErrKindOther})
+
+	check := func(c *Component, name, want string) {
+		t.Helper()
+		got, bad := c.LauncherUnusable(ctx, "box", name)
+		if !bad || got.Source != want || c.freshStartFailure(got, "box", name) != (want == HealthSourceStart) {
+			t.Errorf("%s: unusable=%v source=%q, want failure from %q", name, bad, got.Source, want)
+		}
+	}
+	reloaded := New(r.h)
+	check(reloaded, "relay-codex", HealthSourceCheck)
+	check(reloaded, "relay-claude", HealthSourceStart)
+	records, _ := reloaded.LauncherHealthSnapshot(ctx)
+	reloaded.RecordHealth(ctx, "box", "relay-claude", HealthResult{Source: HealthSourceCheck, Kind: ErrKindOther})
+	check(reloaded, "relay-claude", HealthSourceCheck)
+
+	// A host predating endpoint sources saves only the channel's last source.
+	if err := r.h.MemStore().PutSetting(ctx, LaunchersHealthKey, HealthStore{Records: records}); err != nil {
+		t.Fatal(err)
+	}
+	legacy := New(r.h)
+	check(legacy, "relay-codex", "")
+	check(legacy, "relay-claude", "")
+}

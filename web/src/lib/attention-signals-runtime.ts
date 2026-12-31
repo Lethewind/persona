@@ -55,6 +55,7 @@ import { agentKey } from "./pins";
 import { applyPwaBadge, computePwaBadge, hasElectronDesktopBridge, samePwaBadgeState, type PwaBadgeState } from "./pwa-badge";
 import { confirmationEnabled } from "./approval-confirmation";
 import { approvalImpact } from "./approval-impact";
+import { isOutwardCard, outboundApprovalAllowed } from "./outbound-body";
 import { needsFieldValues, requiresReview } from "./quick-answers";
 import { href, navigate, parse } from "./router";
 import { isMuted } from "./session-actions";
@@ -129,6 +130,13 @@ const ASK_TITLE = {
  *  sounds cover it) and "Always show system notifications" is off (#2451). */
 const unannounced = () => !systemNotifyAllowed({ here: inFront(), other: otherTabInFront() });
 
+/** A permission notification's first action opens the card instead of allowing it when the card needs review, its
+ *  outward body is incomplete, or it is an outward card at all (a system notification shows only a short summary, so
+ *  every outward card needs the full card before Allow, U1-V2); Deny stays a quick action. */
+function notificationNeedsReview(ix: Interaction): boolean {
+  return requiresReview(ix) || (confirmationEnabled() && !!approvalImpact(ix)) || isOutwardCard(ix) || !outboundApprovalAllowed(ix);
+}
+
 /** A system notification for the event (Settings › Notifications): only while unannounced says so, and once for all
  *  the open tabs. Clicking it opens the agent's conversation. `card` is the new
  *  card of a session that was already "Needs you" (#4058): it replaces the agent's earlier "Needs you" one (same tag), and the tabs
@@ -171,7 +179,7 @@ function notify(s: Session | undefined, kind: "needs" | "finished", card?: Inter
   const answerable = waiting.ix?.kind === "permission" && !supervisorHeld(waiting.ix) && (!needsFieldValues(waiting.ix) || requiresReview(waiting.ix)) && interactionCanAnswer(waiting.ix, s) ? waiting.ix : undefined;
   const ix = answerable?.id;
   // inside quiet hours a "Needs you" one comes without a sound (a finished one doesn't come at all: wants)
-  postNotification({ title, body, tag, url: href(route), icon, ix, created_at: answerable?.created_at, review: !!answerable && (requiresReview(answerable) || (confirmationEnabled() && !!approvalImpact(answerable))), silent: inQuietHours(notifyPrefs()) }, () => navigate(route));
+  postNotification({ title, body, tag, url: href(route), icon, ix, created_at: answerable?.created_at, review: !!answerable && notificationNeedsReview(answerable), silent: inQuietHours(notifyPrefs()) }, () => navigate(route));
   return { about: waiting.ix?.id, named: botCard !== undefined && unnamedCardChat(waiting.ix!, s) === undefined };
 }
 
@@ -553,7 +561,7 @@ export function createAttentionRuntime(initial: AttentionSnapshot, opts: Attenti
     const [routePath, routeQuery = ""] = n.path.split("?", 2);
     const route = parse(routePath!, routeQuery);
     const icon = currentIcon();
-    postNotification({ title: n.title, body: n.body, tag: n.tag, url: href(route), icon, ix: answer, created_at: answerable?.created_at, review: !!answerable && (requiresReview(answerable) || (confirmationEnabled() && !!approvalImpact(answerable))), silent: hushed }, () => navigate(route));
+    postNotification({ title: n.title, body: n.body, tag: n.tag, url: href(route), icon, ix: answer, created_at: answerable?.created_at, review: !!answerable && notificationNeedsReview(answerable), silent: hushed }, () => navigate(route));
     // taken back once its card is answered or withdrawn (answeredTags), as a card the page announced itself
     if (n.card && n.key) announced.set(n.key, n.card);
   };

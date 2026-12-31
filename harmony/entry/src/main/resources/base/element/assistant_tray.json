@@ -171,6 +171,18 @@
     {
       "name": "tray_plan_dismiss",
       "value": "Don't Start"
+    },
+    {
+      "name": "handoff_active_now",
+      "value": "last active just now"
+    },
+    {
+      "name": "handoff_last_active",
+      "value": "last active {when}"
+    },
+    {
+      "name": "handoff_not_active",
+      "value": "no activity yet"
     }
   ]
 }

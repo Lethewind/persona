@@ -146,6 +146,61 @@ struct BotBlockedAppTests {
         #expect(model.pendingInteractions.count == 1)
     }
 
+    /// The Bots list of `hub`: another bot on the first page, the bot itself on the next, and both without a page size.
+    private func bots(_ hub: FakeHub, blocked: Bool) {
+        func row(_ id: String, bot: String, blocked: Bool = false) -> [String: Any] {
+            var fields: [String: Any] = ["machineId": "m", "botId": bot, "status": "idle"]
+            if blocked { fields["blocked"] = true }
+            return ["id": id, "source": "bot_orca-example", "provider": "bot", "sessionKey": "one", "title": "Helper", "canSend": false, "unreadCount": 0, "rankTimeMs": 1, "bot": fields]
+        }
+        let other = row("bot_orca-example:other", bot: "b-2"), mine = row("bot_orca-example:one", bot: "b-1", blocked: blocked)
+        hub.on("GET", "/api/v1/agents/sessions") { request in
+            var answer: [String: Any] = ["sessions": [other, mine]]
+            if request.query["limit"] != nil {
+                let first = request.query["cursor"] == nil
+                answer = ["sessions": [first ? other : mine], "remove": [], "has_more": first, "revision": "r", "total": 2]
+                if first { answer["next_cursor"] = "next" }
+            }
+            return try JSONSerialization.data(withJSONObject: answer)
+        }
+    }
+
+    /// The block is heard from the whole list, as a searched Bots page reads it, and a page from before it, scrolled to later,
+    /// changes nothing: the draft stays, nothing goes out, and the card still counts and takes no answer.
+    @Test func anOldPageOfTheBotsListLeavesTheBlockAsItIs() async throws {
+        let hub = FakeHub(), all = SessionListQuery()
+        hub.on("POST", messages, json: #"{"ok":true}"#)
+        hub.on("GET", "/api/v1/interactions", json: #"{"interactions":[]}"#)
+        let model = try model(hub), api = try #require(model.api(""))
+        model.replaceInteractions("", [card()])
+        model.setDraft("Ask about parking", for: key)
+        model.chat(key).pending = [waiting("Book the table", dispatched: false)]
+        bots(hub, blocked: false)
+        let first = try await api.personalAgentListPage(all)
+        #expect(!model.botBlocks.shuts(chat: key))
+
+        bots(hub, blocked: true)
+        _ = try await api.personalAgentListPage(SessionListQuery(legacy: true, text: "Helper"))
+        func holds(_ when: String) throws {
+            #expect(model.botBlocks.shuts(chat: key), "\(when)")
+            #expect(model.pendingInteractions.map(\.isWithheld) == [true], "\(when)")
+            #expect(model.answerBlock(try #require(model.pendingInteractions.first)) == .botBlocked, "\(when)")
+            #expect(model.chat(key).pending.map(\.state) == [.failed] && model.drafts[key] == "Ask about parking", "\(when)")
+        }
+        try holds("heard")
+        bots(hub, blocked: false) // as the hub froze the second page with the first
+        _ = try await api.personalAgentListPage(all, cursor: try #require(first.nextCursor))
+        try await flushed(model)
+        try holds("after the old page")
+        #expect(hub.sent("GET", "/api/v1/interactions").isEmpty) // which are read anew after a lift
+
+        _ = try await api.personalAgentListPage(SessionListQuery(legacy: true))
+        #expect(!model.botBlocks.shuts(chat: key)) // the hub's newer word, and its list still has the chat
+        try await flushed(model)
+        #expect(model.chat(key).pending.map(\.state) == [.failed] && model.drafts[key] == "Ask about parking")
+        #expect(hub.sent("POST", messages).isEmpty)
+    }
+
     @Test func aBlockedBotsCardsAndRowsSayNothingAndAreReadAnewAfterwards() async throws {
         let hub = FakeHub()
         let cards = try JSON.encoder.encode(["interactions": [card()]])

@@ -66,6 +66,10 @@ CREATE TABLE IF NOT EXISTS command_threads (
 CREATE TABLE IF NOT EXISTS reactions (
   account TEXT NOT NULL DEFAULT '', id TEXT NOT NULL, mine TEXT NOT NULL DEFAULT '[]',
   checked_at REAL NOT NULL DEFAULT 0, PRIMARY KEY (account, id));
+CREATE TABLE IF NOT EXISTS pending_agent_handovers (
+  id TEXT PRIMARY KEY, account TEXT NOT NULL, chat TEXT NOT NULL, payload TEXT NOT NULL,
+  created_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS pending_agent_handovers_account ON pending_agent_handovers (account, created_at);
 """
 
 
@@ -165,6 +169,7 @@ class Store:
         fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
         os.close(fd)
         self._lock = threading.RLock()  # create_outbound_delivery reads while it writes.
+        self._wal_checkpoint_pending = False
         self._db = sqlite3.connect(path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA secure_delete = ON")
@@ -322,17 +327,36 @@ class Store:
                     "UPDATE trusted_requests SET account = ? WHERE id = ? AND account = ''", (owner, req_id),
                 )
 
+    @property
+    def wal_checkpoint_pending(self):
+        with self._lock:
+            return self._wal_checkpoint_pending
+
     def _checkpoint_wal(self):
-        """Truncate the WAL sidecar so deleted plaintext does not linger in larkx.db-wal after pruning. Best effort:
-        a concurrent reader or a filesystem without WAL must not break pruning or shutdown."""
+        """Truncate the WAL sidecar so deleted plaintext does not linger in larkx.db-wal after pruning.
+
+        Returns True when SQLite reports busy == 0 (WAL truncated), False when a concurrent reader blocked
+        truncation or a SQLite error occurred.
+        """
         try:
-            self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            row = self._db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         except sqlite3.Error:
-            pass
+            return False
+        return row is not None and int(row[0]) == 0
+
+    def flush_wal_checkpoint(self):
+        """Retry a deferred WAL truncation once readers release their snapshots. True when no truncation is pending."""
+        with self._lock:
+            if not self._wal_checkpoint_pending:
+                return True
+            ok = self._checkpoint_wal()
+            self._wal_checkpoint_pending = not ok
+            return ok
 
     def close(self):
         with self._lock:
-            self._checkpoint_wal()
+            ok = self._checkpoint_wal()
+            self._wal_checkpoint_pending = not ok
             self._db.close()
 
     def _all(self, sql, *args):
@@ -755,13 +779,15 @@ class Store:
             self._db.execute("DELETE FROM guest_pace WHERE updated_at < ?", (before_at,))
             self._db.execute("DELETE FROM reaction_triggers WHERE created_at < ?",
                              (min(before_at, time.time() - REACTION_TRIGGER_KEEP_SECONDS),))
+            self._db.execute("DELETE FROM pending_agent_handovers WHERE created_at < ?", (before_at,))
             self._db.execute("DELETE FROM meta WHERE key GLOB 'route:*' AND substr(key, 7) NOT IN (SELECT id FROM messages)")
             self._db.commit()
             if gone > 0:
                 self._db.execute("VACUUM")
-            # VACUUM rebuilds the main file, but in WAL mode the deleted frames can still sit in the -wal sidecar.
-            # Truncate it so neither file keeps pruned plaintext on disk.
-            self._checkpoint_wal()
+            if gone > 0 or self._wal_checkpoint_pending:
+                # VACUUM rebuilds the main file, but in WAL mode deleted frames can still sit in the -wal sidecar.
+                # Verify busy == 0; when a reader blocks truncation, keep it pending for the next prune/flush/close.
+                self._wal_checkpoint_pending = not self._checkpoint_wal()
             return gone
 
     def owner_reactions(self, ids, account=""):
@@ -1202,6 +1228,61 @@ class Store:
 
     def agent_delivery_mode(self, request_id):
         return self._one("SELECT * FROM agent_delivery_modes WHERE request = ?", str(request_id))
+
+    def save_pending_agent_handover(self, msg_id, account, chat, payload, created_at):
+        """Persist an in-flight /agent handover so an unexpected restart can recover it within the freshness window."""
+        self._do(
+            "INSERT INTO pending_agent_handovers (id, account, chat, payload, created_at)"
+            " VALUES (?, ?, ?, ?, ?)"
+            " ON CONFLICT (id) DO UPDATE SET account = excluded.account, chat = excluded.chat,"
+            " payload = excluded.payload, created_at = excluded.created_at",
+            str(msg_id), str(account or ""), str(chat or ""),
+            json.dumps(payload, ensure_ascii=False), float(created_at or 0),
+        )
+
+    def delete_pending_agent_handover(self, msg_id):
+        """Remove a pending /agent handover once channel.receive succeeds or terminates."""
+        self._do("DELETE FROM pending_agent_handovers WHERE id = ?", str(msg_id))
+
+    def pending_agent_handovers(self, account, min_created_at):
+        """Return still-fresh pending /agent handovers for account, oldest first."""
+        acct = str(account or "")
+        if not acct:
+            return []
+        rows = self._all(
+            "SELECT id, account, chat, payload, created_at FROM pending_agent_handovers"
+            " WHERE account = ? AND created_at >= ? ORDER BY created_at ASC, id ASC",
+            acct, float(min_created_at or 0),
+        )
+        out = []
+        for row in rows:
+            try:
+                payload = json.loads(row["payload"] or "{}")
+            except (TypeError, ValueError):
+                self.delete_pending_agent_handover(row["id"])
+                continue
+            if not isinstance(payload, dict):
+                self.delete_pending_agent_handover(row["id"])
+                continue
+            out.append({
+                "id": row["id"],
+                "account": row["account"],
+                "chat": row["chat"],
+                "payload": payload,
+                "created_at": row["created_at"],
+            })
+        return out
+
+    def prune_pending_agent_handovers(self, before_at):
+        """Drop expired pending /agent handover records older than before_at."""
+        return self._do("DELETE FROM pending_agent_handovers WHERE created_at < ?", float(before_at or 0))
+
+    def clear_pending_agent_handovers(self, account=None):
+        """Clear pending /agent handovers for one account (or all when account is None)."""
+        if account is None:
+            self._do("DELETE FROM pending_agent_handovers")
+        else:
+            self._do("DELETE FROM pending_agent_handovers WHERE account = ?", str(account))
 
     def finish_send(self, key, result, *, owner=None):
         self._do("UPDATE sends SET result = ? WHERE key = ? AND owner IS ? AND result IS NULL"

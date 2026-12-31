@@ -18,6 +18,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -2216,7 +2217,7 @@ func TestAgyInboxOriginTokenTTLQueueTimeoutAndRetry(t *testing.T) {
 		nNoCap.dir = filepath.Join(nNoCap.home, ".persona")
 		assistantHub(hubNoCap)
 		frNoCap, connNoCap := dialBuiltinAgyForInbox(t, nNoCap, "builtin-inst-p1-2-guest-nocap", nil)
-		cwdNoCap := nNoCap.assistantDirOf(".persona/guest")
+		cwdNoCap := assistantguest.AssistantDirOf(nNoCap.dir, nNoCap.home, ".persona/guest")
 		if err := os.MkdirAll(cwdNoCap, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -2232,7 +2233,7 @@ func TestAgyInboxOriginTokenTTLQueueTimeoutAndRetry(t *testing.T) {
 			GuestKind:        "meeting_room",
 		})
 		nNoCap.runtimes.setSessions(connNoCap, []proto.Session{{SessionID: guestNoCapSID, Agent: agyAgent, Cwd: cwdNoCap, Status: proto.StatusIdle}})
-		if err := nNoCap.updateModes(context.Background(), guestNoCapSID, proto.ModeDefault, "", nil, nil, nil); !errors.Is(err, errGuestAgent) {
+		if err := nNoCap.updateModes(context.Background(), guestNoCapSID, proto.ModeDefault, "", nil, nil, nil); !errors.Is(err, assistantguest.ErrAgent) {
 			t.Fatalf("updateModes(guest without guest_isolation) err = %v, want errGuestAgent", err)
 		}
 		if len(frNoCap.got("session.modes")) != 0 {
@@ -2243,7 +2244,7 @@ func TestAgyInboxOriginTokenTTLQueueTimeoutAndRetry(t *testing.T) {
 		n, hub := runtimeNode(t)
 		n.dir = filepath.Join(n.home, ".persona")
 		assistantHub(hub)
-		cwd := n.assistantDirOf(".persona/guest")
+		cwd := assistantguest.AssistantDirOf(n.dir, n.home, ".persona/guest")
 		if err := os.MkdirAll(cwd, 0o700); err != nil {
 			t.Fatal(err)
 		}

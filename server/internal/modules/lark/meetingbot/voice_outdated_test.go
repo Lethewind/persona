@@ -259,7 +259,12 @@ func TestMeetingBotReadsVoiceFeaturesBeforeDialing(t *testing.T) {
 			UplinkSampleRate: 24000, UplinkFrameMs: 20})
 		_ = c.Write(ctx, websocket.MessageText, readyRaw)
 		for {
-			if _, _, err := c.Read(ctx); err != nil {
+			_, raw, err := c.Read(ctx)
+			if err != nil {
+				return
+			}
+			var f extwire.MeetingAudioFrame
+			if json.Unmarshal(raw, &f) == nil && f.Type == extwire.MAFStop { // the audio extension ends the call when told to
 				return
 			}
 		}

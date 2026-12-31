@@ -3,7 +3,6 @@ package tray
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -150,8 +149,7 @@ func startInFlight(t *todo, plans map[string]assistantwire.TrayPlan) bool {
 	if len(plans) == 0 {
 		return false
 	}
-	for _, id := range slices.Sorted(maps.Keys(plans)) {
-		p := plans[id]
+	for _, p := range plans { // in any order: one plan that holds it is enough
 		if p.State == "dismissed" {
 			continue
 		}
@@ -172,14 +170,14 @@ func later(a, b time.Time) bool { return !a.IsZero() && !b.IsZero() && ms(a) > m
 // current plan's row only, by their anchor time (lib/task-cards.ts taskCardSlots).
 func taskSlots(conversation string, metadata []assistantwire.TaskCard, feed []assistantwire.FeedItem,
 	plans map[string]assistantwire.TrayPlan, todos []*todo, byID map[wireids.TodoID]*todo, everyTodo bool) []*slot {
-	hasConvPlan := false
-	for _, p := range plans {
+	// plans has every conversation's plans in a live round: pick this one's before sorting.
+	var planIDs []string
+	for id, p := range plans {
 		if p.Conversation == conversation {
-			hasConvPlan = true
-			break
+			planIDs = append(planIDs, id)
 		}
 	}
-	if !hasConvPlan && len(metadata) == 0 && len(feed) == 0 {
+	if len(planIDs) == 0 && len(metadata) == 0 && len(feed) == 0 {
 		seen := make(map[wireids.TodoID]struct{}, len(todos))
 		out := make([]*slot, 0, len(todos))
 		for _, t := range todos {
@@ -227,27 +225,23 @@ func taskSlots(conversation string, metadata []assistantwire.TaskCard, feed []as
 			linked[todoID] = id
 		}
 	}
-	if hasConvPlan {
-		for _, pid := range slices.Sorted(maps.Keys(plans)) {
-			p := plans[pid]
-			if p.Conversation != conversation {
-				continue
-			}
-			at := p.CreatedAt
-			if at.IsZero() {
-				for i := range feed {
-					if feed[i].Kind == "plan" && feed[i].Ref == string(p.ID) {
-						at = feed[i].At
-						break
-					}
+	slices.Sort(planIDs)
+	for _, pid := range planIDs {
+		p := plans[pid]
+		at := p.CreatedAt
+		if at.IsZero() {
+			for i := range feed {
+				if feed[i].Kind == "plan" && feed[i].Ref == string(p.ID) {
+					at = feed[i].At
+					break
 				}
 			}
-			for index, task := range p.Tasks {
-				id := fmt.Sprintf("plan:%s:%d", p.ID, index)
-				put(&slot{id: id, plan: p.ID, todo: task.TodoID, at: at, updated: at})
-				if task.TodoID != "" {
-					bind(task.TodoID, id)
-				}
+		}
+		for index, task := range p.Tasks {
+			id := fmt.Sprintf("plan:%s:%d", p.ID, index)
+			put(&slot{id: id, plan: p.ID, todo: task.TodoID, at: at, updated: at})
+			if task.TodoID != "" {
+				bind(task.TodoID, id)
 			}
 		}
 	}

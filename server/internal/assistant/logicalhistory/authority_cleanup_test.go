@@ -3,13 +3,12 @@ package logicalhistory
 import (
 	"context"
 	"encoding/json"
-	"testing"
-
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"testing"
 )
 
 type panicAuthorityStore struct {
@@ -38,20 +37,21 @@ func (s *panicAuthorityStore) FinishConversationInteraction(_ context.Context, i
 	return nil
 }
 
-type panicAuthorityWritePort struct {
-	WritePort
+type panicAuthorityServices struct {
+	DeviceServices
+	SupervisionServices
 	conv *db.LogicalConversation
 }
 
-func (w panicAuthorityWritePort) LogicalCaller(context.Context, string, string) (string, string, *db.LogicalConversation, error) {
+func (w panicAuthorityServices) LogicalCaller(context.Context, string, string) (string, string, *db.LogicalConversation, error) {
 	return w.conv.MachineID, w.conv.SessionID, w.conv, nil
 }
 
-func (panicAuthorityWritePort) PhysicalSameMachine(a, b string) bool { return a == b }
-func (panicAuthorityWritePort) ReservedCardError(proto.Interaction) error {
+func (panicAuthorityServices) PhysicalSameMachine(a, b string) bool { return a == b }
+func (panicAuthorityServices) ReservedCardError(proto.Interaction) error {
 	return nil
 }
-func (panicAuthorityWritePort) FleetInteractionLive(string) bool { return false }
+func (panicAuthorityServices) FleetInteractionLive(string) bool { return false }
 
 func TestLogicalNodeRequestPanicClosesLiveAndFinishesReservation(t *testing.T) {
 	conv := &db.LogicalConversation{
@@ -65,7 +65,8 @@ func TestLogicalNodeRequestPanicClosesLiveAndFinishesReservation(t *testing.T) {
 	base := platformtest.NewBase(t)
 	st := &panicAuthorityStore{MemStore: base.MemStore(), conv: conv}
 	base.SetStore(st)
-	c := New(fakeHost{base}, panicAuthorityWritePort{conv: conv})
+	p := panicAuthorityServices{conv: conv}
+	c := New(fakeHost{base}, WithDeviceServices(p), WithSupervisionServices(p))
 
 	raw := json.RawMessage(`{"interaction":{"id":"ix-panic","session_id":"phys","machine_id":"worker","kind":"approval"}}`)
 	var captured LogicalAuthenticated

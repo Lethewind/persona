@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -118,12 +119,12 @@ func TestTokenWaitDuringForcedRefresh(t *testing.T) {
 // before B enters its final attempt, which must wait rather than spend it on T0.
 func TestTokenWaitFinalAttempt(t *testing.T) {
 	for _, mode := range []string{"resource", "keyed send"} {
-		t.Run(mode, func(t *testing.T) {
+		t.Run(mode, inBubble(func(t *testing.T) {
 			entered, release, second := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			unblock := func() { once.Do(func() { close(release) }) }
 			var fetches, hits, stale atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			platform := inProcess(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == tokenPath {
 					n := fetches.Add(1)
 					if n == 2 {
@@ -147,7 +148,6 @@ func TestTokenWaitFinalAttempt(t *testing.T) {
 					return
 				}
 				if !strings.HasPrefix(r.URL.Path, "/open-apis/im/v1/messages") {
-					// Not this client's: a loopback port is open to anything on the machine (probes send GET /).
 					http.NotFound(w, r)
 					return
 				}
@@ -182,10 +182,9 @@ func TestTokenWaitFinalAttempt(t *testing.T) {
 				} else {
 					fmt.Fprint(w, `{"code":0,"data":{"message_id":"synthetic-message"}}`)
 				}
-			}))
-			defer srv.Close()
+			})
 			defer unblock()
-			c := feishubot.New("synthetic-app", "synthetic-secret", srv.URL)
+			c := feishubot.New("synthetic-app", "synthetic-secret", "http://platform.test").WithHTTP(&http.Client{Transport: platform})
 			if _, err := c.BotInfo(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -222,8 +221,26 @@ func TestTokenWaitFinalAttempt(t *testing.T) {
 			if hits.Load() != 3 || fetches.Load() != 2 || stale.Load() != 0 {
 				t.Fatalf("API calls=%d token exchanges=%d stale calls=%d", hits.Load(), fetches.Load(), stale.Load())
 			}
-		})
+		}))
 	}
+}
+
+// inBubble runs a subtest on the clock of a synctest bubble: a second passes only once everyone in it is blocked.
+func inBubble(f func(t *testing.T)) func(t *testing.T) {
+	return func(t *testing.T) { synctest.Test(t, f) }
+}
+
+// inProcess answers a client's requests without a socket, which a bubble's clock would not move past.
+type inProcess http.HandlerFunc
+
+func (h inProcess) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	in := r.Clone(r.Context())
+	if in.Body == nil {
+		in.Body = http.NoBody // as a server gives it
+	}
+	h(w, in)
+	return w.Result(), nil
 }
 
 // Pause the caller after its waited exchange completes, before it can consult

@@ -1,4 +1,5 @@
 import { agentApprovalModeTitle, CODING_AGENT_PERMISSION_ANCHOR, ROLE_PERMISSIONS_ANCHOR } from "../../lib/agent-permission-copy";
+import { isDesktopApp } from "../../lib/desktop-runtime";
 import { mailReading } from "../../lib/mail";
 import { MEMORY_QUALITY_KEYS } from "../../lib/memory-quality";
 import { REPLY_HIGHLIGHTS } from "../../ui/look";
@@ -46,7 +47,7 @@ const AGENT_SETTINGS: { name: string; anchor: string; keys: string[] }[] = [
 ];
 
 /** Builds the curated static index in the active language so dynamic language switches refresh every label and hint. */
-function buildSharedIndex(): SearchGroup[] {
+function buildSharedIndex(desktop: boolean): SearchGroup[] {
   return [
   // General
   { tab: "general", group: t("settings-nav.tab_general"), anchor: "general-basics" },
@@ -139,13 +140,13 @@ function buildSharedIndex(): SearchGroup[] {
   { tab: "agents", group: t("settings-agents.sidebar_shell"), hint: words(t("settings-agents.sidebar_shell_hint"), t("settings.sidebar_shell"), t("settings.sidebar_shell_hint")), anchor: "sidebar-shell" },
   { tab: "agents", group: t("settings.put_in_terminal"), hint: t("settings.put_in_terminal_hint"), anchor: "put-in-terminal" },
   { tab: "general", group: t("context.details"), hint: t("context.details_hint"), anchor: "agent-details" },
-  // Legacy General bookmarks for linked hubs and browser settings resolve to Hub and Devices.
+  // Legacy General bookmarks for linked hubs and client connection settings resolve to Hub and Devices.
   { tab: "general", group: t("hubs.group_title"), hint: t("hubs.add_hub"), anchor: "hubs" },
-  { tab: "general", group: t("settings.this_browser"), hint: words(t("settings.hub"), t("settings.linked_hubs")), anchor: "this-browser" },
+  { tab: "general", group: t(desktop ? "settings.this_app" : "settings.this_browser"), hint: words(t("settings.hub"), t("settings.linked_hubs")), anchor: "this-browser" },
   { tab: "general", group: t("settings.hub_address"), anchor: "hub-address" },
   { tab: "general", group: t("settings.computers"), anchor: "computers" },
-  { tab: "general", group: t("settings.install_app"), anchor: "install-app" },
-  { tab: "general", group: t("settings.disconnect_browser"), hint: t("disconnect.sign_out"), anchor: "disconnect" },
+  ...(desktop ? [] : [{ tab: "general" as const, group: t("settings.install_app"), anchor: "install-app" }]),
+  { tab: "general", group: t(desktop ? "settings.disconnect_app" : "settings.disconnect_browser"), hint: t("disconnect.sign_out"), anchor: "disconnect" },
   // General owns About Persona and its source link.
   { tab: "general", group: t("settings.source_code"), hint: t("settings.about_persona"), anchor: "about-persona" },
   // Advanced
@@ -522,12 +523,13 @@ function buildSharedIndex(): SearchGroup[] {
 let cachedIndexKey = "";
 let cachedIndex: SearchGroup[] = [];
 
-/** Live curated Settings index cached per active language and catalog snapshot. */
+/** Live curated Settings index cached per active language, catalog snapshot, and runtime surface. */
 export function getSearchIndex(): SearchGroup[] {
-  const key = `${currentLanguage()}:${catalogSnapshot()}`;
+  const desktop = isDesktopApp();
+  const key = `${currentLanguage()}:${catalogSnapshot()}:${desktop ? "desktop" : "browser"}`;
   if (key !== cachedIndexKey) {
     cachedIndexKey = key;
-    cachedIndex = [...buildSharedIndex(), ...integrationSearchGroups()];
+    cachedIndex = [...buildSharedIndex(desktop), ...integrationSearchGroups()];
   }
   return cachedIndex;
 }

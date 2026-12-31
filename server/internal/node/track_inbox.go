@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 )
 
 // A capture filed into a track (#13502, nodeproto.TrackInbox, docs/assistant/health.md "Quick capture"): the manager
@@ -55,7 +56,7 @@ func (n *Node) trackInboxWrite(_ context.Context, p trackInboxParams) (trackInbo
 	if len(p.Content) > trackInboxMax {
 		return trackInboxResult{}, fmt.Errorf("a capture's file is larger than %d bytes", trackInboxMax)
 	}
-	dir, err := n.preparedDir(p.Dir)
+	dir, err := assistantguest.PreparedDir(n.dir, n.home, p.Dir)
 	if err != nil {
 		return trackInboxResult{}, err
 	}

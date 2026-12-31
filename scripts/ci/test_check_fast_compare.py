@@ -17,8 +17,10 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
 import base_results  # noqa: E402
 import check_fast_compare as compare  # noqa: E402
+import fake_exe  # noqa: E402
 
 MODULE = "example.com/persona/server"
 GO_HEAD = (
@@ -663,15 +665,14 @@ class ParallelTests(HelperTestCase):
         git("add", "server/go.mod")
         git("commit", "-q", "-m", "base")
         (self.work / "changed.txt").touch()
-        executable = self.work / "go"
-        executable.write_text("#!/usr/bin/env python3\n"
-                              "import os, signal, sys\n"
-                              "from pathlib import Path\n"
-                              "marker = Path(os.environ['MARKERS']) / sys.argv[-1]\n"
-                              "marker.with_suffix('.tmp').write_text(str(os.getpid()))\n"
-                              "marker.with_suffix('.tmp').replace(marker)\n"
-                              "signal.pause()\n")
-        executable.chmod(0o755)
+        fake_exe.write(self.work / "go",
+                       fake_exe.PYTHON
+                       + "import os, signal, sys\n"
+                       + "from pathlib import Path\n"
+                       + "marker = Path(os.environ['MARKERS']) / sys.argv[-1]\n"
+                       + "marker.with_suffix('.tmp').write_text(str(os.getpid()))\n"
+                       + "marker.with_suffix('.tmp').replace(marker)\n"
+                       + "signal.pause()\n")
         for job, name in enumerate(("one", "two", "queued")):
             record(self.work, job, 1, "FAIL", 1, "server", 0, 0, name, "go", "vet", name)
         env = dict(os.environ, PATH=str(self.work) + os.pathsep + os.environ["PATH"], MARKERS=str(self.work),

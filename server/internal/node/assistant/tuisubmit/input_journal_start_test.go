@@ -107,7 +107,7 @@ func TestTUIInputRecoveryWaitsForPaneAndGivesUpSafely(t *testing.T) {
 		{"exits while waiting", true},
 		{"still alive at deadline", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name, inBubble(func(t *testing.T) {
 			dir := t.TempDir()
 			transcript := filepath.Join(dir, "session.jsonl")
 			writeInputFixture(t, transcript, nil)
@@ -141,7 +141,7 @@ func TestTUIInputRecoveryWaitsForPaneAndGivesUpSafely(t *testing.T) {
 			if retry, _, err := j.recover(t.Context(), func(InputPane) bool { return true }); len(retry) != 0 || err != nil {
 				t.Fatalf("replayed after giving up: retry %v, error %v", retry, err)
 			}
-		})
+		}))
 	}
 }
 

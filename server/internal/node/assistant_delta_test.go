@@ -96,7 +96,7 @@ func TestAssistantDeltaReplayAcrossWatches(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	writeTranscript(t, home, home, id, time.Now(), "{}")
 	old := assistantNode(t)
-	n.share.Store(old.switches())
+	n.carriedBooks = old.books()
 	old.emitDelta(id, "one")
 	old.emitDelta(id, "one two \ue200cite\ue202turn1view0\ue201")
 	all, pw := hubPushes(n)

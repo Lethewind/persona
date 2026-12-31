@@ -53,15 +53,15 @@ func TestADeliveredHandoverIsAnsweredBeforeOneInDoubt(t *testing.T) {
 	}
 	inDoubt, newer := list[0].ID, list[1].ID
 	drainRelayTest(t, d.s, d.idle(d.leaderID)) // the look misses: still in doubt
+	// Let the same-sender ordering window expire while the first delivery is still in doubt.
+	d.s.relays.mu.Lock()
+	queueIn(d.s.relays.st.Queue, d.leaderID)[0].QueuedAt = time.Now().Add(-relayRankMaxWait)
+	d.s.relays.mu.Unlock()
 	refuseSendsTo(d.f, d.leaderID, nil)
 	drainRelayTest(t, d.s, d.idle(d.leaderID)) // the newer one goes in meanwhile
-	if s := handoverState(d.s, newer); s != relayfold.HandoverDelivered {
-		t.Fatalf("the newer hand-over: %s", s)
-	}
+	requireSupervisionEqual(t, handoverState(d.s, newer), relayfold.HandoverDelivered, "the newer hand-over: %s")
 	d.send(t, d.leaderID, d.mainID, `"text":"the import is fixed"`)
-	if s := handoverState(d.s, newer); s != relayfold.HandoverAnswered {
-		t.Fatalf("the delivered hand-over after the answer: %s", s)
-	}
+	requireSupervisionEqual(t, handoverState(d.s, newer), relayfold.HandoverAnswered, "the delivered hand-over after the answer: %s")
 	if e := handoverNow(d.s, inDoubt); e.State != relayfold.HandoverQueued || !e.AnswerAt.IsZero() {
 		t.Fatalf("the hand-over in doubt took the answer: %+v", e)
 	}

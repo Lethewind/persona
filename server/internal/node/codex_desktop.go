@@ -105,7 +105,7 @@ func loadCodexAppState(home string) *codexAppState {
 	if snapshot.Projects() == nil {
 		return nil
 	}
-	built := codexdesktop.BuildAppState(snapshot, codexAppSidebarMax)
+	built := codexdesktop.BuildAppState(snapshot, appdb.SidebarMax)
 	s := &codexAppState{
 		unread:      built.Unread(),
 		projectless: built.Projectless(),
@@ -272,10 +272,10 @@ func readCodexOriginIn(path string, pass *codexRound) codexdesktop.Origin {
 }
 
 // codexThreadOriginIn is where src's thread came from: its rollout's first line, or, once the App moved the rollout into
-// its database and deleted it, the database row (codexAppThread.origin, #8191). Without either it says nothing.
+// its database and deleted it, the database row (appdb.Thread.origin, #8191). Without either it says nothing.
 func codexThreadOriginIn(src codexSource, pass *codexRound) codexdesktop.Origin {
 	if t, ok := codexAppThreadOfIn(src, pass.rolloutFacts()); ok {
-		return t.origin()
+		return codexdesktop.AppRowOrigin(t)
 	}
 	return readCodexOriginIn(src.path, pass)
 }
@@ -353,7 +353,7 @@ func codexDesktopChat(src codexSource) bool { return codexDesktopChatIn(src, nil
 func codexDesktopChatIn(src codexSource, pass *codexRound) bool {
 	if src.path == "" { // its rollout is gone: one the App's sidebar lists and its database has (codex_appdb.go), not a subagent
 		t, ok := codexAppThreadOfIn(src, pass.rolloutFacts())
-		return codexdesktop.NewChatFacts(true, ok, ok && t.origin().Sub(), false, false, false,
+		return codexdesktop.NewChatFacts(true, ok, ok && codexdesktop.AppRowOrigin(t).Sub(), false, false, false,
 			false, false, false, false, false, false, false, false, false, "", "").Eligible()
 	}
 	o := readCodexOriginIn(src.path, pass)
@@ -362,7 +362,7 @@ func codexDesktopChatIn(src codexSource, pass *codexRound) bool {
 		false, false, false,
 		o.Exec(), o.Sub(), o.Parent() != "",
 		o.Persona(), o.UserChat(), o.Desktop(), o.SharedStamp(), o.Source() == "vscode", pass.appState(src.home).listed(src.thread),
-		dbOK, dbOK && db.origin().Sub(), dbOK && db.origin().Exec(), db.Source, db.Originator,
+		dbOK, dbOK && codexdesktop.AppRowOrigin(db).Sub(), dbOK && codexdesktop.AppRowOrigin(db).Exec(), db.Source, db.Originator,
 	)
 	return facts.Eligible()
 }

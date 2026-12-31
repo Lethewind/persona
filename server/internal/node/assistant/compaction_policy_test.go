@@ -233,13 +233,43 @@ func TestCapWindowAndMainWindowOn(t *testing.T) {
 	if got := MainWindowOn(deps, proto.ExternalLauncherPrefix+strings.Repeat("a", 32), 200_000); got != 0 {
 		t.Fatalf("external MainWindowOn = %d, want 0", got)
 	}
-	deps.agent = "codex"
-	if got := MainWindowOn(deps, "codex", 200_000); got != 0 {
-		t.Fatalf("unmanaged codex MainWindowOn = %d, want 0", got)
+	for _, agent := range []string{"codex", "traex"} {
+		deps.agent = agent
+		if got := MainWindowOn(deps, agent, 200_000); got != 0 {
+			t.Fatalf("unmanaged %s MainWindowOn = %d, want 0", agent, got)
+		}
 	}
 	deps.agentErr = errors.New("probe failed")
 	if got := MainWindowOn(deps, "unknown", 200_000); got != 0 {
 		t.Fatalf("errored probe MainWindowOn = %d, want 0", got)
+	}
+}
+
+// The threshold of a window the manager holds the conversation to does not rise with a model that has more, and falls
+// with one that has less. Without one it is the model's, or the launcher's own when that is smaller.
+func TestIdleThresholdFollowsTheModel(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		declared, limit int
+		at, at1M, at200 int
+	}{
+		{"nothing declared, held", 0, 400_000, 300_000, 300_000, 150_000},
+		{"1M declared, held", 1_000_000, 400_000, 300_000, 300_000, 150_000},
+		{"200K declared, held", 200_000, 400_000, 150_000, 150_000, 150_000},
+		{"nothing declared", 0, 0, 150_000, 750_000, 150_000},
+		{"1M declared", 1_000_000, 0, 750_000, 750_000, 150_000},
+	} {
+		window, pinned := sessionassistant.CapWindow(tt.declared, tt.limit, true)
+		p := sessionassistant.CompactPolicy{Window: window, PinWindow: pinned}
+		after := func(reported int) int {
+			if next, changed := FollowWindow(p.DeclaredWindow(), p.IdleThreshold(), reported); changed {
+				return next
+			}
+			return p.IdleThreshold()
+		}
+		if got := [3]int{p.IdleThreshold(), after(1_000_000), after(200_000)}; got != [3]int{tt.at, tt.at1M, tt.at200} {
+			t.Errorf("%s: %v, want %v", tt.name, got, [3]int{tt.at, tt.at1M, tt.at200})
+		}
 	}
 }
 

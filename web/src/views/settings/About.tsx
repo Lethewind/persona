@@ -1,3 +1,4 @@
+import { isDesktopApp } from "../../lib/desktop-runtime";
 import { install, useInstall, type InstallState } from "../../lib/pwa";
 import { useStore } from "../../lib/store";
 import { Button, cx } from "../../ui/atoms";
@@ -12,8 +13,15 @@ export function About() {
   const mesh = useStore((s) => s.mesh);
   const others = mesh.filter((h) => !h.self);
   const disconnect = useDisconnect();
+  const desktop = isDesktopApp();
   return (
-    <Group title={t("settings.this_browser")} footer={t("settings.this_browser_footer")} anchor="this-browser" collapsible reveal={others.length > 0}>
+    <Group
+      title={t(desktop ? "settings.this_app" : "settings.this_browser")}
+      footer={t(desktop ? "settings.this_app_footer" : "settings.this_browser_footer")}
+      anchor="this-browser"
+      collapsible
+      reveal={others.length > 0}
+    >
       <Row label={t("settings.hub_address")} mono anchor="hub-address">
         {location.host}
       </Row>
@@ -29,10 +37,10 @@ export function About() {
         </Row>
       )}
       <Row label={t("settings.computers")} anchor="computers">{t("settings.computers_online", { online: machines.filter((m) => m.online).length, total: machines.length })}</Row>
-      <InstallRow />
+      {!desktop && <InstallRow />}
       <div className="flex justify-end px-4 py-2.5" data-settings-row="disconnect">
         <Button tone="quiet" icon="logout" onClick={disconnect.start} busy={disconnect.busy} className="text-red enabled:hover:text-red">
-          {t("settings.disconnect_browser")}
+          {t(desktop ? "settings.disconnect_app" : "settings.disconnect_browser")}
         </Button>
       </div>
       {disconnect.dialog}

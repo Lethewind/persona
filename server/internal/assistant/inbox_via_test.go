@@ -28,7 +28,7 @@ func TestARoundSaysWhatASubscriptionReads(t *testing.T) {
 	if got := h.Service.inbox.sources.KBChat(it); got != kb.ChatID("sub_x", "tabc") {
 		t.Fatalf("the row's chat: %q", got)
 	}
-	a := h.Service.inbox.inboxAgentFor(it, "示例用户", nil, 1, time.UTC)
+	a := h.Service.inbox.sorter.AgentFor(it, "示例用户", nil, 1, time.UTC, answerLanguage(string(h.Service.inbox.UserLang())))
 	if c := a.Connector; c == nil || c.Via != "example" || c.ViaSource != "通知" || c.Name != "学校通知" {
 		t.Fatalf("the twin's connector: %+v", a.Connector)
 	}

@@ -11,9 +11,6 @@ import (
 
 // The types below are what one call tells the record store: values settled before the call, none of them kept by it.
 
-// TaskID names the task a session was started for.
-type TaskID string
-
 // WorkspaceID names the terminal host's workspace a task's sessions share.
 type WorkspaceID string
 
@@ -29,7 +26,7 @@ type AcceptedStart struct {
 type Reservation struct {
 	Launcher, Cwd, Model          string
 	Visitor                       bool
-	TaskID                        TaskID
+	TaskID                        assistantwire.TaskID
 	WorkspaceID                   WorkspaceID
 	WorkspaceHost, WorkspaceLabel string
 }
@@ -37,7 +34,7 @@ type Reservation struct {
 // StartTask is the task a terminal start works on. Workspace is asked as the record is written: the tab may move to
 // another workspace while it opens.
 type StartTask struct {
-	ID        TaskID
+	ID        assistantwire.TaskID
 	Label     string
 	Adopted   bool
 	Workspace func() string

@@ -434,6 +434,9 @@ class LeanBuildNoteTests(unittest.TestCase):
     def test_assistant_logic_is_not_skipped_by_the_lean_build(self):
         self.write('apple/Packages/PersonaAssistant/Sources/PersonaAssistant/AssistantStartDecision.swift', 'new\n')
         self.assertEqual(self.note(), '')
+        self.write('apple/Packages/PersonaAssistant/Sources/PersonaAssistant/ConversationOrder.swift', 'new\n')
+        self.commit('conversation order')
+        self.assertEqual(self.note(), '')
 
     def test_a_client_info_package_change_names_the_whole_build(self):
         self.write('apple/Packages/PersonaClientInfo/Sources/PersonaClientInfo/AppVersion.swift', 'new\n')

@@ -993,7 +993,7 @@ var rpcFailureKeys = map[string]string{
 	proto.CodeDirectoryUntypable:   "rpc-errors.directory_untypable",
 	proto.CodeDirectoryMissing:     "rpc-errors.directory_missing",
 	proto.CodeDirectoryUnavailable: "rpc-errors.directory_unavailable",
-	// a running Agent's switch to another launcher, picked and carried out by the next message (node/launcher_switch.go)
+	// a running Agent's switch to another launcher, picked and carried out by the next message (node/sessionexec/switchflow/launcher.go)
 	proto.CodeSwitchStale:           "rpc-errors.switch_stale",
 	proto.CodeSwitchPickModel:       "rpc-errors.switch_pick_model",
 	proto.CodeSwitchUnderWay:        "rpc-errors.switch_under_way",

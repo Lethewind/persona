@@ -161,7 +161,7 @@ it("keeps field focus through IME confirmation and blurs only on a later Enter",
 });
 
 it("keeps the menu trigger's own keys and the outward confirmation step", async () => {
-  const card = show({ tool_name: "ext_update", decision_class: "outward", outward_write: true, always_honored: false,
+  const card = show({ tool_name: "ext_update", decision_class: "outward", outward_write: true, message_preview: { body: "Update extension" }, always_honored: false,
     auto_allow_options: [{ scope: "conversation", duration: "conversation" }] });
   const menu = card.querySelector<HTMLButtonElement>("button[aria-haspopup=menu]")!;
   act(() => menu.focus());

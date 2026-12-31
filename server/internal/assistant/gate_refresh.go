@@ -5,9 +5,11 @@ import (
 	"errors"
 
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
+	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -51,6 +53,15 @@ func (s *Service) UpdateToolSurface(ctx context.Context, update assistantwire.To
 func (h commandGateHost) ConfigFile() string { return h.s.repositoryConfig }
 func (h commandGateHost) ReadPolicy(file string) (proto.CommandGatePolicy, error) {
 	return ownconfig.ReadCommandGatePolicy(file, maxSupervisionBatchMinutes)
+}
+func (h commandGateHost) notifyPolicyRejected(ctx context.Context, id string) bool {
+	cfg, ok := h.s.savedSettings(ctx)
+	if !ok || cfg.Main == "" || h.s.conversationIDAvailable(ctx, cfg.Main) != nil {
+		return false
+	}
+	text := i18n.T(h.s.lang(ctx), "assistant-profile.command_gate_rejected")
+	_, err := h.s.appendFeedOnce(ctx, feed.OwnerNoticePrefix+id, cfg.Main, feedNotice, "", noticeBody{Text: text})
+	return err == nil
 }
 func (h commandGateHost) InvalidateLark(ctx context.Context) error {
 	_, err := h.s.invalidateAssistantLark(ctx)

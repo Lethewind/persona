@@ -5,6 +5,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 )
 
 // Root RPC wiring for assistant.space_recording (#13501); the track recording validation and file operations live in
@@ -30,7 +31,7 @@ func (n *Node) spaceRecording(_ context.Context, p spaceRecordingParams) (map[st
 	if err := nodeassistant.ValidateSpaceRecording(p.Dir, p.Slug, p.Name, p.Content, p.Remove); err != nil {
 		return nil, err
 	}
-	dir, err := n.preparedDir(p.Dir)
+	dir, err := assistantguest.PreparedDir(n.dir, n.home, p.Dir)
 	if err != nil {
 		return nil, err
 	}

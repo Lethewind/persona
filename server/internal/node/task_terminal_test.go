@@ -179,7 +179,7 @@ func TestTaskTerminalCloseRefusesUnsafeState(t *testing.T) {
 			case "resume under way":
 				defer n.execution().Recovery().Take(sidA)()
 			case "launcher switch under way":
-				defer n.markSwitching(sidA)()
+				defer n.books().Switches().Mark(sidA)()
 			case "split during check", "focus during check", "disconnect during check":
 				f.after(func(c herdrCall) {
 					if c.Method != "pane.process_info" {

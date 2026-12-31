@@ -968,7 +968,7 @@ anthropics/claude-code#97074). Anthropic documents no such weighting, so this is
   kind of use than it is, and an account restriction is possible; another project declined the same backend for that reason
   (yetone/magpie#707). Nothing disguises what runs: no `CLAUDE_CODE_ENTRYPOINT`, no changed headers or config files. The process
   is interactive Claude Code (entrypoint `cli`), started by Persona.
-- **How** (`node/assistant_tui*.go`): the conversation's process is `personad assistant-tui`. Its first stdin line is its spec:
+- **How** (`node/assistant/tui/*.go`): the conversation's process is `personad assistant-tui`. Its first stdin line is its spec:
   the launcher command with the same flags (`--append-system-prompt`, `--settings`, `--plugin-dir`, `--mcp-config`, `--allowedTools`,
   `--tools`, `--model`, `--session-id` / `--resume`), less the print-only ones, plus `--permission-mode` and `--effort`; and the
   print-mode command. It runs the interactive one in a tmux server on a private socket, attached through a pseudo-terminal of its
@@ -1030,13 +1030,16 @@ anthropics/claude-code#97074). Anthropic documents no such weighting, so this is
   setting shows no switch (`AssistantSettings.claude-interactive.test.tsx`). The apps do not show it yet; the assistant's
   `persona_settings` tool changes it from any client.
 - Tests: `TestTUITranslatorReadsATranscriptAsStreamJSON`, `TestTUIArgsDropPrintFlagsAndCarryTheStartModes`,
-  `TestTUIProcessRestartsForModeAndEffort`, `TestInteractiveStartGoesThroughTheBridgeAndItsFallbackIsVisible`,
-  `TestPrintModeStartNeverRunsTheBridge`, `TestBridgeFallsBackToPrintModeVisibly`, `TestUndeliveredMessagesFailTheirTurn`,
-  `TestFallbackForwardsOnlyMessages`, `TestCompactingAStoppedConversationKeepsInteractive`, `TestFallbackThatDiesIsAFailedStart`,
-  `TestFallbackThatCannotRunSaysNothing`, `TestALongInteractiveCommandStartsInTmux`, `TestATmuxThatRefusesToStartSaysWhy`,
-  `TestTUIScriptQuotesEveryArgument`, `TestAMessageWithNoModelPickKeepsInteractive`,
-  `TestInteractiveClaudeCodeDescendsFromTheBridge`, `TestTheInteractivePaneGetsThePrintModePWD`, `TestFallbackGetsThePrintModePWD`
-  `TestInteractiveQueueWithdrawsOneMessageByID` (`node/assistant_tui_test.go`), `TestWithdrawnInputIsNeverTyped`, `TestWithdrawnInputIsNotReplayed`,
+  `TestTUIProcessRestartsForModeAndEffort` (`node/assistant/tui/owner_test.go`),
+  `TestInteractiveStartGoesThroughTheBridgeAndItsFallbackIsVisible`,
+  `TestPrintModeStartNeverRunsTheBridge`, `TestCompactingAStoppedConversationKeepsInteractive`,
+  `TestFallbackThatDiesIsAFailedStart`, `TestAMessageWithNoModelPickKeepsInteractive`,
+  `TestInteractiveClaudeCodeDescendsFromTheBridge`, `TestInteractiveQueueWithdrawsOneMessageByID`
+  (`node/assistant_tui_entry_test.go`), `TestBridgeFallsBackToPrintModeVisibly`, `TestUndeliveredMessagesFailTheirTurn`,
+  `TestFallbackForwardsOnlyMessages`, `TestFallbackThatCannotRunSaysNothing`, `TestALongInteractiveCommandStartsInTmux`,
+  `TestATmuxThatRefusesToStartSaysWhy`, `TestTheInteractivePaneGetsThePrintModePWD`, `TestFallbackGetsThePrintModePWD`
+  (`node/assistant/tui/bridge_test.go`), `TestTUIControlWithdrawsAndRejects` (`node/assistant/tui/control_test.go`),
+  `TestTUIScriptQuotesEveryArgument`, `TestWithdrawnInputIsNeverTyped`, `TestWithdrawnInputIsNotReplayed`,
   `TestInputBeingTypedCannotBeWithdrawn`, `TestWithdrawRacesTyping` (`tuisubmit/input_withdraw_test.go`),
   `TestSendParamsClaudeInteractive`, `TestClaudeInteractiveSetting` (`assistant/claude_interactive_test.go`).
 
@@ -1965,7 +1968,7 @@ actions. To verify the Web flow, run the mock hub with `MOCK_SKIP_OCCURRENCE=1` 
 
 **Tasks it hands out** (#8045): a round's `task_plan` follows the plan rules ([unified-entry.md](unified-entry.md) "Plans"), and `user_requested` counts for nothing in it. A writable task waits on its card unless the owner let this scheduled task start its kind, on the card of one of its own rounds: the task's `start_grant`, shown with Remove on its page and dropped when the task changes. A task with a grant runs each round in a new conversation without the live snapshot, and a round that reads anything from outside (mail, Inbox, web pages, a shell) keeps the card; a task given facts, the report or a state note never offers a grant ([unified-entry.md](unified-entry.md) "A scheduled task's own start grant").
 
-**Wait for main-chat setup** (#4253, `assistant/schedule_ready.go`, design `docs/assistant/onboarding.md` 4.4): due runs check readiness without probing / tokens; if a required step (computer, Claude Code, model) is blocked, skip with "Computer or model not connected yet; skipped", no push / retry. Check only what's needed: follow-ups to another computer don't await assistant computer; tasks using another launcher don't await main-chat Claude / model. "Run now" isn't blocked (user must see actual errors), nor one-shot tasks (reminders, assistant follow-ups): they disable on due, so skipping loses them; send normally, push failures, retry once. If a user-action setup step (no computer, not logged in, invalid key…) causes a skip, store `routines_waiting` in `assistant.readiness` (not sleeping / offline computers; wakeup isn't news), clear before the first full-ready run (`mode: full`), and add a main-chat activity `notice`. Default morning briefing stays enabled.
+**Wait for main-chat setup** (#4253, `assistant/schedule/ready_gate.go`, design `docs/assistant/onboarding.md` 4.4): due runs check readiness without probing / tokens; if a required step (computer, Claude Code, model) is blocked, skip with "Computer or model not connected yet; skipped", no push / retry. Check only what's needed: follow-ups to another computer don't await assistant computer; tasks using another launcher don't await main-chat Claude / model. "Run now" isn't blocked (user must see actual errors), nor one-shot tasks (reminders, assistant follow-ups): they disable on due, so skipping loses them; send normally, push failures, retry once. If a user-action setup step (no computer, not logged in, invalid key…) causes a skip, store `routines_waiting` in `assistant.readiness` (not sleeping / offline computers; wakeup isn't news), clear before the first full-ready run (`mode: full`), and add a main-chat activity `notice`. Default morning briefing stays enabled.
 
 Readiness skips carry the optional persisted `not_ready` flag (#1857). The failure-streak counter ignores them, including temporary sleep / offline skips: they do not increase or reset the streak, and cannot trigger its notification. Other failures and skips still count as before. Existing history without the flag is not reclassified from its localized error text; the ready-again notice above is unchanged.
 
@@ -2200,7 +2203,7 @@ When the rerun fails too, or a task's runs fail twice in a row, the failure is e
 
 ### A round whose previous round is still on its task (#20981)
 
-Under #20861's overlap rules, a scheduled round whose `task_plan` plans the same task while the schedule's previous round is still on it is refused ("existing to-do … matches this request"), and nothing starts. The round itself ran, so its run used to read `ok`. Now `taskPlanFrom` notes such a refusal (`noteRoundOverlap`, `assistant/schedule_round_overlap.go`). When the overlapping to-do was planned by an earlier round of the same schedule (its `origin` is that round's session), the round's run is recorded as skipped (`schedule.RunSkipped`) with `assistant-schedule.previous_round_task_running` as its error, naming the task, as a run skipped for a busy conversation is (`busy_skipped`). Any other refusal leaves the run as it is, including a round that plans its own task twice.
+Under #20861's overlap rules, a scheduled round whose `task_plan` plans the same task while the schedule's previous round is still on it is refused ("existing to-do … matches this request"), and nothing starts. The round itself ran, so its run used to read `ok`. Now `taskPlanFrom` notes such a refusal (`NoteRoundOverlap`, `assistant/schedule/round_overlap.go`). When the overlapping to-do was planned by an earlier round of the same schedule (its `origin` is that round's session), the round's run is recorded as skipped (`schedule.RunSkipped`) with `assistant-schedule.previous_round_task_running` as its error, naming the task, as a run skipped for a busy conversation is (`busy_skipped`). Any other refusal leaves the run as it is, including a round that plans its own task twice.
 
 ### Put it in the Inbox when done (#6430)
 
@@ -3414,9 +3417,9 @@ An ordinary extension conversation is an assistant conversation (the assistant d
   Its user lines are never queued as the owner's words, whichever token opened it ([owner-utterances.md](./owner-utterances.md), #25203): a live check of an extension's tools opens its guest with that extension's token, so the conversation is also `extension`-opened.
   Conversations without `guest` are exactly as before. An extension first asks `GET /api/v1/assistant/capabilities` (`{"guest_conversations": true}`): an older hub would ignore `guest` and start an ordinary conversation, so on 404 the extension starts none.
 - **Directory**: the hub has the node's `assistant.guest_prepare` write `.persona/guest` with only a guest CLAUDE.md / AGENTS.md (`prompts/assistant/guest_claude_md.md`), leaving the assistant's connectors, CLIs and skills alone. A node that doesn't know the method (too old) gets a 400 and nothing starts.
-- **Node** (`node/assistant_guest.go`): Claude Code on the CLI (Codex and agent runtimes such as DSH are refused), never the warm spare process.
+- **Node** (`node/assistant/guest/session.go`): Claude Code on the CLI (Codex and agent runtimes such as DSH are refused), never the warm spare process.
   Every CLI process it runs in (start, resume, compaction, model switch) has `--strict-mcp-config` (only Persona's own MCP server, none of the user's or the extensions'), `--tools ""` (except meeting rooms, which default to `--tools WebSearch` and add `WebFetch` only when the hub explicitly grants `guest.web_read: true`, while keeping all local shell, file, edit, agent, and skill built-ins stripped), and `--allowedTools` naming only its allowed tools.
-  None of the owner's Claude Code setup reaches it either (#5786), as for a meeting's room ([meeting-minutes.md](./meeting-minutes.md) "Nothing of the owner's Claude Code setup"): every CLI process also has `--setting-sources project` and the guest's own `--settings` (`node/assistant_guest.go` `guestSettingsFile`), which excludes the CLAUDE.md and AGENTS.md files and `.claude/rules` of every directory above its own and of the user's profile, turns auto memory off, and keeps only the environment, login and model keys of the launcher's and the profile's settings. Without the excludes, `--setting-sources project` would still read `~/.claude/CLAUDE.md` and every `~/.claude/rules` file as the home directory's project files.
+  None of the owner's Claude Code setup reaches it either (#5786), as for a meeting's room ([meeting-minutes.md](./meeting-minutes.md) "Nothing of the owner's Claude Code setup"): every CLI process also has `--setting-sources project` and the guest's own `--settings` (`node/assistant/guest/prepare.go` `Settings`), which excludes the CLAUDE.md and AGENTS.md files and `.claude/rules` of every directory above its own and of the user's profile, turns auto memory off, and keeps only the environment, login and model keys of the launcher's and the profile's settings. Without the excludes, `--setting-sources project` would still read `~/.claude/CLAUDE.md` and every `~/.claude/rules` file as the home directory's project files.
   A launcher's own arguments still reach it, as they reach every process the launcher starts (for example a shell function that appends a system prompt file): run guest conversations on a launcher without them.
   The manager registers the guest's session id and tools before starting the node, as it does for a meeting's room:
   Claude Code lists the Persona MCP server's tools as it starts, and a first list asked for before the registration

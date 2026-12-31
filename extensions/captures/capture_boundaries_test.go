@@ -722,8 +722,8 @@ func TestFilerDocumentAndErrorBoundaries(t *testing.T) {
 			}
 		})
 	}
-	if doc := captureDocument(Capture{ID: "cap_long_title", CreatedAt: created, Classification: Classification{Tagged: true, Title: strings.Repeat("\u9577", 100)}}, "en"); len([]rune(doc.Title)) != briefTitleMost+1 {
-		t.Fatalf("long title runes = %d, want %d", len([]rune(doc.Title)), briefTitleMost+1)
+	if doc := captureDocument(Capture{ID: "cap_long_title", CreatedAt: created, Classification: Classification{Tagged: true, Title: strings.Repeat("\u9577", 100)}}, "en"); len([]rune(doc.Title)) > briefTitleMost {
+		t.Fatalf("long title runes = %d, want at most %d (ellipsis counts)", len([]rune(doc.Title)), briefTitleMost)
 	}
 
 	t.Run("file errors and idempotency", func(t *testing.T) {

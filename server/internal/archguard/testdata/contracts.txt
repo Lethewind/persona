@@ -64,6 +64,7 @@ internal/nodeproto
 internal/noderunner/runnerproto
 internal/orcart/journalwire
 internal/outboundhookwire
+internal/permissionmodel/modelwire
 internal/proto
 internal/readonlycmd/readonlywire
 internal/recordingwire

@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extmgr/procdrain"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/recordingwire"
@@ -43,7 +44,11 @@ func (h *recordingHub) requests() int {
 }
 
 func (h *recordingHub) drain(action extension.DrainAction) extwire.ExtensionDrainReport {
-	return h.ext.DrainExtensions(h.t.Context(), extwire.ExtensionDrainRequest{Action: action, TimeoutMS: 4000, // as a hub that stops gives it
+	return h.drainWithin(action, 4000) // as a hub that stops gives it
+}
+
+func (h *recordingHub) drainWithin(action extension.DrainAction, ms int) extwire.ExtensionDrainReport {
+	return h.ext.DrainExtensions(h.t.Context(), extwire.ExtensionDrainRequest{Action: action, TimeoutMS: ms,
 		ExtensionIDs: []wireids.ExtensionID{"recording"}})
 }
 
@@ -123,11 +128,13 @@ func TestAServiceThatKeepsFailingIsAskedThreeTimes(t *testing.T) {
 
 // Restarts change nothing of that: one between two tries forgets no failure, and one in the middle of a try is none.
 func TestRestartsDoNotChangeHowOftenAFailingServiceIsAsked(t *testing.T) {
-	t.Parallel()
+	// Runs serially because it temporarily lowers the package-level procdrain.RestartWait.
+	saved := procdrain.RestartWait
+	t.Cleanup(func() { procdrain.RestartWait = saved }) // after the hub stopped
 	h := newRecordingHub(t)
-	restart := func() {
+	restart := func(drainMS int) {
 		h.t.Helper()
-		h.drain(extension.DrainActionDrain)
+		h.drainWithin(extension.DrainActionDrain, drainMS)
 		h.ok("POST", "/api/v1/extensions/recording/-/restart", `{}`)
 	}
 	h.finishing(refused)
@@ -139,7 +146,7 @@ func TestRestartsDoNotChangeHowOftenAFailingServiceIsAsked(t *testing.T) {
 		<-r.Context().Done()
 	}
 	h.mu.Unlock()
-	restart()
+	restart(4000)
 	select {
 	case <-hung:
 	case <-time.After(30 * time.Second):
@@ -148,7 +155,9 @@ func TestRestartsDoNotChangeHowOftenAFailingServiceIsAsked(t *testing.T) {
 	h.mu.Lock()
 	h.speech = refused
 	h.mu.Unlock()
-	restart()
+	// The try under way never ends: however long the restart waits for it, it is cut off.
+	procdrain.RestartWait = time.Second
+	restart(1000)
 	h.failed(3) // the second failure
 	h.tryAgain()
 	h.failed(4)

@@ -28,7 +28,7 @@ func BenchmarkGuestTranscriptPath(b *testing.B) {
 	for b.Loop() {
 		pass := newListRound()
 		for _, src := range paths {
-			n.isGuestTranscriptPathIn(src, pass)
+			n.guestPaths(pass).GuestTranscript(src)
 		}
 	}
 }

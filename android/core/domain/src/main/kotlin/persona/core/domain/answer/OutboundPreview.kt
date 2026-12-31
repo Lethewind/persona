@@ -12,6 +12,10 @@ val OutboundChannels: Set<String> = setOf(
     "mail_send", "collab_send", "mcp_outward", "larkcli",
 )
 
+/** Trimmed, lowercase channel membership mirroring server `proto.OutwardMessageChannel`. */
+fun isOutboundMessageChannel(channel: String?): Boolean =
+    channel != null && channel.trim().lowercase() in OutboundChannels
+
 /** Explicit body truncation reasons (U1-V5). */
 val OutboundTruncationReasons: Set<String> = setOf(
     "transport_cap", "preview_cap", "summary_cap", "card_cap",
@@ -77,11 +81,20 @@ data class OutboundPreviewSummary(
 val Interaction.hasNonBlankEditableText: Boolean
     get() = kind == "permission" && !editableText.isNullOrBlank()
 
-/** Any permission card that writes outward: outward flag, editable text, canonical preview, outward decision class or channel. */
+/**
+ * Any permission card that writes outward (U1-V1): `outward_write`, non-null `message_preview` (even an empty
+ * object), non-blank `editable_text`, outward `decision_class`, a degraded outward preview, or a tool name /
+ * remembered channel matching one of the eight outward channels after trim + lowercase normalization
+ * (`proto.IsOutwardCard` / `proto.OutwardMessageChannel`). Ordinary shell and file cards are never outward.
+ */
 val Interaction.isOutboundCard: Boolean
-    get() = outwardWrite == true || hasNonBlankEditableText || messagePreview != null ||
+    get() = outwardWrite == true ||
+        messagePreview != null ||
+        hasNonBlankEditableText ||
         decisionClass == "outward" ||
-        (messagePreview?.channel ?: degradedPreviewChannel)?.let { it in OutboundChannels } == true
+        degradedOutboundPreview ||
+        isOutboundMessageChannel(toolName) ||
+        isOutboundMessageChannel(degradedPreviewChannel)
 
 /** Any outward card, truncation, or review floor that must be reviewed on the full card before Allow. */
 val Interaction.requiresFullPreviewReview: Boolean
@@ -90,15 +103,17 @@ val Interaction.requiresFullPreviewReview: Boolean
 /**
  * Server refresh that drops `message_preview` to summary-only (U1-V3). When the card was outward (including a
  * channel-only outward card without `outward_write`) and has no non-blank `editable_text`, the review floor
- * `requires_review=true` is enforced on the degraded card.
+ * `requires_review=true` is enforced on the degraded card. The remembered channel and outward marker keep the
+ * degraded card outward so a missing canonical body stays fail-closed (`Absent` and blocked).
  */
 fun Interaction.degradeOutboundPreview(): Interaction {
     val outward = isOutboundCard
     val keepEditable = hasNonBlankEditableText
-    val channel = messagePreview?.channel ?: degradedPreviewChannel
+    val channel = messagePreview?.channel?.trim()?.lowercase()?.takeIf(String::isNotEmpty) ?: degradedPreviewChannel
     return copy(
         messagePreview = null,
         degradedPreviewChannel = channel,
+        degradedOutboundPreview = degradedOutboundPreview || outward,
         requiresReview = requiresReview || (outward && !keepEditable),
     )
 }
@@ -107,11 +122,11 @@ fun Interaction.degradeOutboundPreview(): Interaction {
 val Interaction.hasCanonicalOutboundBody: Boolean
     get() = !messagePreview?.body.isNullOrBlank() || hasNonBlankEditableText
 
-/** Derived wire preview state; `absent` when no canonical preview body exists. */
+/** Derived wire preview state; `absent` when no non-blank canonical preview body exists (U1-V3 fail-closed). */
 val Interaction.outboundPreviewState: OutboundPreviewState
     get() = when {
         messagePreview?.truncated == true || !messagePreview?.truncationReason.isNullOrBlank() -> OutboundPreviewState.Truncated
-        messagePreview?.body != null -> OutboundPreviewState.Full
+        !messagePreview?.body.isNullOrBlank() -> OutboundPreviewState.Full
         else -> OutboundPreviewState.Absent
     }
 
@@ -119,14 +134,15 @@ val Interaction.outboundPreviewState: OutboundPreviewState
 fun Interaction.outboundPreviewSummary(): OutboundPreviewSummary {
     val preview: MessagePreview? = messagePreview
     val editableValue = editableText?.takeIf(String::isNotBlank)
+    val previewBody = preview?.body?.takeIf(String::isNotBlank)
     val previewState = outboundPreviewState
     val previewSource = if (previewState != OutboundPreviewState.Absent || hasNonBlankEditableText) {
         OutboundPreviewSource.Canonical
     } else OutboundPreviewSource.Summary
-    val body = editableValue ?: preview?.body
+    val body = editableValue ?: previewBody
     val bodySource = when {
         editableValue != null -> OutboundBodySource.EditableText
-        preview?.body != null -> OutboundBodySource.Preview
+        previewBody != null -> OutboundBodySource.Preview
         else -> OutboundBodySource.Absent
     }
     val truncated = preview?.truncated == true || !preview?.truncationReason.isNullOrBlank()

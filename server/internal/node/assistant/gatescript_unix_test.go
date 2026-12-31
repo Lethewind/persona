@@ -35,6 +35,14 @@ func (testGateScriptDeps) PrepareCommand(cmd *exec.Cmd) {
 	osproc.MSYSCmdLine(cmd)
 }
 
+// briefWaitDeps waits less than production does for output that a leftover child holds open.
+type briefWaitDeps struct{ testGateScriptDeps }
+
+func (d briefWaitDeps) PrepareCommand(cmd *exec.Cmd) {
+	d.testGateScriptDeps.PrepareCommand(cmd)
+	cmd.WaitDelay = 500 * time.Millisecond
+}
+
 func gateResultText(r proto.ToolResult) string {
 	if len(r.Content) == 0 {
 		return ""
@@ -66,12 +74,12 @@ func writeGateScript(t *testing.T, body string) string {
 
 // runGateScriptWithin runs the script and fails the test when it has not returned within limit (the result is then
 // left to the goroutine; the cleanup kills what the script started).
-func runGateScriptWithin(t *testing.T, ctx context.Context, script string, limit time.Duration) (proto.ToolResult, time.Duration) {
+func runGateScriptWithin(t *testing.T, ctx context.Context, d gateScriptDeps, script string, limit time.Duration) (proto.ToolResult, time.Duration) {
 	t.Helper()
 	done := make(chan proto.ToolResult, 1)
 	start := time.Now()
 	go func() {
-		done <- runGateScript(ctx, testGateScriptDeps{}, "gate", script, nil, filepath.Dir(script), nil)
+		done <- runGateScript(ctx, d, "gate", script, nil, filepath.Dir(script), nil)
 	}()
 	select {
 	case res := <-done:
@@ -124,7 +132,7 @@ func TestGateScriptBackgroundChildExitsWithTheScript(t *testing.T) {
 	killPidFileAtCleanup(t, pidFile)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	res, took := runGateScriptWithin(t, ctx, script, 10*time.Second)
+	res, took := runGateScriptWithin(t, ctx, briefWaitDeps{}, script, 10*time.Second)
 	pid := leftoverPid(t, pidFile)
 	t.Logf("returned in %v: %q (error %v)", took, gateResultText(res), res.IsError)
 	if took > 3*time.Second {
@@ -146,7 +154,7 @@ func TestGateScriptTimeoutStopsTheWholeGroup(t *testing.T) {
 	killPidFileAtCleanup(t, pidFile)
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	res, took := runGateScriptWithin(t, ctx, script, 10*time.Second)
+	res, took := runGateScriptWithin(t, ctx, testGateScriptDeps{}, script, 10*time.Second)
 	pid := leftoverPid(t, pidFile)
 	t.Logf("returned in %v: %q (error %v)", took, gateResultText(res), res.IsError)
 	if took > 3*time.Second {

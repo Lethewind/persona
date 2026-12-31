@@ -121,7 +121,7 @@ func switched(t *testing.T, turns int, refused bool) switchedHost {
 // rewind goes back to the second computer's item target; it returns what the manager kept.
 func (h switchedHost) rewind(t *testing.T, target string) ([]db.ConversationBranch, error) {
 	t.Helper()
-	_, failed := New(h, nil).Rewind(t.Context(), "first", devicewire.NodeCall{MachineID: "first", Method: assistantwire.DeviceSessionRewind,
+	_, failed := New(h).Rewind(t.Context(), "first", devicewire.NodeCall{MachineID: "first", Method: assistantwire.DeviceSessionRewind,
 		Params: json.RawMessage(`{"session_id":"chat","target_item_id":"` + proto.SegmentItemID("two", target) + `","restore":"conversation","reason":"rewind"}`)})
 	kept, err := h.store.ListCommittedBranches(t.Context(), "first", "chat")
 	if err != nil {
@@ -133,7 +133,7 @@ func (h switchedHost) rewind(t *testing.T, target string) ([]db.ConversationBran
 // shown is the end of the conversation as a client reads it now, with the branches that are offered there.
 func (h switchedHost) shown(t *testing.T) (items []proto.Item, tails []proto.BranchSummary) {
 	t.Helper()
-	c, params := New(h, nil), json.RawMessage(`{"session_id":"chat","limit":80}`)
+	c, params := New(h), json.RawMessage(`{"session_id":"chat","limit":80}`)
 	for try := 0; ; try++ {
 		conv, err := h.store.LogicalConversation(t.Context(), "first", "chat")
 		if err != nil {

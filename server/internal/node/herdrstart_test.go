@@ -547,3 +547,31 @@ func TestPersonaOtherAgentsResumeWithLauncher(t *testing.T) {
 		t.Fatalf("reports %v", reports)
 	}
 }
+
+func TestHerdrServerStatusChecksStartWithoutLaunching(t *testing.T) {
+	n, sock := downHerdrNode(t)
+	fl := &fakeLaunch{}
+	withLaunchHerdr(t, fl)
+	check := func(want bool) {
+		t.Helper()
+		got, err := request(t, n, "herdr.server.status", map[string]any{"check_start": true})
+		if err != nil || got["start_blocked"] != want || fl.starts.Load() != 0 {
+			t.Fatalf("status = %v, err = %v, starts = %d; want blocked=%v without launching", got, err, fl.starts.Load(), want)
+		}
+	}
+	check(false) // stopped but installed and allowed to start
+	findHerdr = func(context.Context, string) string { return "" }
+	check(true)
+	if _, err := request(t, n, "node.configure", map[string]any{"herdr_autoinstall": true}); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	n.hstart.SetAutostart(false)
+	check(true)
+	_ = os.MkdirAll(filepath.Dir(sock), 0o700)
+	serveSocket(t, sock)
+	check(false) // a live server needs neither a binary nor autostart
+	if got, err := request(t, n, "herdr.server.status", nil); err != nil || got["start_blocked"] != nil {
+		t.Fatalf("ordinary status changed: %v, %v", got, err)
+	}
+}

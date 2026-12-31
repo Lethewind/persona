@@ -8,6 +8,15 @@ import (
 	"strings"
 )
 
+// ModelLimit is an opt-in manager budget for a provider and a resolved model.
+// A non-positive value leaves that dimension unrestricted.
+type ModelLimit struct {
+	Provider      string `json:"provider"`
+	Model         string `json:"model"`
+	MaxConcurrent int    `json:"max_concurrent,omitempty"`
+	RPM           int    `json:"rpm,omitempty"`
+}
+
 // Config is a model to call: the gateway, its API, the key and the model (manager.json's "ai" and the per-task models).
 type Config struct {
 	// API is "messages" (Anthropic Messages, the default), "responses" (OpenAI Responses), "chat" (OpenAI Chat Completions), or "gemini" (Google Gemini generateContent).
@@ -30,6 +39,8 @@ type Config struct {
 	// output_config.effort. "off" maps to Chat/Responses "none" and the model's supported Messages no-thinking mode,
 	// or low effort when it cannot disable it.
 	ReasoningEffort string `json:"reasoning_effort"`
+	// ModelLimit is resolved locally after selecting the concrete provider and model.
+	ModelLimit ModelLimit `json:"-"`
 	// ModelEfforts holds the model's declared supported thinking levels from the provider catalog (AllEfforts when set,
 	// else Efforts); empty means unknown. Used at request time when Request.DisableThinking overrides ReasoningEffort.
 	ModelEfforts []string `json:"-"`

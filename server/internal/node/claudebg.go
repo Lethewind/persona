@@ -296,7 +296,7 @@ func (n *Node) claudeSessions(procs []claudeProc, rows []proto.Session, seen, li
 			s.Loop, s.Goal, s.Plan = m.loop, m.goal, m.plan
 			n.setBackground(&s, m)
 		}
-		n.setBackgroundWait(&s)
+		n.backgroundWatch.Settle(&s, n.backgroundClaudes)
 		s.Subagents = n.subagentsInPass(id, pass.files())
 		if source == proto.SourceClaudeDesktop {
 			n.decorateClaudeDesktop(&s, index, projects)

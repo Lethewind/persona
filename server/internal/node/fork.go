@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/secgate/runtimebind"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -49,7 +50,7 @@ func (n *Node) forkableIn(s proto.Session, pass *listRound) bool {
 		if s.Capabilities != nil && s.Capabilities.Fork {
 			ok = n.assistantOrigin(s.SessionID) != originInbox
 		} else {
-			t = n.runtimes.transcriptOf(s.SessionID)
+			t = n.runtimes.TranscriptOf(s.SessionID)
 			ok = t != "" && copies && !n.runtimeAssistantIn(s.SessionID, pass) && copied.forkSource(t) != ""
 		}
 	} else {
@@ -66,11 +67,11 @@ func (n *Node) forkableIn(s proto.Session, pass *listRound) bool {
 	if !ok {
 		return false
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfoLookup(s.SessionID, s.Cwd, false, pass); isGuest {
+	if isGuest, _, _, _, _ := n.guests(pass).Lookup(s.SessionID, s.Cwd, false); isGuest {
 		return false
 	}
 	if t != "" {
-		if isGuest, _, _, _, _ := n.guestSessionInfoLookup(t, s.Cwd, false, pass); isGuest {
+		if isGuest, _, _, _, _ := n.guests(pass).Lookup(t, s.Cwd, false); isGuest {
 			return false
 		}
 	}
@@ -121,10 +122,10 @@ func (n *Node) forkWith(ctx context.Context, id, at string, o forkOptions) (newI
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return "", false, err
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(id, ""); isGuest {
 		return "", false, refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
 	}
-	if n.isVisitorSession(id) {
+	if n.sessionFlags().Visitor(id) {
 		return "", false, refusal("fork_unsupported", "Visitor sessions cannot be forked", nil)
 	}
 	if h, _, _ := n.runtimes.belongs(id); n.readonlyForkBlocked(h, id) {
@@ -175,8 +176,8 @@ func (n *Node) forkWith(ctx context.Context, id, at string, o forkOptions) (newI
 	if desktop && outside.Cwd == "" && n.sessionScope == nil {
 		desktopCwd = claudedesktop.ReadIndex(n.home).About[id].Cwd
 	}
-	cwd := claude.TranscriptCwd(src, []string{st.Cwd(), outside.Cwd, m.start, m.cwd, desktopCwd}, nodeassistant.W122GuestClaudeProjectName)
-	if isGuest, _, _, _, _ := n.guestSessionInfo(id, cwd); isGuest || n.isGuestTranscriptPathIn(src, nil) {
+	cwd := claude.TranscriptCwd(src, []string{st.Cwd(), outside.Cwd, m.start, m.cwd, desktopCwd}, sessionassistant.ClaudeProjectName)
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(id, cwd); isGuest || n.guestPaths(nil).GuestTranscript(src) {
 		return "", false, refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
 	}
 	knownProject := outside.pid != 0 || desktop
@@ -261,7 +262,7 @@ func (n *Node) forkWith(ctx context.Context, id, at string, o forkOptions) (newI
 // named it (recorded): named, it is a second .claude.json inside ~/.claude and, on a Mac, another keychain login, so
 // the branch would start signed out or at the first-run screens (docs/lessons/agents.md, plugins from a folder).
 func (n *Node) branchProfile(profile, recorded string) string {
-	if recorded == "" && sameScopePath(profile, filepath.Join(n.home, ".claude")) {
+	if recorded == "" && nodeassistant.SameScopePath(profile, filepath.Join(n.home, ".claude")) {
 		return ""
 	}
 	return profile
@@ -304,7 +305,7 @@ func (n *Node) forkRuntime(ctx context.Context, s proto.Session, at string) (str
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return "", err
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfo(s.SessionID, s.Cwd); isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(s.SessionID, s.Cwd); isGuest {
 		return "", refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
 	}
 	h, _, _ := n.runtimes.belongs(s.SessionID)
@@ -322,11 +323,11 @@ func (n *Node) forkRuntime(ctx context.Context, s proto.Session, at string) (str
 			return n.forkOnRuntime(ctx, h, s, at)
 		}
 	}
-	t := n.runtimes.transcriptOf(s.SessionID)
+	t := n.runtimes.TranscriptOf(s.SessionID)
 	src := ""
 	if t != "" {
 		src = n.claudeTranscript(t, true)
-		if isGuest, _, _, _, _ := n.guestSessionInfo(t, s.Cwd); isGuest || n.isGuestTranscriptPathIn(src, nil) {
+		if isGuest, _, _, _, _ := n.guests(nil).Resolve(t, s.Cwd); isGuest || n.guestPaths(nil).GuestTranscript(src) {
 			return "", refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
 		}
 	}
@@ -365,7 +366,7 @@ func (n *Node) forkOnRuntime(ctx context.Context, h *runtimeConn, source proto.S
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return "", err
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfo(source.SessionID, source.Cwd); isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(source.SessionID, source.Cwd); isGuest {
 		return "", refusal("fork_unsupported", "Guest sessions cannot be forked", nil)
 	}
 	if n.assistantOrigin(source.SessionID) == originInbox {

@@ -45,7 +45,7 @@ func (n *Node) checkpointSessionGuard(ctx context.Context, session, action strin
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return err
 	}
-	if n.isVisitorSession(session) {
+	if n.sessionFlags().Visitor(session) {
 		return refusal("visitor_unsupported", "Visitor sessions cannot "+action+" checkpoints.", nil)
 	}
 	return nil

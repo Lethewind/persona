@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -262,7 +263,7 @@ func TestArgsHasPrintFlagTable(t *testing.T) {
 	}
 }
 
-func TestLiveProcIdentityAndRestartGoneCode(t *testing.T) {
+func TestLiveProcIdentity(t *testing.T) {
 	p := NewLiveProc(42, "start", "w1:p1", 7, []string{"claude"})
 	if !p.Known() || p.PID() != 42 || p.Start() != "start" || p.Pane() != "w1:p1" || p.PanePID() != 7 {
 		t.Fatalf("LiveProc getters mismatch: %+v", p)
@@ -271,8 +272,12 @@ func TestLiveProcIdentityAndRestartGoneCode(t *testing.T) {
 	if empty.Known() {
 		t.Fatal("zero LiveProc must be unknown")
 	}
-	gone := NewRestartGoneError("gone", "process_exited")
-	if gone.Error() != "gone" || gone.Code() != "process_exited" {
-		t.Fatalf("RestartGoneError mismatch: %+v", gone)
+}
+
+func TestDescendants(t *testing.T) {
+	got := Descendants(map[int]int{2: 1, 3: 2, 4: 2, 5: 9, 6: 6}, []int{1, 1, 0})
+	slices.Sort(got)
+	if !slices.Equal(got, []int{2, 3, 4}) {
+		t.Fatalf("below 1: %v", got)
 	}
 }

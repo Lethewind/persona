@@ -51,7 +51,7 @@ export async function handleLinkRoutingClick(request: LinkRoutingClickRequest): 
     const target = getState().machines.find((machine) => machine.id === decision.targetMachineId);
     if (target?.online && target.preview_url) {
       void import("./link-routing-execution").then((m) =>
-        m.openLinkInAppBrowser({
+        m.openLinkInAppOrTunnel({
           machineId: decision.targetMachineId!,
           sourceMachineId: context.sourceMachineId,
           sourceSessionId: context.sessionId,

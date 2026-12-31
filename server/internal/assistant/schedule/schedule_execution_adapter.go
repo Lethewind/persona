@@ -38,6 +38,11 @@ func (c *Component) finishFailure(result taskAttemptResult) (proto.Session, erro
 }
 
 func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool, transientAttempt int, dispatch *scheduledDispatchTracker) taskAttemptResult {
+	// A retired module slot task is frozen before any mode branch: no execution,
+	// no skip record, no failure alert, and no owned-slot consumer call.
+	if t.hasModuleOwner() {
+		return taskAttemptResult{task: t, handled: true}
+	}
 	if t.owned() {
 		return c.runOwnedSlotOnce(t, due, now, manual, retried, dispatch)
 	}

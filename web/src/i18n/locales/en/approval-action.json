@@ -50,6 +50,11 @@
   "message_preview_truncated": "The message body is incomplete and can't be allowed. Prepare the full content again.",
   "message_preview_missing": "No message body was received, so this can't be allowed.",
   "message_preview_subject": "Subject",
+  "message_preview_reply": "Reply",
   "message_preview_attachments": "Attachments",
-  "message_preview_no_body": "No text body; only the subject and attachments are sent."
+  "message_preview_no_body": "No text body; only the subject and attachments are sent.",
+  "message_preview_truncated_meta": "Preview truncated ({reason}); the full message is {original} characters.",
+  "message_preview_truncated_meta_unknown_length": "Preview truncated ({reason}); the full message length is unknown.",
+  "message_preview_truncated_editable": "The edited text will be sent.",
+  "message_preview_truncated_reason_unknown": "length limit"
 }

@@ -63,7 +63,7 @@ func (noopLocker) Unlock() {}
 func TestGoneMessagesZeroTimestampOnTruncatedReadFailsClosed(t *testing.T) {
 	base := platformtest.NewBase(t)
 	devs := &cappedZeroTSDevices{}
-	c := New(zeroTSHost{fakeHost{base}, devs}, nil, WithRewound(
+	c := New(zeroTSHost{fakeHost{base}, devs}, WithRewound(
 		noopLocker{},
 		func(context.Context, string, json.RawMessage, time.Time) bool { return true },
 		func(context.Context, string, string, string, time.Time) bool { return true },
@@ -101,7 +101,7 @@ func TestSettleRewindsHandlesEmptyMessagesEntryWithoutPanic(t *testing.T) {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
-	c := New(memSettingsHost{fakeHost{base}, st}, nil, WithRewound(
+	c := New(memSettingsHost{fakeHost{base}, st}, WithRewound(
 		&mu,
 		func(context.Context, string, json.RawMessage, time.Time) bool { return true },
 		func(context.Context, string, string, string, time.Time) bool { return true },
@@ -126,7 +126,7 @@ func TestNoteToldEvictionDeterministicForTiedTimestamps(t *testing.T) {
 	run := func() []string {
 		base := platformtest.NewBase(t)
 		st := base.MemStore()
-		c := New(memSettingsHost{fakeHost{base}, st}, nil)
+		c := New(memSettingsHost{fakeHost{base}, st})
 		c.NoteTold(t.Context(), "chat", "msg-1", at, signals)
 		var stored map[string]toldSignal
 		if _, err := st.Setting(t.Context(), toldKey, &stored); err != nil {
@@ -160,7 +160,7 @@ func TestRapidNoteToldBoundsAndDeterminism(t *testing.T) {
 		runOnce := func() []string {
 			base := platformtest.NewBase(t)
 			st := base.MemStore()
-			c := New(memSettingsHost{fakeHost{base}, st}, nil)
+			c := New(memSettingsHost{fakeHost{base}, st})
 			c.NoteTold(t.Context(), "chat", "msg-1", at, signals)
 			var stored map[string]toldSignal
 			if _, err := st.Setting(t.Context(), toldKey, &stored); err != nil {

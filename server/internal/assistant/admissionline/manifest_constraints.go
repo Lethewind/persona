@@ -220,3 +220,71 @@ func CheckPlacementHardConstraints(
 	}
 	return "", nil, nil
 }
+
+// CheckSameOSReroute prevents implicit cross-OS spillover when a task targeting a specific source machine reroutes to
+// another computer. When both fromOS and altOS are known and differ, it returns an "os_mismatch" hit unless the task
+// has no concrete source machine ("", "auto") or explicitly opts in through placement_constraints.os or
+// placement_constraints.candidate_machines.
+func CheckSameOSReroute(
+	taskMachine, fromOS, altOS, altID, altName string,
+	canonical func(string) string,
+	c *assistantwire.PlacementConstraints,
+) (string, i18n.Args, error) {
+	src := strings.TrimSpace(taskMachine)
+	if src == "" || strings.EqualFold(src, "auto") {
+		return "", nil, nil
+	}
+	fromNorm := NormalizeOS(fromOS)
+	altNorm := NormalizeOS(altOS)
+	if fromNorm == "" || altNorm == "" || fromNorm == altNorm {
+		return "", nil, nil
+	}
+	if c != nil {
+		if NormalizeOS(c.OS) != "" {
+			return "", nil, nil // explicit placement_constraints.os already judged the candidate
+		}
+		if len(c.CandidateMachines) > 0 && MatchesCandidateMachine(c.CandidateMachines, altID, altName, canonical) {
+			return "", nil, nil // caller explicitly listed this alternative machine
+		}
+	}
+	label := strings.TrimSpace(altName)
+	if label == "" {
+		label = altID
+	}
+	return "os_mismatch", i18n.Args{"required": fromNorm, "actual": altNorm},
+		fmt.Errorf("computer %q has os %q, refusing cross-OS reroute from %q", label, altNorm, fromNorm)
+}
+
+// HomePrefixOS infers the OS implied by an absolute POSIX home prefix ("/home/..." -> "linux", "/Users/..." -> "darwin").
+// Empty string means the path carries no platform-specific home prefix.
+func HomePrefixOS(dir string) string {
+	d := strings.TrimSpace(dir)
+	switch {
+	case d == "/home" || strings.HasPrefix(d, "/home/"):
+		return "linux"
+	case d == "/Users" || strings.HasPrefix(d, "/Users/"):
+		return "darwin"
+	default:
+		return ""
+	}
+}
+
+// RehomeAllowed reports whether rewriting an absolute path from fromHome to toHome is safe across fromOS and toOS.
+// Tilde paths ("~", "~/...") are always portable; explicit absolute paths are not rewritten across differing known
+// operating systems, and a path under a platform-specific home prefix ("/home/...", "/Users/...") is not rewritten
+// onto a target computer whose known OS differs.
+func RehomeAllowed(dir, fromOS, toOS string) bool {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" || strings.HasPrefix(trimmed, "~") {
+		return true
+	}
+	fromNorm := NormalizeOS(fromOS)
+	toNorm := NormalizeOS(toOS)
+	if fromNorm != "" && toNorm != "" && fromNorm != toNorm {
+		return false
+	}
+	if prefixOS := HomePrefixOS(trimmed); prefixOS != "" && toNorm != "" && prefixOS != toNorm {
+		return false
+	}
+	return true
+}

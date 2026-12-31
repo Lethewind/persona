@@ -8,7 +8,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/sdk/go/wire"
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/testkit"
 	"net/http"
 	"net/http/httptest"
@@ -18,18 +30,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/sdk/go/wire"
-	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
-	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/nodeproto"
-	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func clearTestDevices(announced bool) *devsOver {
@@ -73,7 +73,7 @@ func clearTestFixture(t *testing.T, status string, announced bool) (*Service, *d
 		case "assistant.segment.interrupt":
 			return map[string]any{"settled": true, "status": proto.StatusIdle}, nil
 		case "assistant.segment.check":
-			return segmentTarget{Registered: true, Engine: "codex", SupervisionPolicy: true, Prepare: true}, nil
+			return devicewire.SegmentTarget{Registered: true, Engine: "codex", SupervisionPolicy: true, Prepare: true}, nil
 		case "assistant.segment.prepare":
 			return map[string]any{"session_id": "empty-chat", "prepared": true}, nil
 		case "assistant.prepare":
@@ -391,7 +391,7 @@ func TestDirectionClearPreservesConversationRelay(t *testing.T) {
 		t.Fatalf("clear did not activate: %d %v", status, out)
 	}
 	waitFor(t, "relay to reach the new segment", func() bool {
-		s.logicalSweep(ctx)
+		s.logicalHistory().LogicalSweep(ctx)
 		calls := devices.callsTo("server", DeviceAssistantSend)
 		if len(calls) > 1 {
 			t.Fatalf("relay duplicated: %s", calls)
@@ -469,7 +469,7 @@ func TestDirectionClearPreservesSupervisionReport(t *testing.T) {
 		t.Fatalf("clear did not activate: %d %v", status, body)
 	}
 	waitFor(t, "worker report to reach the new segment", func() bool {
-		s.logicalSweep(ctx)
+		s.logicalHistory().LogicalSweep(ctx)
 		item := received.Load()
 		return item != nil && strings.Contains(item.Text, report)
 	})
@@ -791,7 +791,7 @@ func newProfileRig(t *testing.T, rows ...string) *profileRig {
 		_ = json.Unmarshal(raw, &p)
 		switch {
 		case method == "assistant.segment.check":
-			return segmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
+			return devicewire.SegmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
 		case method == "claude.auth_status":
 			return proto.ClaudeAuthStatus{State: r.signedIn}, nil
 		case method == "assistant.segment.prepare" && (p.Launcher == "claude" || p.Launcher == "gw-oauth"):
@@ -823,7 +823,7 @@ func (r *profileRig) deliver(t *testing.T, sid string, params map[string]any) (m
 		err = r.s.call(t.Context(), "server", DeviceAssistantSend, p, &json.RawMessage{})
 	}
 	if c, _ := r.d.LogicalConversation(t.Context(), "server", sid); err == nil && c != nil && c.Epoch > 1 {
-		err = r.s.drainLogicalInput(t.Context(), r.d, c)
+		err = r.s.logicalHistory().DrainLogicalInput(t.Context(), r.d, c)
 	}
 	if err == nil && r.refused != before {
 		err = errors.New("the node refused the send")
@@ -846,7 +846,7 @@ func (r *profileRig) clear(t *testing.T, sid, op string, lang i18n.Lang) (int, m
 		waitFor(t, "the clear to settle", func() bool { // reconciled as the history loop's sweep does after a lock conflict
 			c, _ := r.d.LogicalConversation(t.Context(), "server", sid)
 			if c != nil && c.Switch != nil {
-				r.s.logicalSweep(t.Context())
+				r.s.logicalHistory().LogicalSweep(t.Context())
 			}
 			return c != nil && c.Switch == nil
 		})
@@ -1190,7 +1190,7 @@ func TestManagedProfileBoundaryMatrix(t *testing.T) {
 			t.Fatalf("switch %s: HTTP %d %s", op, code, raw)
 		}
 		c, _ := r.d.LogicalConversation(ctx, "server", "switched-side")
-		if err := s.advanceLogicalSwitch(ctx, r.d, c, nil); err != nil {
+		if err := s.logicalHistory().AdvanceLogicalSwitch(ctx, r.d, c, nil); err != nil {
 			t.Fatalf("switch %s: %v", op, err)
 		}
 	}
@@ -1258,7 +1258,7 @@ func TestDirectionClearOpensRefusedConversation(t *testing.T) {
 	}
 	clearTestPost(t, s, "lead-chat", "")
 	waitFor(t, "the message to go into the new segment", func() bool {
-		s.logicalSweep(t.Context())
+		s.logicalHistory().LogicalSweep(t.Context())
 		list, _ := s.devs.Sessions("server")
 		s.drainRelays("server", list)
 		calls := devices.callsTo("server", DeviceAssistantSend)

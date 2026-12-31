@@ -24,7 +24,7 @@ func TestBranchFeedLeavesOutStoredCodexNotices(t *testing.T) {
 	c := New(cachedFeedHost{fakeHost: fakeHost{platformtest.NewBase(t)}, items: []assistantwire.FeedItem{
 		{ID: "feed_codex_effort_01", Kind: "notice", Ref: "todo_1", Body: json.RawMessage(`{"text":"stored"}`)},
 		{ID: "feed_other", Kind: "notice", Ref: "todo_1", Body: json.RawMessage(`{"text":"Moved to another computer."}`)},
-	}}, nil)
+	}})
 	got := c.branchFeedItems(t.Context(), "conv", []proto.FeedID{"feed_codex_effort_01", "feed_other"})
 	if len(got) != 1 || got[0].ID != "feed_other" {
 		t.Fatalf("branch feed %+v, want the other notice only", got)

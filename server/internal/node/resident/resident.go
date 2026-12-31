@@ -17,7 +17,7 @@
 //	Node.mu -> assistant.Resident.mu -> assistant.Recoveries.mu
 //	Output.Order.mu -> Node.mu
 //	Node.mu -> state.mu
-//	titleMu -> switchShare.mu
+//	the lock of one book (Books) is a leaf: none is held while another lock is taken
 //
 // The kernel never calls back into the node root package while holding a lock,
 // so it introduces no new edge in the order above.
@@ -41,6 +41,9 @@ type Resident struct {
 	// directory is the process-long execution directory shared by every Node
 	// generation (sessionexec.Directory).
 	directory *sessionexec.Directory
+
+	// books are what sessions wait with across Node generations.
+	books *Books
 
 	// approvals is the process-long Claude plugin permission ledger: pending
 	// requests and completion receipts survive every Connection reconnect in
@@ -80,8 +83,10 @@ func New(permOccurrencesPath string) *Resident {
 	if permOccurrencesPath != "" {
 		managerEpochsPath = filepath.Join(filepath.Dir(permOccurrencesPath), "manager-epochs.json")
 	}
+	directory := sessionexec.NewDirectory()
 	return &Resident{
-		directory:     sessionexec.NewDirectory(),
+		directory:     directory,
+		books:         newBooks(directory),
 		approvals:     NewPermLedgerWithOccurrences(permOccurrencesPath),
 		stateDirty:    NewStateDirty(),
 		managerEpochs: NewManagerEpochFence(managerEpochsPath),
@@ -96,6 +101,9 @@ func (r *Resident) Directory() *sessionexec.Directory {
 	}
 	return r.directory
 }
+
+// Books returns what sessions wait with across Node generations.
+func (r *Resident) Books() *Books { return r.books }
 
 // Approvals returns the process-long Claude plugin permission ledger. A nil
 // kernel or a zero-value kernel yields a fresh usable private ledger (the

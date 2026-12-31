@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/t3code"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -67,8 +68,8 @@ func cleanBackgroundHeld(ids []string) []string { return runtimeextras.CleanBack
 // endUnheldBackground ends the background commands and Monitors of s, a runtime session whose turn is over, that the
 // runtime no longer holds (#31310).
 func endUnheldBackground(s *proto.Session, held []string, at time.Time) {
-	if gone := runtimeextras.UnheldBackgroundEndTimes(s, held, at, lastOutput); len(gone) > 0 {
-		endGone(s, gone)
+	if gone := runtimeextras.UnheldBackgroundEndTimes(s, held, at, subagentlife.LastOutput); len(gone) > 0 {
+		subagentlife.EndGone(s, gone)
 	}
 }
 
@@ -123,7 +124,7 @@ func (h *runtimeConn) setTranscripts(m map[string]string) (changed []string) {
 // transcriptOf is the Claude session holding the conversation of session id, as the runtime answering for it lists it,
 // or as a runtime that left listed it last (runtimeaway.go); "" for any other session. A subagent of such a session
 // ("<session>@<agent>") is not one: callers split it.
-func (b *runtimeRegistry) transcriptOf(id string) string {
+func (b *runtimeRegistry) TranscriptOf(id string) string {
 	if b == nil || id == "" {
 		return ""
 	}
@@ -206,7 +207,7 @@ func (n *Node) runtimeTranscript(id string) string {
 	if p, _, ok := strings.Cut(id, subagentSep); ok {
 		parent = p
 	}
-	t := n.runtimes.transcriptOf(parent)
+	t := n.runtimes.TranscriptOf(parent)
 	if t == "" || n.transcriptPath(t) == "" {
 		return ""
 	}
@@ -311,7 +312,7 @@ func (n *Node) forgetFile(id string) {
 // Code (Paseo: the agents this one created, #4494). Returns the Claude session id the transcript is (its own row is
 // left out of the list), "" when the row has none here.
 func (n *Node) mergeRuntimeTranscript(s *proto.Session) string {
-	t := n.runtimes.transcriptOf(s.SessionID)
+	t := n.runtimes.TranscriptOf(s.SessionID)
 	if t == "" {
 		return ""
 	}
@@ -355,6 +356,6 @@ func (n *Node) mergeRuntimeTranscript(s *proto.Session) string {
 	// details (including its local output file), and add only work it does not already describe.
 	s.Background = runtimeextras.MergeUniqueBackground(s.Background, own)
 	s.Loop, s.Goal, s.Plan = m.loop, m.goal, m.plan
-	s.Subagents = n.subagents(s.SessionID)
+	s.Subagents = n.subagentsInPass(s.SessionID, nil)
 	return t
 }

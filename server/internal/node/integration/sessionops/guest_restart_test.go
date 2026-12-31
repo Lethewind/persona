@@ -112,7 +112,7 @@ func TestGuestAfterRestart(t *testing.T) {
 	resumed(t, early, 1, <-held)
 	takes := map[string]bool{} // by the conversation's row: whether it takes messages
 	n.until("each guest's row", func() bool {
-		n.must("node.configure", map[string]any{"keep": []string{}}) // looks for transcripts again, as a new process would
+		n.must("node.configure", map[string]any{"keep_sessions": []string{}}) // looks for transcripts again, as a new process would
 		var list struct{ Sessions []proto.Session }
 		if err := json.Unmarshal([]byte(n.call("sessions.list", map[string]any{}).result), &list); err != nil {
 			t.Fatal(err)

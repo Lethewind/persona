@@ -175,6 +175,28 @@ func (h *compactHerdr) gotPrompts() []string {
 	return slices.Clone(h.prompts)
 }
 
+// keepTranscript has the terminal write what it is given to the transcript, as Claude does: a send ends once it finds its text there.
+func (h *compactHerdr) keepTranscript() {
+	h.mu.Lock()
+	h.onPrompt = func(text string) {
+		f, err := os.OpenFile(h.transcriptPath, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return
+		}
+		defer f.Close()
+		if text == "/compact" {
+			_, _ = f.WriteString(`{"type":"system","subtype":"compact_boundary","uuid":"cb1","timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `"}` + "\n")
+			return
+		}
+		line, _ := json.Marshal(map[string]any{
+			"type": "user", "uuid": "u-" + text, "timestamp": time.Now().UTC().Format(time.RFC3339),
+			"message": map[string]any{"role": "user", "content": text},
+		})
+		_, _ = f.Write(append(line, '\n'))
+	}
+	h.mu.Unlock()
+}
+
 func decodeCompactEvents(raw []string) []nodeproto.CompactDeliveryEvent {
 	out := make([]nodeproto.CompactDeliveryEvent, 0, len(raw))
 	for _, s := range raw {
@@ -326,6 +348,25 @@ func TestSessionSendCompactAfterTurnOutcomeEvents(t *testing.T) {
 			}
 			return false
 		})
+		// The manager gives its mark to the turn after this report: held behind a turn, or behind the compaction's own.
+		reported := func(message string) func() bool {
+			return func() bool {
+				return slices.Contains(n.events("session.turn"), `{"session_id":"`+sid+`","client_msg_id":"`+message+`","held":true}`)
+			}
+		}
+		n.until("the held message's report", reported("msg-ok-1"))
+		f, err := os.OpenFile(h.transcriptPath, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.WriteString(`{"type":"assistant","uuid":"a9","timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `","message":{"id":"m9","role":"assistant","model":"claude-sonnet-4-6","usage":{"input_tokens":190000},"content":[{"type":"text","text":"done"}]}}` + "\n" +
+			`{"type":"system","subtype":"turn_duration","uuid":"d9","parentUuid":"a9","timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `","durationMs":1000}` + "\n")
+		_ = f.Close()
+		n.untilRow("the full context again", sid, func(s proto.Session) bool { return s.ContextTokens == 190000 })
+		if r := n.ask("session.send", sid, map[string]any{"text": "inline-ok", "compact_if_full": true, "client_msg_id": "msg-inline-1"}); r.result == "" {
+			t.Fatalf("%+v", r)
+		}
+		n.until("the report of the message behind its own compaction", reported("msg-inline-1"))
 	})
 }
 
@@ -349,6 +390,7 @@ func TestSessionSendClaudeNativeCompactAndScreenSignals(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		h.keepTranscript()
 		r := n.ask("session.send", sid, map[string]any{"text": "follow up", "compact_if_full": true})
 		if r.code != "" || !strings.Contains(r.result, `"ok":true`) {
 			t.Fatalf("session.send failed: %+v", r)
@@ -369,24 +411,7 @@ func TestSessionSendClaudeNativeCompactAndScreenSignals(t *testing.T) {
 			t.Fatalf("expected Claude spinner screen to trigger compact_after_turn hold, got %+v", r)
 		}
 		// Let the turn finish so the held goroutine drains cleanly before cleanup.
-		h.mu.Lock()
-		h.onPrompt = func(text string) {
-			f, err := os.OpenFile(h.transcriptPath, os.O_APPEND|os.O_WRONLY, 0o600)
-			if err != nil {
-				return
-			}
-			defer f.Close()
-			if text == "/compact" {
-				_, _ = f.WriteString(`{"type":"system","subtype":"compact_boundary","uuid":"cb1","timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `"}` + "\n")
-				return
-			}
-			line, _ := json.Marshal(map[string]any{
-				"type": "user", "uuid": "u-" + text, "timestamp": time.Now().UTC().Format(time.RFC3339),
-				"message": map[string]any{"role": "user", "content": text},
-			})
-			_, _ = f.Write(append(line, '\n'))
-		}
-		h.mu.Unlock()
+		h.keepTranscript()
 		h.setStatus(proto.StatusIdle, "────\n❯ \n────\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n")
 		n.until("held spinner send delivered", func() bool {
 			return len(decodeCompactEvents(n.events(nodeproto.EventCompactDelivery))) == 1

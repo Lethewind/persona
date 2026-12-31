@@ -3,13 +3,14 @@ package node
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/traex"
 )
@@ -39,11 +40,11 @@ func (n *Node) refreshCodexAppHistoryCtx(ctx context.Context, id string) error {
 	}
 	defer release()
 	mark, size := codexhistory.ReadMark(p)
-	db := codexHistoryDBPath(src.home)
+	db := codexhistory.HistoryDBPath(src.home, codexNumberedDBGlob)
 	history := ""
 	if db != "" {
 		history = fileStamp(db) + fileStamp(db+"-wal")
-		if t.rebuildOnChange {
+		if t.RebuildOnChange {
 			history = traex.HistoryStamp(db, t.ID, history, querySQLite)
 		}
 	}
@@ -54,10 +55,7 @@ func (n *Node) refreshCodexAppHistoryCtx(ctx context.Context, id string) error {
 		return nil
 	}
 	segReady := !t.Paginated || !codexdesktop.IsContinuationPath(t.RolloutPath) || fileExists(t.RolloutPath) || fileExists(t.RolloutPath+".zst")
-	codexAppHistoryFailed.Lock()
-	f, failed := codexAppHistoryFailed.byPath[p]
-	codexAppHistoryFailed.Unlock()
-	if failed && f.updated == t.UpdatedAtMs && f.segReady == segReady && (time.Since(f.at) < codexAppHistoryRetrySoon || f.history == history && time.Since(f.at) < codexAppHistoryRetry) {
+	if codexhistory.AppHistoryFailures.RetryDue(p, t.UpdatedAtMs, history, segReady, time.Now(), codexAppHistoryRetrySoon) {
 		return errors.New("Codex history is waiting to retry a failed read")
 	}
 	ctx, cancel := context.WithTimeout(ctx, codexAppHistoryWait)
@@ -66,7 +64,7 @@ func (n *Node) refreshCodexAppHistoryCtx(ctx context.Context, id string) error {
 	if t.Paginated {
 		lineage = t.RolloutPath
 	}
-	grow := !t.rebuildOnChange && mark.Version == codexhistory.Version && mark.Size >= 0 && mark.Size == size && mark.TurnID != "" && mark.Lineage == lineage && (!mark.Open || t.includeRunning)
+	grow := !t.RebuildOnChange && mark.Version == codexhistory.Version && mark.Size >= 0 && mark.Size == size && mark.TurnID != "" && mark.Lineage == lineage && (!mark.Open || t.IncludeRunning)
 	res, err := writeCodexAppHistory(ctx, db, t, p, mark, grow)
 	if errors.Is(err, codexhistory.ErrChanged) { // a written turn is not what it was (the App rolled back): anew
 		res, err = writeCodexAppHistory(ctx, db, t, p, codexhistory.Mark{Turn: -1}, false)
@@ -75,13 +73,11 @@ func (n *Node) refreshCodexAppHistoryCtx(ctx context.Context, id string) error {
 		_, size = codexhistory.ReadMark(p)
 		err = codexhistory.WriteMark(p, codexhistory.MarkFromResult(res, t.UpdatedAtMs, history, size, lineage))
 	}
-	codexAppHistoryFailed.Lock()
 	if err != nil {
-		codexAppHistoryFailed.byPath[p] = codexHistoryFailure{t.UpdatedAtMs, history, segReady, time.Now()}
+		codexhistory.AppHistoryFailures.Put(p, codexhistory.NewFailure(t.UpdatedAtMs, history, segReady, time.Now()))
 	} else {
-		delete(codexAppHistoryFailed.byPath, p)
+		codexhistory.AppHistoryFailures.Clear(p)
 	}
-	codexAppHistoryFailed.Unlock()
 	if err != nil {
 		n.logf("codex app history %s: %v", src.thread, err)
 		return err
@@ -89,7 +85,7 @@ func (n *Node) refreshCodexAppHistoryCtx(ctx context.Context, id string) error {
 	n.mu.Lock()
 	n.transcriptMetaCache.Metas().Delete(p)
 	n.mu.Unlock()
-	live := map[string]codexAppThread{}
+	live := map[string]appdb.Thread{}
 	for id, row := range codexAppThreads(src.home) {
 		live[id] = row
 	}
@@ -159,7 +155,7 @@ func (n *Node) codexAppSearchCandidates(home string, keep map[string]bool) []cod
 	}
 	var out []codexAppSearchCandidate
 	seen := map[string]bool{}
-	add := func(thread string, t codexAppThread) {
+	add := func(thread string, t appdb.Thread) {
 		if seen[thread] || !validID(thread) {
 			return
 		}
@@ -169,7 +165,7 @@ func (n *Node) codexAppSearchCandidates(home string, keep map[string]bool) []cod
 		if !n.codexAgentEligible(id, path, t.Cwd, keep) {
 			return
 		}
-		out = append(out, codexAppSearchCandidate{id: id, cwd: t.Cwd, title: t.Title, updated: t.updated(), path: path})
+		out = append(out, codexAppSearchCandidate{id: id, cwd: t.Cwd, title: t.Title, updated: t.Updated(), path: path})
 	}
 	for id, t := range codexAppThreads(home) {
 		add(id, t)

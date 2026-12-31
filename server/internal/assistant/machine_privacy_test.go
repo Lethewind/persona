@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/healthhost"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -421,6 +422,61 @@ func TestCustomCwdHubStartedAssistantAuthorization(t *testing.T) {
 		want   bool
 	}{{"server", "local-custom", true}, {"other", "remote-custom", true}, {"twin", "remote-nohome", true}, {"server", "pane-custom", false}, {"server", "guest-expired", false}} {
 		checkAuth(restarted, tc.m, tc.sid, tc.want)
+	}
+}
+
+func TestRejectedCommandGateOwnerNotice(t *testing.T) {
+	ctx := t.Context()
+	file := filepath.Join(t.TempDir(), "manager.json")
+	write := func(raw string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`{"assistant":{"command_gate":{"rules":[{"action":"deny","executable":"demo"}]}}}`)
+	hub := newFakeHub()
+	st := &planMemStore{memStore: &memStore{}}
+	s := newServiceOnOpts(t, hub, st, Options{RepositoryConfig: file})
+	policy := s.commandGate.Policy()
+	if len(policy.Rules) != 1 {
+		t.Fatal("initial rule missing")
+	}
+	const invalid = `{"assistant":{"command_gate":{"rules":[{"action":"deny","regex":"[private-pattern","reason":"private-value"}]}}}`
+	write(invalid)
+	s.commandGate.Sync(ctx, true)
+	if len(st.feed) != 0 {
+		t.Fatal("wrote a notice without a main conversation")
+	}
+	setSettings(t, s, func(v *Settings) { v.Main = "owner-main" })
+	seen := map[string]bool{}
+	for i, lang := range []string{"en", "zh-Hans", "ja"} {
+		hub.setLocale(lang)
+		if i == 1 {
+			write(`{"assistant":{"notes":"private-value",`)
+		} else if i == 2 {
+			write(invalid)
+		}
+		s.commandGate.Sync(ctx, false)
+		s.commandGate.Sync(ctx, true)
+		if len(st.feed) != i+1 || !s.commandGate.Policy().Equal(policy) {
+			t.Fatalf("%s: got %d notices, want %d with the original rule", lang, len(st.feed), i+1)
+		}
+		row := st.feed[i]
+		want := i18n.T(i18n.Lang(lang), "assistant-profile.command_gate_rejected")
+		body, err := json.Marshal(noticeBody{Text: want})
+		if err != nil || seen[want] || want == "" || row.Conversation != "owner-main" || row.Kind != feedNotice ||
+			row.Ref != "" || string(row.Body) != string(body) {
+			t.Fatalf("%s: expected only a localized notice in the main conversation", lang)
+		}
+		seen[want] = true
+	}
+	items, plans, err := s.feed(ctx, "owner-main", time.Time{})
+	if err != nil || len(items) != 3 {
+		t.Fatalf("owner feed: %d notices, err=%v", len(items), err)
+	}
+	if visible, _, _ := s.extensionFeed(ctx, items, plans); len(visible) != 0 {
+		t.Fatal("owner notices visible to an extension")
 	}
 }
 

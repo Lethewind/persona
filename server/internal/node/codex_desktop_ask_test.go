@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -184,7 +185,7 @@ func TestCodexDesktopUnavailablePreflightRetriesWhenQueued(t *testing.T) {
 	appChatRow(t, n)
 	card := onlyCard(t, n)
 	pass := newListRound()
-	pass.rollouts.markHomeUnavailable(card.desktop.home, codexHomeFailure{})
+	pass.rollouts.markHomeUnavailable(card.desktop.home, codexhome.HomeFailure{})
 	n.codexSessionsIn(map[string]bool{}, pass)
 	err := n.answerCodexDesktop(t.Context(), id, &card, appAnswer(card, "Blue"), true, true)
 	checkDesktopAnswerWait(t, err, "transcript_unavailable")
@@ -270,7 +271,7 @@ func TestCodexDesktopQuestionSurvivesPartialInventory(t *testing.T) {
 		}
 	}
 	pass := newListRound()
-	pass.rolloutFacts().markHomeUnavailable(first.desktop.home, codexHomeFailure{})
+	pass.rolloutFacts().markHomeUnavailable(first.desktop.home, codexhome.HomeFailure{})
 	n.codexSessionsIn(map[string]bool{}, pass)
 	check(true)
 	appChatRow(t, n)
@@ -292,7 +293,7 @@ func TestCodexOlderInventoryCannotHideNewerQuestion(t *testing.T) {
 	first := onlyCard(t, n)
 	r := n.codices
 	pass := newListRound()
-	pass.rolloutFacts().markHomeUnavailable(first.desktop.home, codexHomeFailure{})
+	pass.rolloutFacts().markHomeUnavailable(first.desktop.home, codexhome.HomeFailure{})
 	// A read that started before the latest healthy scan finishes after it.
 	r.publishQuestionSources(r.savedSeq-1, pass.codexFacts(), map[string]proto.Session{}, map[string]codexSource{})
 	card := onlyCard(t, n)

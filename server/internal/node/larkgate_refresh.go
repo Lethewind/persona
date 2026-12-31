@@ -70,7 +70,7 @@ func (n *Node) batchOrigin(session string) (string, uint64, bool) {
 		return "", 0, false
 	}
 	origin, cwd := n.assistantOriginCwd(session)
-	guest, _, _, _, _ := n.guestSessionInfo(session, cwd)
+	guest, _, _, _, _ := n.guests(nil).Resolve(session, cwd)
 	mode, _ := n.modesOf(session)
 	epoch, live := n.peer.TransportEpoch()
 	n.mu.Lock()

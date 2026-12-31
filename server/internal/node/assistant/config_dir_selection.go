@@ -7,69 +7,51 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// ProfileDeps is the node state and helper surface config-dir resolution
-// reads and mutates: managed launchers, transcripts and the node lock.
-type ProfileDeps interface {
-	Home() string
-	Dir() string
-	SessionScopeClaude() (string, bool)
-	ManagedLauncher(name string) (proto.ManagedLauncher, bool)
-	GatewayManaged(name string) bool
-	ReadyLocalLauncher(ctx context.Context, name string) error
-	ReadySessionLauncher(ctx context.Context, id string) error
-	ProviderEnv(l proto.ManagedLauncher, model, effort string, mainConversation bool) map[string]string
-	LauncherProfileEnv(ctx context.Context, launcher string) (map[string]string, error)
-	KeptProbeShell(ctx context.Context, launcher string) (map[string]string, error)
-	ClaudeStartDir() (string, bool)
-	StateConfigDir(id string) string
-	NodeLock()
-	NodeUnlock()
-	SessionProcess(id string) *Process
-	HasRunningSubagent(id string) bool
-	TranscriptPath(id string) string
-	AssistantConfigPath(selected string) string
-	AssistantProfilesRoot() string
-	PrivateProfile(profile string) bool
-	ManagedCatalog(owner string) (proto.ManagedLauncher, bool)
-	SignedInResume(ctx context.Context, id, launcher, selected string) string
-	IsOtherShellLauncherProfile(ctx context.Context, id, launcher, selected string, probeFunctions func() bool) bool
-	IsClaudeTranscript(path, id string) bool
-	SameScopePath(a, b string) bool
-	FileExists(p string) bool
-	RefusalProfileSwitch(ctx context.Context) error
-	ReadFirstEntrypoint() EntrypointReader
-	FirstEntrypointReach() int64
+// ProfileSession combines the record and the live launch with the newest
+// transcript discovered by the node. It holds no connection or registry lock.
+type ProfileSession struct {
+	selected, transcript string
+	process              *Process
+	busy                 bool
 }
 
-// AssistantProfileSelection resolves the config dir a conversation should use
-// for an ask on launcher, normalizing legacy/default/absolute values.
-func AssistantProfileSelection(d ProfileDeps, ctx context.Context, id, launcher, asked string, resume bool) (string, error) {
-	normalize := func(dir string) (string, error) {
-		if dir == "legacy" {
-			var err error
-			dir, err = LegacyAssistantProfile(d, ctx, launcher)
-			if err != nil {
-				return "", err
-			}
+func NewProfileSession(selected, transcript string, process *Process, hasRunningSubagent func() bool) ProfileSession {
+	busy := hasRunningSubagent != nil && process != nil && process.start.Agent == "claude" && process.Alive() && hasRunningSubagent()
+	return ProfileSession{selected: selected, transcript: transcript, process: process, busy: busy}
+}
+
+func (d Profiles) normalize(ctx context.Context, launcher, dir string) (string, error) {
+	if dir == "legacy" {
+		var err error
+		dir, err = d.Legacy(ctx, launcher)
+		if err != nil {
+			return "", err
 		}
-		if dir == "default" {
-			return dir, nil
-		}
-		dir = proto.ExpandHome(dir, d.Home())
-		if !filepath.IsAbs(dir) {
-			return "", errors.New("config_dir must be absolute, start with ~/, or be default or legacy")
-		}
-		return filepath.Clean(dir), nil
 	}
-	if scope, scoped := d.SessionScopeClaude(); scoped {
+	if dir == "default" {
+		return dir, nil
+	}
+	dir = proto.ExpandHome(dir, d.home)
+	if !filepath.IsAbs(dir) {
+		return "", errors.New("config_dir must be absolute, start with ~/, or be default or legacy")
+	}
+	return filepath.Clean(dir), nil
+}
+
+// Select resolves the config dir a conversation should use
+// for an ask on launcher, normalizing legacy/default/absolute values.
+func (d Profiles) Select(ctx context.Context, id, launcher, asked string, resume bool, session ProfileSession, signedIn func(context.Context, string, string, string) string) (string, error) {
+	if d.scope != nil {
+		scope := *d.scope
 		if asked == "legacy" {
 			var err error
-			asked, err = LegacyAssistantProfile(d, ctx, launcher) // the dedicated node's own existing profile
+			asked, err = d.Legacy(ctx, launcher) // the dedicated node's own existing profile
 			if err != nil {
 				return "", err
 			}
@@ -79,40 +61,34 @@ func AssistantProfileSelection(d ProfileDeps, ctx context.Context, id, launcher,
 		}
 		return scope, nil
 	}
-	itself := resume && ClaudeItself(d, id, launcher) // the Agent SDK started it: no launcher's profile applies
+	itself := resume && d.ClaudeItself(id, launcher, session.transcript) // the Agent SDK started it: no launcher's profile applies
 	// The launcher's own profile when it sets one (a wrapper), normalized; "" when any profile goes.
 	ownProfile := func() (string, error) {
-		if _, managed := d.ManagedLauncher(launcher); managed || itself {
+		if _, managed := d.managed.Launcher(launcher); managed || itself {
 			return "", nil
 		}
-		own, err := AssistantLauncherProfile(d, ctx, launcher)
+		own, err := d.Launcher(ctx, launcher)
 		if err != nil {
 			return "", err
 		}
 		if own != "" {
-			return normalize(own)
+			return d.normalize(ctx, launcher, own)
 		}
 		return "", nil
 	}
 	selected := ""
 	held := false // a live process has the conversation: runs it on this launcher, or works in it (signedInResume)
 	if resume {
-		if err := d.ReadySessionLauncher(ctx, id); err != nil {
-			return "", err
-		}
-		selected = d.StateConfigDir(id)
-		d.NodeLock()
-		p := d.SessionProcess(id)
-		d.NodeUnlock()
+		selected = session.selected
+		p := session.process
 		running := false
 		if p != nil {
-			subagentBusy := p.start.Agent == "claude" && p.Alive() && d.HasRunningSubagent(id)
 			p.mu.Lock()
 			if selected == "" {
 				selected = p.model.ConfigDir
 			}
-			running = p.Alive() && p.start.Launcher == launcher && SameAssistantProfile(p.model.ConfigDir, selected, d.SameScopePath)
-			held = nodekit.AssistantProfileHeld(running, p.Alive(), p.workingLocked(), p.releaseCompaction, subagentBusy)
+			running = p.Alive() && p.start.Launcher == launcher && SameAssistantProfile(p.model.ConfigDir, selected)
+			held = nodekit.AssistantProfileHeld(running, p.Alive(), p.workingLocked(), p.releaseCompaction, session.busy)
 			p.mu.Unlock()
 		}
 		// When one id has several copies, the newest is the conversation (transcriptPath).
@@ -129,24 +105,24 @@ func AssistantProfileSelection(d ProfileDeps, ctx context.Context, id, launcher,
 		// A profile whose copy is the newest, its projects/ shared through a symlink
 		// included, keeps the conversation. Copies with the same modification time are
 		// a tie the recorded profile keeps.
-		if path := d.TranscriptPath(id); path != "" {
+		if path := session.transcript; path != "" {
 			project := filepath.Dir(path)
 			projects := filepath.Dir(project)
-			mine := filepath.Join(d.AssistantConfigPath(selected), "projects", filepath.Base(project), filepath.Base(path))
-			copied := selected != "" && d.FileExists(mine)
+			mine := filepath.Join(d.ConfigPath(selected), "projects", filepath.Base(project), filepath.Base(path))
+			copied := selected != "" && profileFileExists(mine)
 			if filepath.Base(projects) == "projects" && (!copied || !running && !HoldsNewestCopy(mine, path)) {
 				newest := filepath.Dir(projects)
 				// The pre-change resolution keeps the conversation when its
 				// projects/ holds the transcript by real path. The path found
 				// need not name it: ~/.claude/projects (or ~/.claude) may be
 				// a symlink to a wrapper's profile, which is the one in use.
-				legacy, err := LegacyAssistantProfile(d, ctx, launcher)
+				legacy, err := d.Legacy(ctx, launcher)
 				if err != nil {
 					return "", err
 				}
-				if d.SameScopePath(projects, filepath.Join(d.AssistantConfigPath(legacy), "projects")) {
+				if SameScopePath(projects, filepath.Join(d.ConfigPath(legacy), "projects")) {
 					newest = legacy
-				} else if d.SameScopePath(newest, filepath.Join(d.Home(), ".claude")) {
+				} else if SameScopePath(newest, filepath.Join(d.home, ".claude")) {
 					// Preserve the old unset-profile global config.
 					newest = "default"
 				}
@@ -155,8 +131,8 @@ func AssistantProfileSelection(d ProfileDeps, ctx context.Context, id, launcher,
 					return "", err
 				}
 				selected = newest
-				if to, err := normalize(newest); own != "" && (err != nil || !SameAssistantProfile(to, own, d.SameScopePath)) &&
-					d.FileExists(filepath.Join(d.AssistantConfigPath(own), "projects", filepath.Base(project), filepath.Base(path))) {
+				if to, err := d.normalize(ctx, launcher, newest); own != "" && (err != nil || !SameAssistantProfile(to, own)) &&
+					profileFileExists(filepath.Join(d.ConfigPath(own), "projects", filepath.Base(project), filepath.Base(path))) {
 					// The wrapper's own profile holds an older copy: the only one it can resume. With no copy
 					// there, every copy is where the wrapper cannot go, and the conflict below says so (#4310).
 					selected = own
@@ -165,7 +141,7 @@ func AssistantProfileSelection(d ProfileDeps, ctx context.Context, id, launcher,
 		}
 		if selected == "" {
 			var err error
-			selected, err = LegacyAssistantProfile(d, ctx, launcher)
+			selected, err = d.Legacy(ctx, launcher)
 			if err != nil {
 				return "", err
 			}
@@ -174,19 +150,15 @@ func AssistantProfileSelection(d ProfileDeps, ctx context.Context, id, launcher,
 		selected = asked
 	} else {
 		var err error
-		selected, err = AssistantLauncherProfile(d, ctx, launcher)
+		selected, err = d.Launcher(ctx, launcher)
 		if err != nil {
 			return "", err
 		}
 		if selected == "" {
-			root := d.Dir()
-			if root == "" {
-				root = identity.DataDir(d.Home())
-			}
-			selected = filepath.Join(root, "profiles", launcher)
+			selected = filepath.Join(d.Root(), launcher)
 		}
 	}
-	selected, err := normalize(selected)
+	selected, err := d.normalize(ctx, launcher, selected)
 	if err != nil {
 		return "", err
 	}
@@ -194,14 +166,14 @@ func AssistantProfileSelection(d ProfileDeps, ctx context.Context, id, launcher,
 	// signed in (#11694). Not for a start that names this very profile (a spawn after the send resolved it), nor for a
 	// launcher with a profile of its own.
 	if resume && !itself && !held {
-		if pinned, err := normalize(asked); asked == "" || err == nil && !SameAssistantProfile(pinned, selected, d.SameScopePath) {
+		if pinned, err := d.normalize(ctx, launcher, asked); asked == "" || err == nil && !SameAssistantProfile(pinned, selected) {
 			if own, err := ownProfile(); err == nil && own == "" {
-				selected = d.SignedInResume(ctx, id, launcher, selected)
+				selected = signedIn(ctx, id, launcher, selected)
 			}
 		}
 	}
 	if resume {
-		profile := d.AssistantConfigPath(selected)
+		profile := d.ConfigPath(selected)
 		owner := filepath.Base(profile)
 		// A managed connection's private profile is not another launcher's sign-in. Refuse before stopping the old
 		// process or delivering input, including a provider-only model -- except when both the profile owner and the
@@ -211,22 +183,22 @@ func AssistantProfileSelection(d ProfileDeps, ctx context.Context, id, launcher,
 		// or handoff while `personad launch` injects only the target channel's base URL and key in memory.
 		// When the owning launcher was deleted from the managed catalog, keep isolating any profile holding OAuth
 		// sign-in state on disk while allowing API-key transcripts to resume on the newly selected launcher.
-		if owner != launcher && d.PrivateProfile(profile) && d.SameScopePath(profile, filepath.Join(d.AssistantProfilesRoot(), owner)) {
-			if l, managed := d.ManagedCatalog(owner); managed && !l.Local {
-				if !CanResumeAcrossManagedClaudeProfile(d, owner, launcher, profile) {
-					return "", d.RefusalProfileSwitch(ctx)
+		if owner != launcher && d.Private(profile) && SameScopePath(profile, filepath.Join(d.Root(), owner)) {
+			if l, managed := d.managed.Catalog(owner); managed && !l.Local {
+				if !d.canResumeAcrossManaged(owner, launcher, profile) {
+					return "", ServiceTierRefusal(ctx, "assistant_launcher_profile_switch")
 				}
-			} else if ProfileHasOAuthLogin(profile, d.FileExists) {
-				return "", d.RefusalProfileSwitch(ctx)
+			} else if ProfileHasOAuthLogin(profile) {
+				return "", ServiceTierRefusal(ctx, "assistant_launcher_profile_switch")
 			}
 		}
 	}
 	if resume && asked != "" {
-		explicit, err := normalize(asked)
+		explicit, err := d.normalize(ctx, launcher, asked)
 		if err != nil {
 			return "", err
 		}
-		if !SameAssistantProfile(selected, explicit, d.SameScopePath) {
+		if !SameAssistantProfile(selected, explicit) {
 			return "", errors.New("config_dir cannot move an existing conversation; start a new conversation instead")
 		}
 	}
@@ -236,55 +208,39 @@ func AssistantProfileSelection(d ProfileDeps, ctx context.Context, id, launcher,
 	if err != nil {
 		return "", err
 	}
-	if own != "" && !SameAssistantProfile(selected, own, d.SameScopePath) {
+	if own != "" && !SameAssistantProfile(selected, own) {
 		return "", errors.New("config_dir conflicts with the launcher's own profile; restore that profile or use a compatible launcher")
 	}
 	return selected, nil
 }
 
-// AssistantAuthProfile resolves the Claude profile claude.auth_status checks
+// Auth resolves the Claude profile claude.auth_status checks
 // without creating directories or mutating state.
-func AssistantAuthProfile(d ProfileDeps, ctx context.Context, launcher, conversation, asked string) (string, bool, error) {
-	normalize := func(dir string) (string, error) {
-		if dir == "legacy" {
-			var err error
-			dir, err = LegacyAssistantProfile(d, ctx, launcher)
-			if err != nil {
-				return "", err
-			}
-		}
-		if dir == "default" {
-			return dir, nil
-		}
-		dir = proto.ExpandHome(dir, d.Home())
-		if !filepath.IsAbs(dir) {
-			return "", errors.New("config_dir must be absolute, start with ~/, or be default or legacy")
-		}
-		return filepath.Clean(dir), nil
-	}
-	if scope, scoped := d.SessionScopeClaude(); scoped {
+func (d Profiles) Auth(ctx context.Context, launcher, conversation, asked string, session ProfileSession, otherShell func(context.Context, string, string, string, func() bool) bool) (string, bool, error) {
+	if d.scope != nil {
+		scope := *d.scope
 		if asked == "" || asked == "legacy" {
 			return scope, false, nil
 		}
-		dir, err := normalize(asked)
+		dir, err := d.normalize(ctx, launcher, asked)
 		if err != nil {
 			return "", false, err
 		}
-		if dir == "default" || !d.SameScopePath(dir, scope) {
+		if dir == "default" || !SameScopePath(dir, scope) {
 			return "", false, errors.New("config_dir must stay in the node's session scope")
 		}
 		return scope, false, nil
 	}
-	itself := conversation != "" && ClaudeItself(d, conversation, launcher)
+	itself := conversation != "" && d.ClaudeItself(conversation, launcher, session.transcript)
 	own := ""
-	if _, managed := d.ManagedLauncher(launcher); !managed && !itself {
-		raw, err := AssistantLauncherProfile(d, ctx, launcher)
+	if _, managed := d.managed.Launcher(launcher); !managed && !itself {
+		raw, err := d.Launcher(ctx, launcher)
 		if err != nil {
 			return "", false, err
 		}
 		if raw != "" {
 			var err error
-			own, err = normalize(raw)
+			own, err = d.normalize(ctx, launcher, raw)
 			if err != nil {
 				return "", false, err
 			}
@@ -297,19 +253,19 @@ func AssistantAuthProfile(d ProfileDeps, ctx context.Context, launcher, conversa
 				return own, nil
 			}
 			var err error
-			sel, err = AssistantLauncherProfile(d, ctx, launcher)
+			sel, err = d.Launcher(ctx, launcher)
 			if err != nil {
 				return "", err
 			}
 			if sel == "" {
-				sel = filepath.Join(d.AssistantProfilesRoot(), launcher)
+				sel = filepath.Join(d.Root(), launcher)
 			}
 		}
-		sel, err := normalize(sel)
+		sel, err := d.normalize(ctx, launcher, sel)
 		if err != nil {
 			return "", err
 		}
-		if own != "" && !SameAssistantProfile(sel, own, d.SameScopePath) {
+		if own != "" && !SameAssistantProfile(sel, own) {
 			return "", errors.New("config_dir conflicts with the launcher's own profile; restore that profile or use a compatible launcher")
 		}
 		return sel, nil
@@ -320,35 +276,33 @@ func AssistantAuthProfile(d ProfileDeps, ctx context.Context, launcher, conversa
 	}
 	selected := ""
 	if conversation != "" {
-		selected = d.StateConfigDir(conversation)
-		d.NodeLock()
-		p := d.SessionProcess(conversation)
-		d.NodeUnlock()
+		selected = session.selected
+		p := session.process
 		running := false
 		if p != nil {
 			p.mu.Lock()
 			if selected == "" {
 				selected = p.model.ConfigDir
 			}
-			running = p.Alive() && p.start.Launcher == launcher && SameAssistantProfile(p.model.ConfigDir, selected, d.SameScopePath)
+			running = p.Alive() && p.start.Launcher == launcher && SameAssistantProfile(p.model.ConfigDir, selected)
 			p.mu.Unlock()
 		}
-		if path := d.TranscriptPath(conversation); path != "" && d.IsClaudeTranscript(path, conversation) {
+		if path := session.transcript; path != "" && filepath.Base(path) == conversation+".jsonl" {
 			project := filepath.Dir(path)
 			projects := filepath.Dir(project)
-			mine := filepath.Join(d.AssistantConfigPath(selected), "projects", filepath.Base(project), filepath.Base(path))
-			copied := selected != "" && d.FileExists(mine)
+			mine := filepath.Join(d.ConfigPath(selected), "projects", filepath.Base(project), filepath.Base(path))
+			copied := selected != "" && profileFileExists(mine)
 			if filepath.Base(projects) == "projects" && (!copied || !running && !HoldsNewestCopy(mine, path)) {
 				newest := filepath.Dir(projects)
 				st, lerr := os.Lstat(projects)
-				if !d.PrivateProfile(newest) || (lerr == nil && st.Mode()&os.ModeSymlink != 0) {
-					legacy, err := LegacyAssistantProfile(d, ctx, launcher)
+				if !d.Private(newest) || (lerr == nil && st.Mode()&os.ModeSymlink != 0) {
+					legacy, err := d.Legacy(ctx, launcher)
 					if err != nil {
 						return "", false, err
 					}
-					if d.SameScopePath(projects, filepath.Join(d.AssistantConfigPath(legacy), "projects")) {
+					if SameScopePath(projects, filepath.Join(d.ConfigPath(legacy), "projects")) {
 						newest = legacy
-					} else if d.SameScopePath(newest, filepath.Join(d.Home(), ".claude")) {
+					} else if SameScopePath(newest, filepath.Join(d.home, ".claude")) {
 						newest = "default"
 					}
 				}
@@ -360,18 +314,18 @@ func AssistantAuthProfile(d ProfileDeps, ctx context.Context, launcher, conversa
 		sel, err := newProfile()
 		return sel, false, err
 	}
-	selected, err := normalize(selected)
+	selected, err := d.normalize(ctx, launcher, selected)
 	if err != nil {
 		return "", false, err
 	}
 	if selected != "default" {
-		profile := d.AssistantConfigPath(selected)
+		profile := d.ConfigPath(selected)
 		owner := filepath.Base(profile)
-		if owner != launcher && d.PrivateProfile(profile) && d.SameScopePath(profile, filepath.Join(d.AssistantProfilesRoot(), owner)) {
+		if owner != launcher && d.Private(profile) && SameScopePath(profile, filepath.Join(d.Root(), owner)) {
 			sel, err := newProfile()
 			return sel, false, err
 		}
-		if !d.GatewayManaged(launcher) && d.IsOtherShellLauncherProfile(ctx, conversation, launcher, selected, nil) {
+		if l, managed := d.managed.Launcher(launcher); (!managed || l.Local) && otherShell(ctx, conversation, launcher, selected, nil) {
 			sel, err := newProfile()
 			return sel, false, err
 		}
@@ -379,57 +333,48 @@ func AssistantAuthProfile(d ProfileDeps, ctx context.Context, launcher, conversa
 	return selected, itself, nil
 }
 
-// AssistantLauncherProfile resolves the CLAUDE_CONFIG_DIR a launcher itself
+// Launcher resolves the CLAUDE_CONFIG_DIR a launcher itself
 // sets, as seen from its managed provider env or the probe.
-func AssistantLauncherProfile(d ProfileDeps, ctx context.Context, launcher string) (string, error) {
-	if proto.IsExternalLauncher(launcher) {
-		return "", nil // the adapter owns startup; no local shell launcher runs
-	}
-	if err := d.ReadyLocalLauncher(ctx, launcher); err != nil {
-		return "", err
-	}
-	var env map[string]string
-	if l, managed := d.ManagedLauncher(launcher); managed {
-		env = d.ProviderEnv(l, "", "", true)
-	} else {
-		var err error
-		env, err = d.LauncherProfileEnv(ctx, launcher)
-		if err != nil {
-			return "", nodekit.PreparationFailed(err) // a probe that ran out of time: nothing was spawned or written
-		}
-	}
-	if dir, set := env["CLAUDE_CONFIG_DIR"]; set {
-		if launcher == "claude" {
-			if start, ok := d.ClaudeStartDir(); ok && proto.ExpandHome(start, d.Home()) == dir {
-				return "", nil // the probe's machine assignment is not a launcher-owned profile
-			}
-		}
-		if dir == "" {
-			return "default", nil
-		}
-		return dir, nil
-	}
-	return "", nil
+func (d Profiles) Launcher(ctx context.Context, launcher string) (string, error) {
+	own, _, err := d.launcher(ctx, launcher)
+	return own, err
 }
 
-// LegacyAssistantProfile resolves the pre-change profile for an unrecorded
+// Keep the shell environment from this same probe for legacy selection.
+func (d Profiles) launcher(ctx context.Context, launcher string) (string, map[string]string, error) {
+	if proto.IsExternalLauncher(launcher) {
+		return "", nil, nil
+	}
+	p, err := d.probe(ctx, launcher)
+	if err != nil {
+		return "", nil, err
+	}
+	dir, set := p.Env["CLAUDE_CONFIG_DIR"]
+	if !set || launcher == "claude" && d.start != nil && proto.ExpandHome(*d.start, d.home) == dir {
+		return "", p.Shell, nil
+	}
+	if dir == "" {
+		dir = "default"
+	}
+	return dir, p.Shell, nil
+}
+
+// Legacy resolves the pre-change profile for an unrecorded
 // session or an explicit "legacy" request.
-func LegacyAssistantProfile(d ProfileDeps, ctx context.Context, launcher string) (string, error) {
-	if own, err := AssistantLauncherProfile(d, ctx, launcher); err != nil || own != "" {
+func (d Profiles) Legacy(ctx context.Context, launcher string) (string, error) {
+	own, started, err := d.launcher(ctx, launcher)
+	if err != nil || own != "" {
 		return own, err
 	}
 	if launcher == "claude" {
-		if start, ok := d.ClaudeStartDir(); ok && start != "" {
-			return proto.ExpandHome(start, d.Home()), nil
+		if d.start != nil && *d.start != "" {
+			return proto.ExpandHome(*d.start, d.home), nil
 		}
 	}
 	// Neither names one: the login shell's, as this start's launcher probe saw it, else the kept shell probe's.
-	var started map[string]string
-	if _, managed := d.ManagedLauncher(launcher); !managed && !proto.IsExternalLauncher(launcher) {
-		started, _ = d.KeptProbeShell(ctx, launcher) // the probe assistantLauncherProfile just read; on a failure no Shell
-	}
 	dir, err := nodekit.LegacyShellConfigDir(ctx, started, func(ctx context.Context) (map[string]string, error) {
-		return d.KeptProbeShell(ctx, "")
+		p, err := d.probe(ctx, "")
+		return p.Shell, err
 	}, os.Getenv("CLAUDE_CONFIG_DIR"))
 	if err != nil {
 		return "", err
@@ -437,37 +382,37 @@ func LegacyAssistantProfile(d ProfileDeps, ctx context.Context, launcher string)
 	if dir == "" {
 		return "default", nil
 	}
-	return proto.ExpandHome(dir, d.Home()), nil
+	return proto.ExpandHome(dir, d.home), nil
 }
 
 // ClaudeItself reports whether conversation id, resumed on launcher, runs
 // Claude Code's executable itself rather than a launcher alias or function.
-func ClaudeItself(d ProfileDeps, id, launcher string) bool {
+func (d Profiles) ClaudeItself(id, launcher, transcript string) bool {
 	if id == "" || launcher != "claude" {
 		return false
 	}
-	if _, scoped := d.SessionScopeClaude(); scoped {
+	if d.scope != nil {
 		return false
 	}
-	if _, managed := d.ManagedLauncher(launcher); managed {
+	if _, managed := d.managed.Launcher(launcher); managed {
 		return false
 	}
-	return StartedOnAgentSDK(d.TranscriptPath(id), d.ReadFirstEntrypoint(), d.FirstEntrypointReach())
+	return StartedOnAgentSDK(transcript, claude.ReadFirstEntrypoint, claude.FirstEntrypointReach)
 }
 
-// CanResumeAcrossManagedClaudeProfile reports whether target launcher may
+// canResumeAcrossManaged reports whether target launcher may
 // resume a conversation whose transcript lives in owner's private profile.
-func CanResumeAcrossManagedClaudeProfile(d ProfileDeps, owner, launcher, profile string) bool {
-	target, ok := d.ManagedLauncher(launcher)
-	if !ok || target.Withheld || !IsManagedAPIKeyClaude(target, d.ProviderEnv) {
+func (d Profiles) canResumeAcrossManaged(owner, launcher, profile string) bool {
+	target, ok := d.managed.Launcher(launcher)
+	if !ok || target.Withheld || !IsManagedAPIKeyClaude(target, modelswitch.ProviderEnv) {
 		return false
 	}
-	if ownerFull, ok := d.ManagedLauncher(owner); ok && !ownerFull.Withheld {
-		return IsManagedAPIKeyClaude(ownerFull, d.ProviderEnv) && !ProfileHasOAuthLogin(profile, d.FileExists)
+	if ownerFull, ok := d.managed.Launcher(owner); ok && !ownerFull.Withheld {
+		return IsManagedAPIKeyClaude(ownerFull, modelswitch.ProviderEnv) && !ProfileHasOAuthLogin(profile)
 	}
-	ownerCat, ok := d.ManagedCatalog(owner)
+	ownerCat, ok := d.managed.Catalog(owner)
 	if !ok || ownerCat.AgentType() != "claude" || !ownerCat.MessagesBase() || strings.TrimSpace(ownerCat.BaseURL) == "" {
 		return false
 	}
-	return !ProfileHasOAuthLogin(profile, d.FileExists)
+	return !ProfileHasOAuthLogin(profile)
 }

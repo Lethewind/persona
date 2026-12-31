@@ -11,7 +11,7 @@ export const hubSearchLine = (search: HubAgentSearch) =>
 export function HubSearchStatus({ search, className }: { search: HubAgentSearch; className?: string }) {
   const line = hubSearchLine(search);
   if (!line) return null;
-  return <p role="status" data-hub-search={search.stuck ? "stuck" : search.retrying ? "retrying" : "searching"} className={cx("px-2.5 py-2 text-xs text-ink-3", className)}>{line}</p>;
+  return <p role="status" data-hub-search={search.stuck ? "stuck" : search.retrying ? "retrying" : "searching"} className={cx("px-2.5 py-2 text-label text-ink-3", className)}>{line}</p>;
 }
 
 /** Whether a list may say it has no match: the hub has answered (or cannot be asked). */

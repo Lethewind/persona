@@ -67,8 +67,7 @@ Stay within the issue. List other worthwhile work at the end of the PR and leave
 ### Language
 
 - Use natural English throughout, including comments, docs (`scripts/ci/docs_english_ratchet.py`), commits, PR titles and bodies,
-  issues and discussions. Keep `README.md` and `README.zh-CN.md` equivalent in the same PR. Generate both sets of images with
-  `scripts/assets/make_readme_assets.py`.
+  issues and discussions. Keep `README.md` and `README.zh-CN.md` equivalent in the same PR, without committing images under `docs/`.
 - All user-facing strings ship together in `en`, `zh-Hans` and `ja` through [localization resources](docs/protocol/i18n.md).
   Use `apple/Shared/Localization/Localizable.xcstrings`, `web/src/i18n/locales/`, Android `res/values*/strings.xml`
   and `server/internal/i18n/locales/`. On Apple use `String(localized:)` / `Text`, run

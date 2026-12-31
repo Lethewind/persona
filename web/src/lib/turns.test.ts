@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { CONTEXT_TOO_LONG_CODE, MEDIA_BUDGET_CODE } from "./api-errors";
+import { lineOfItem } from "./chat-search";
 import { PERSONA_SERVERS } from "./compatibility";
 import { readPersonaToolCall } from "./persona-tool-call";
-import { chatLines, foldAPIErrors, sortItems, freshWords, humanizeTool, insideFold, isLoopTick, mcpServerName, mergeItems, withoutFolded, withoutTrailingEmptyResponse, emptyResponseKey, exhaustedEmptyOwnerIds, retryEmptyAllowed, unconfirmedEmptyResponses, withoutEmptyResponses, parseUserText, segments, openRecap, supervisionVisible, toolDisplayName, toolLabel, withSessionTurnError } from "./turns";
+import { chatLines, foldAPIErrors, sortItems, freshWords, humanizeTool, insideFold, isLoopTick, mcpServerName, mergeItems, withoutFolded, withoutTrailingEmptyResponse, emptyResponseKey, exhaustedEmptyOwnerIds, retryEmptyAllowed, unconfirmedEmptyResponses, withoutEmptyResponses, parseUserText, segments, openRecap, supervisionVisible, toolDisplayName, toolLabel, trailingTurnError, withSessionTurnError } from "./turns";
 import { pickSubject, personaToolVerb, toolChip } from "./tool-chips";
 import { formatDuration } from "./turn-words";
 import type { Item, Session } from "./types";
@@ -1016,6 +1017,105 @@ describe("withSessionTurnError", () => {
     expect(out.map((l) => l.kind)).toEqual(["segment", "apiError"]);
     expect(out[0].kind === "segment").toBe(true);
     if (out[0].kind === "segment") expect(out[0].seg.cut).toBeUndefined();
+  });
+
+  it("keeps one timeline error and preserves trailing refusal notices, timestamps, and search anchors (#51638)", () => {
+    const text = "API Error: Safeguards flagged this message.";
+    const records: Item[] = [
+      { id: "demo-1#0", seq: 1, role: "user", kind: "text", text: "Adjust a button", ts: "2024-04-15T09:03:00Z", turn_id: "same" },
+      { id: "demo-2#0", seq: 2, role: "assistant", kind: "text", is_error: true, text, ts: "2024-04-15T09:03:01Z", turn_id: "same" },
+      { id: "demo-3#0", seq: 3, role: "system", kind: "notice", model_refusal: { subtype: "model_refusal_no_fallback" }, ts: "2024-04-15T09:03:02Z", turn_id: "same" },
+      { id: "demo-4#0", seq: 4, role: "system", kind: "notice", model_refusal: { subtype: "model_refusal_no_fallback" }, ts: "2024-04-15T09:03:03Z", turn_id: "same" },
+    ];
+    const base = chatLines(records);
+    const lines = withSessionTurnError(base, {
+      turn_error: text,
+      turn_error_kind: "user",
+      state_since: "2024-04-15T09:03:01Z",
+      updated_at: "2024-04-15T09:03:03Z",
+    });
+    expect(lines).toBe(base);
+    const errors = lines.filter((line) => line.kind === "apiError");
+    expect(errors).toHaveLength(1);
+    expect(errors[0].id).toBe("err-demo-2#0");
+    expect(trailingTurnError(lines)?.id).toBe("err-demo-2#0");
+
+    const notices = lines.filter((line) => line.kind === "notice");
+    expect(notices.map((line) => ({ id: line.id, ts: line.item.ts }))).toEqual([
+      { id: "demo-3#0", ts: "2024-04-15T09:03:02Z" },
+      { id: "demo-4#0", ts: "2024-04-15T09:03:03Z" },
+    ]);
+    expect(lineOfItem(lines, records, "demo-2#0")).toBe("err-demo-2#0");
+    expect(lineOfItem(lines, records, "demo-3#0")).toBe("demo-3#0");
+    expect(lineOfItem(lines, records, "demo-4#0")).toBe("demo-4#0");
+  });
+
+  it("handles missing turn IDs, separate requests, and late refusal notices without merging distinct turns (#51638)", () => {
+    const refusalText = "API Error: Safeguards flagged this message.";
+    const ts = "2024-04-15T09:03:00Z";
+    const refusal = (seq: number, extra: Partial<Item> = {}): Item => ({
+      id: `n${seq}#0`, seq, role: "system", kind: "notice",
+      model_refusal: { subtype: "model_refusal_no_fallback" }, ts, ...extra,
+    });
+
+    // Older hub without turn_id: same failed turn keeps one apiError when session.turn_error matches.
+    const noTurnIdBase = chatLines([
+      u(1, "Adjust a button", { ts }),
+      { id: "e2#0", seq: 2, role: "assistant", kind: "text", is_error: true, text: refusalText, ts },
+      refusal(3),
+      refusal(4),
+    ]);
+    const noTurnIdLines = withSessionTurnError(noTurnIdBase, { turn_error: refusalText, turn_error_kind: "user", state_since: ts, updated_at: ts });
+    expect(noTurnIdLines).toBe(noTurnIdBase);
+    expect(noTurnIdLines.filter((line) => line.kind === "apiError")).toHaveLength(1);
+
+    // Separate user turn whose refusal notice lacks turn_id still gets its own synthetic error.
+    const separateTurn = withSessionTurnError(chatLines([
+      u(1, "First request", { ts }),
+      { id: "e2#0", seq: 2, role: "assistant", kind: "text", is_error: true, text: refusalText, ts },
+      refusal(3),
+      u(4, "Second request", { ts }),
+      refusal(5),
+    ]), { turn_error: refusalText, turn_error_kind: "user", state_since: ts, updated_at: ts });
+    expect(separateTurn.filter((line) => line.kind === "apiError").map((line) => line.id)).toEqual([
+      "err-e2#0",
+      `err-turn:n5#0:${refusalText}`,
+    ]);
+
+    // Trailing refusal notice with a distinct unseen turn_id directly after an error stays a separate request.
+    const distinctTurnId = withSessionTurnError(chatLines([
+      u(1, "First request", { ts, turn_id: "turn-1" }),
+      { id: "e2#0", seq: 2, role: "assistant", kind: "text", is_error: true, text: refusalText, ts, turn_id: "turn-1" },
+      refusal(3, { turn_id: "turn-2" }),
+    ]), { turn_error: refusalText, turn_error_kind: "user", state_since: ts, updated_at: ts });
+    expect(distinctTurnId.filter((line) => line.kind === "apiError")).toHaveLength(2);
+    expect(trailingTurnError(distinctTurnId)?.id).toBe(`err-turn:n3#0:${refusalText}`);
+
+    // Late refusal notice from turn-1 arriving after turn-2's own apiError does not append a third duplicate error.
+    const latePriorBase = chatLines([
+      u(1, "First request", { ts, turn_id: "turn-1" }),
+      { id: "e2#0", seq: 2, role: "assistant", kind: "text", is_error: true, text: refusalText, ts, turn_id: "turn-1" },
+      u(3, "Second request", { ts, turn_id: "turn-2" }),
+      { id: "e4#0", seq: 4, role: "assistant", kind: "text", is_error: true, text: "API Error: 502 bad gateway", ts, turn_id: "turn-2" },
+      refusal(5, { turn_id: "turn-1" }),
+    ]);
+    const latePriorLines = withSessionTurnError(latePriorBase, {
+      turn_error: "API Error: 502 bad gateway",
+      turn_error_kind: "transient",
+      state_since: ts,
+      updated_at: ts,
+    });
+    expect(latePriorLines).toBe(latePriorBase);
+    expect(latePriorLines.filter((line) => line.kind === "apiError").map((line) => line.id)).toEqual(["err-e2#0", "err-e4#0"]);
+    expect(trailingTurnError(latePriorLines)?.id).toBe("err-e4#0");
+
+    // Untagged refusal notice following an unrelated 502 error does not swallow a different safeguards session error.
+    const differentErr = withSessionTurnError(chatLines([
+      u(1, "Adjust a button", { ts }),
+      { id: "e2#0", seq: 2, role: "assistant", kind: "text", is_error: true, text: "API Error: 502 bad gateway", ts },
+      refusal(3),
+    ]), { turn_error: refusalText, turn_error_kind: "user", state_since: ts, updated_at: ts });
+    expect(differentErr.filter((line) => line.kind === "apiError")).toHaveLength(2);
   });
 });
 

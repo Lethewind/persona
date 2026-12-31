@@ -154,10 +154,11 @@ func testNodeBeforePrepareHome(t testing.TB) (*Node, string) {
 		// Work a turn leaves behind can log after its test ended (checkTurnUsage, once home is gone).
 		logger: log.New(io.Discard, "", 0)}
 	n.SetUpdater(nil)
-	// A send looks at the box once after typing and confirms nothing: most fakes never write what was typed into the
-	// transcript, and would wait out the window (#6428). sendconfirm_test.go sets one.
+	// Most fakes never write prompts to the transcript (#6428) or need real-terminal settle delays; sendconfirm_test.go sets Window.
 	n.claudeTiming = claude.DefaultPaneTiming()
 	n.claudeTiming.Window = 0
+	n.claudeTiming.Grace = 50 * time.Millisecond
+	n.claudeTiming.StaleSettle, n.claudeTiming.StalePoll = time.Second, 20*time.Millisecond
 	n.initFileEngines()
 	t.Cleanup(n.listPush.Drain)
 	t.Cleanup(n.resumeWait.Wait)
@@ -219,12 +220,23 @@ func waitFor(t *testing.T, what string, ok func() bool) {
 // waitWithin is waitFor with its own limit, for waits on real programs (the live tests) that take longer.
 func waitWithin(t *testing.T, d time.Duration, what string, ok func() bool) {
 	t.Helper()
+	waitFrom(t, d, 20*time.Millisecond, what, ok)
+}
+
+// waitClosely starts at 1 ms for property tests polling the final condition itself.
+func waitClosely(t *testing.T, d time.Duration, what string, ok func() bool) {
+	t.Helper()
+	waitFrom(t, d, time.Millisecond, what, ok)
+}
+func waitFrom(t *testing.T, d, pause time.Duration, what string, ok func() bool) {
+	t.Helper()
 	deadline := time.Now().Add(d)
 	for !ok() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(pause)
+		pause = min(2*pause, 20*time.Millisecond)
 	}
 }
 

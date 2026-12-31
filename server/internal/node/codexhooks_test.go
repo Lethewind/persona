@@ -192,7 +192,7 @@ func TestCodexHooksDoctorChecksEveryHome(t *testing.T) {
 	}
 	release := make(chan struct{})
 	defer close(release)
-	codexHookHomes.probe(other, time.Now(), func() []string { <-release; return nil })
+	codexHookHomes.Probe(other, time.Now(), func() []string { <-release; return nil })
 	n.bin = "personad"
 	n.ensureCodexHooks([]string{other, realPath(n.codexHome())})
 	installed, _ := os.ReadFile(filepath.Join(n.codexHome(), "hooks.json"))

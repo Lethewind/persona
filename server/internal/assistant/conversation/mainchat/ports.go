@@ -93,6 +93,7 @@ type Archive interface {
 
 // Work is what follows the main conversation to the next one: tasks, schedules and remembered approvals.
 type Work interface {
+	RollingState(ctx context.Context, machine, session string) string
 	TasksFollow(ctx context.Context, from, to string)
 	FormerTasksFollow(ctx context.Context)
 	GrantsMayFollow(ctx context.Context, from, to string) bool

@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -149,7 +150,7 @@ func TestInboxSuggestionRefusalOrder(t *testing.T) {
 			h.Service.inbox.Hold()
 			it.Agent.ProcessingTurn, it.Handoffs = "turn", []InboxHandoff{{MachineID: "server", SessionID: "s2", At: time.Now()}}
 			h.Service.inbox.Release()
-			x := &suggesting{s: h.Service, session: session, in: suggestIn{Item: it.ID, Kind: SuggestConclusion, Outcome: "done", Text: "Done", ProcessingTurn: "turn"}}
+			x := &suggesting{s: h.Service, session: session, in: assist.SuggestIn{Item: it.ID, Kind: SuggestConclusion, Outcome: "done", Text: "Done", ProcessingTurn: "turn"}}
 			if err := x.find(t.Context()); err != nil || (x.from != nil) != (session == "s2") {
 				t.Fatalf("the item is not found: %v, from %v", err, x.from)
 			}

@@ -22,7 +22,7 @@ func sweepKey(machine, session string) [2]string { return [2]string{machine, ses
 // tests the running limit before the duplicate key, so a full table reports cap even for a key already running.
 func TestRapidSweepStateMachine(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		c := New(nil, nil)
+		c := New(nil)
 		keys := [][2]string{
 			sweepKey("m1", "s1"), sweepKey("m1", "s2"),
 			sweepKey("m2", "s1"), sweepKey("m2", "s2"),
@@ -65,7 +65,7 @@ func TestRapidSweepStateMachine(t *testing.T) {
 // TestSweepCapAtLimit is the explicit boundary sequence the property also draws: at the running limit the next
 // distinct key is capped rather than admitted.
 func TestSweepCapAtLimit(t *testing.T) {
-	c := New(nil, nil)
+	c := New(nil)
 	k1, k2 := sweepKey("m", "a"), sweepKey("m", "b")
 	if cap, busy := c.BeginSweep(k1, 1); cap || busy {
 		t.Fatalf("first admit = cap=%v busy=%v, want false,false", cap, busy)
@@ -86,7 +86,7 @@ func TestSweepCapAtLimit(t *testing.T) {
 // TestSetSessionWatchCopiesAndClears verifies the watch payload is copied at write time (later caller mutation cannot
 // alias stored bytes) and that unwatch removes the entry.
 func TestSetSessionWatchCopiesAndClears(t *testing.T) {
-	c := New(nil, nil)
+	c := New(nil)
 	key := sweepKey("m", "s")
 	raw := json.RawMessage(`{"tokens":[1,2]}`)
 	c.SetSessionWatch("m", "s", raw, true)

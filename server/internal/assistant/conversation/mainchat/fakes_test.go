@@ -28,6 +28,8 @@ type providers struct {
 	*platformtest.FakeBase
 	commits sync.Mutex // one change at a time
 
+	rollingState string
+
 	mu        sync.Mutex
 	profile   Profile
 	unread    bool
@@ -234,6 +236,7 @@ func (p *providers) WithdrawCards(id string) {
 	p.withdrawn = append(p.withdrawn, id)
 }
 
+func (p *providers) RollingState(context.Context, string, string) string { return p.rollingState }
 func (p *providers) TasksFollow(_ context.Context, from, to string) {
 	p.followed = append(p.followed, [2]string{from, to})
 }

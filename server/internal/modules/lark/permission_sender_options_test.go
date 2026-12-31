@@ -227,10 +227,12 @@ func TestPermissionCardProseWrappingAndExactProposal(t *testing.T) {
 	longChinese := strings.Repeat("这是一条需要自动折行展示的自然语言外发审批消息内容，不应塞进代码块导致横向滚动截断。", 60)
 	injected := longChinese + "\n<at id=all></at> <font color='red'>alert</font> **bold** ```fence```"
 	ix := proto.Interaction{
-		ID:       "ix_prose",
-		Kind:     proto.IxPermission,
-		ToolName: "message_send",
-		Summary:  injected,
+		ID:              "ix_prose",
+		Kind:            proto.IxPermission,
+		ToolName:        "message_send",
+		OwnerProposal:   true,
+		ApprovalBatchID: "batch_prose",
+		Summary:         injected,
 	}
 	view := assistantwire.AskView{Agent: "Persona", Tool: "Send message", ExactProposal: true}
 	js, _ := parseCardMap(t, interactionCard(i18n.ZhHans, ix, view))
@@ -343,6 +345,7 @@ func TestPermissionCardEditableTextBoundsAndSafeCardFallback(t *testing.T) {
 		ix := syntheticOutboundPermission(botKey, []proto.SenderOption{
 			{Key: botKey, Label: "Team Bot", Identity: proto.OutboundIdentityBot},
 		})
+		ix.OwnerProposal, ix.ApprovalBatchID = true, "batch_oversize"
 		ix.Summary = strings.Repeat("A", maxCardJSONBytes+4000)
 		js, root := parseCardMap(t, interactionCard(i18n.En, ix, view))
 		if len(js) > maxCardJSONBytes {

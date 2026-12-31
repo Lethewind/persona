@@ -10,7 +10,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -115,7 +117,7 @@ func (n *Node) agyIdleGuarded(id, cwd string, checkGuestCwd bool) bool {
 		}
 	}
 	if checkGuestCwd {
-		if isGuest, _, _, _, _ := n.guestSessionInfoFast(id, cwd); isGuest {
+		if isGuest, _, _, _, _ := n.guests(nil).Lookup(id, cwd, false); isGuest {
 			return true
 		}
 	}
@@ -371,7 +373,7 @@ func (n *Node) agyIdleCompactBeforeInput(ctx context.Context, h *runtimeConn, id
 	if err := n.agyRevokedGuest(id); err != nil {
 		return err
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfoFast(id, ""); isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Lookup(id, "", false); isGuest {
 		return nil
 	}
 	row, ok := h.row(id)
@@ -392,10 +394,10 @@ func (n *Node) agyRevokedGuest(id string) error {
 	switch kind, revoked := n.state.RevokedGuestKind(id); {
 	case !revoked:
 		return nil
-	case kind == guestMeeting:
-		return errRoomRecord
+	case kind == sessionassistant.GuestMeeting:
+		return assistantguest.ErrRoomRecord
 	}
-	return errGuestAgent
+	return assistantguest.ErrAgent
 }
 
 // eligibleAgyCompact reports whether row on h may run an explicit require_idle_compact compaction before an input.

@@ -1,14 +1,13 @@
 package node
 
 import (
-	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
-
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -43,7 +42,7 @@ func TestPersonaAgentResumedBareRunsOffItsLauncher(t *testing.T) {
 	if err := pick(t, n, map[string]any{"launcher": "work", "from": "work"}); err != nil {
 		t.Fatalf("moving it back to its launcher: %v", err)
 	}
-	if ps := n.pendingSwitch(sidA); ps == nil || ps.Launcher != "work" {
+	if ps := n.switching().Pending(sidA); ps == nil || ps.Launcher != "work" {
 		t.Fatalf("no switch back to its launcher waits: %+v", ps)
 	}
 	f.reset()
@@ -81,19 +80,19 @@ func TestOwnLauncherPickCancelsAnotherSwitchOffTheLauncher(t *testing.T) {
 	if err := pick(t, n, map[string]any{"launcher": "claude", "from": "work"}); err != nil {
 		t.Fatalf("a switch to another launcher: %v", err)
 	}
-	if ps := n.pendingSwitch(sidA); ps == nil || ps.Launcher != "claude" {
+	if ps := n.switching().Pending(sidA); ps == nil || ps.Launcher != "claude" {
 		t.Fatalf("no switch to claude waits: %+v", ps)
 	}
 	if err := pick(t, n, map[string]any{"launcher": "work", "from": "work"}); err != nil {
 		t.Fatalf("cancelling it: %v", err)
 	}
-	if ps := n.pendingSwitch(sidA); ps != nil {
+	if ps := n.switching().Pending(sidA); ps != nil {
 		t.Fatalf("its own launcher picked while a switch to claude waited: %+v waits, want it cancelled", ps)
 	}
 	if err := pick(t, n, map[string]any{"launcher": "work", "from": "work"}); err != nil {
 		t.Fatalf("the switch back: %v", err)
 	}
-	if ps := n.pendingSwitch(sidA); ps == nil || ps.Launcher != "work" {
+	if ps := n.switching().Pending(sidA); ps == nil || ps.Launcher != "work" {
 		t.Fatalf("no switch back to its launcher waits: %+v", ps)
 	}
 }

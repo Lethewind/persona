@@ -42,8 +42,8 @@ type NodeUpdatePullParams struct {
 
 // NodeUpdatePullResult returns the staged transaction ID and verified unpacked byte count.
 type NodeUpdatePullResult struct {
-	ID     string `json:"id"`
-	Offset int64  `json:"offset"`
+	ID     NodeUpdateID `json:"id"`
+	Offset int64        `json:"offset"`
 }
 type NodeUpdateChunkParams struct {
 	ID     string `json:"id"`

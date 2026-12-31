@@ -410,7 +410,7 @@ export function SnoozeSessionDialog({ session, open, onClose }: { session: Sessi
             className="rounded-control bg-surface px-3 py-2 text-meta text-ink shadow-btn outline-none focus:shadow-none focus:inset-ring-1 focus:inset-ring-accent"
           />
         )}
-        {error && <p className="text-xs text-danger">{error}</p>}
+        {error && <p className="text-xs text-red">{error}</p>}
       </form>
     </Dialog>
   );

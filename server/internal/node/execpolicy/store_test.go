@@ -95,3 +95,32 @@ func TestUnknownPolicyProtectsFilesUntilVerifiedOff(t *testing.T) {
 		}
 	}
 }
+
+// A start under a verified policy with the boundary on brings what is kept for the conversation up to date, also when
+// the start then fails; one with it off forgets it. What a connection hands over goes before what the next one read from
+// the record of protected starts.
+func TestLaunchKeepsTheEvidenceUpToDate(t *testing.T) {
+	enforced := proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce}
+	sandboxed := proto.AssistantWriteBoundary{Mode: proto.AssistantWriteEnforce, OSSandbox: true}
+	var store PolicyStore
+	store.Keep("conv", proto.AssistantWriteBoundary{Mode: proto.AssistantWriteConfirm})
+	store.Publish(store.Snapshot(), proto.AssistantLark{WriteBoundary: enforced}, time.Now())
+	store.Launch("conv")
+	if got := store.Launches().kept["conv"]; !got.Equal(enforced) {
+		t.Fatalf("after a start under the policy kept %+v, want it brought up to date", got)
+	}
+	store.Publish(store.Snapshot(), proto.AssistantLark{}, time.Now())
+	if got := store.Launch("conv"); !got.IsZero() || store.HasLaunch("conv") {
+		t.Fatalf("with the boundary off it starts with %+v, kept %v", got, store.HasLaunch("conv"))
+	}
+
+	var next PolicyStore
+	next.Keep("conv", enforced) // read from the record
+	next.Keep("other", enforced)
+	handed := Launches{}
+	handed.Keep("conv", sandboxed)
+	next.Adopt(&handed)
+	if got := next.Launch("conv"); !got.Equal(sandboxed) || !next.HasLaunch("other") {
+		t.Fatalf("after the hand-over kept %+v, want the connection's own; the record's other one %v", got, next.HasLaunch("other"))
+	}
+}

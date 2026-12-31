@@ -2,9 +2,9 @@
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
 lane="${1:-all}"
-usage='Usage: scripts/ci/server.sh [all|compile|build|build-compile|build-vet-1|build-vet-2|build-vet-3|build-windows|build-windows-vet-1|build-windows-vet-2|build-windows-vet-3|build-tags|build-modules-1|build-modules-2|build-modules-3|build-modules-4|build-modules-5|build-modules-6|build-modules-7|build-modules-8|build-modules-9|build-modules-10|build-archguard|build-smoke|build-core-sample|build-schedule-sample|build-n1|node|managers|managers-large|other|core-node|core-managers|core-managers-large|core-other]'
+usage='Usage: scripts/ci/server.sh [all|compile|build|build-compile|build-vet-1|build-vet-2|build-vet-3|build-vet-4|build-vet-5|build-vet-6|build-windows|build-windows-vet-1|build-windows-vet-2|build-windows-vet-3|build-windows-vet-4|build-windows-vet-5|build-windows-vet-6|build-tags|build-modules-1|build-modules-2|build-modules-3|build-modules-4|build-modules-5|build-modules-6|build-modules-7|build-modules-8|build-modules-9|build-modules-10|build-modules-test-1|build-modules-test-2|build-modules-test-3|build-modules-test-4|build-modules-test-5|build-modules-test-6|build-modules-test-7|build-modules-test-8|build-modules-test-9|build-modules-test-10|build-archguard|build-smoke|build-core-sample|build-schedule-sample|build-n1|node|managers|managers-large|other|core-node|core-managers|core-managers-large|core-other]'
 [ "$#" -le 1 ] || { printf '%s\n' "$usage" >&2; exit 2; }
-case "$lane" in all|compile|build|build-compile|build-vet-1|build-vet-2|build-vet-3|build-windows|build-windows-vet-1|build-windows-vet-2|build-windows-vet-3|build-tags|build-modules-1|build-modules-2|build-modules-3|build-modules-4|build-modules-5|build-modules-6|build-modules-7|build-modules-8|build-modules-9|build-modules-10|build-archguard|build-smoke|build-core-sample|build-schedule-sample|build-n1|node|managers|managers-large|other|core-node|core-managers|core-managers-large|core-other) ;; *) printf 'Unknown server lane: %s\n%s\n' "$lane" "$usage" >&2; exit 2 ;; esac
+case "$lane" in all|compile|build|build-compile|build-vet-[1-6]|build-windows|build-windows-vet-[1-6]|build-tags|build-modules-[1-9]|build-modules-10|build-modules-test-[1-9]|build-modules-test-10|build-archguard|build-smoke|build-core-sample|build-schedule-sample|build-n1|node|managers|managers-large|other|core-node|core-managers|core-managers-large|core-other) ;; *) printf 'Unknown server lane: %s\n%s\n' "$lane" "$usage" >&2; exit 2 ;; esac
 # Go's build cache key holds each package's directory unless -trimpath is set: add it, so checkouts and worktrees
 # share compiled packages (#10614). The helper keeps the caller's GOFLAGS; vet clears -ldflags on its command line.
 GOFLAGS=$(sh scripts/test/go_trimpath.sh)
@@ -26,7 +26,7 @@ compile_host_steps() {
 
 compile_host_build_step() {
   # Throwaway compile check (binaries are discarded); -ldflags=-w skips DWARF generation without invalidating GOCACHE.
-  # Hosted CI runs this separately from build-vet-1..3 so the shared `build` GOCACHE stays ~786 MB zstd (build-only)
+  # Hosted CI runs this separately from build-vet-1..6 so the shared `build` GOCACHE stays ~786 MB zstd (build-only)
   # instead of ~2.22 GB (test-variant .a archives written by `go vet ./...`), speeding up every shard's cache restore.
   ci_run 'Server build' 600 bash -c 'cd server && go build -ldflags=-w ./...'
 }
@@ -40,7 +40,7 @@ compile_windows_step() {
 }
 
 compile_windows_build_step() {
-  # Hosted CI splits Windows cross-compile from build-windows-vet-1..3 so each lane finishes under 2m30s and the
+  # Hosted CI splits Windows cross-compile from build-windows-vet-1..6 so each lane finishes under 2m and the
   # shared `build-windows` GOCACHE stays slim (~800 MB zstd instead of ~2.21 GB).
   ci_run 'Windows node build' 600 bash -c 'cd server && GOOS=windows GOARCH=amd64 go build -ldflags=-w ./...'
 }
@@ -135,9 +135,9 @@ if [ "$lane" = build-compile ]; then
   exit 0
 fi
 case "$lane" in
-  build-vet-[1-3])
+  build-vet-[1-6])
     vet_shard="${lane#build-vet-}"
-    ci_run "Server vet (${vet_shard}/3)" "${CI_VET_SECONDS:-600}" python3 scripts/ci/server-vet.py --shard "${vet_shard}/3"
+    ci_run "Server vet (${vet_shard}/6)" "${CI_VET_SECONDS:-600}" python3 scripts/ci/server-vet.py --shard "${vet_shard}/6"
     exit 0
     ;;
 esac
@@ -146,9 +146,9 @@ if [ "$lane" = build-windows ]; then
   exit 0
 fi
 case "$lane" in
-  build-windows-vet-[1-3])
+  build-windows-vet-[1-6])
     vet_shard="${lane#build-windows-vet-}"
-    ci_run "Windows node vet (${vet_shard}/3)" "${CI_VET_SECONDS:-600}" python3 scripts/ci/server-vet.py --goos windows --goarch amd64 --shard "${vet_shard}/3"
+    ci_run "Windows node vet (${vet_shard}/6)" "${CI_VET_SECONDS:-600}" python3 scripts/ci/server-vet.py --goos windows --goarch amd64 --shard "${vet_shard}/6"
     exit 0
     ;;
 esac
@@ -159,7 +159,12 @@ fi
 case "$lane" in
   build-modules-[1-9]|build-modules-10)
     shard_idx="${lane#build-modules-}"
-    ci_run "Builds without each module (${shard_idx}/10)" 900 python3 scripts/ci/server-module-builds.py --shard "${shard_idx}/10" --skip-archguard
+    ci_run "Builds without each module (${shard_idx}/10, build)" 900 python3 scripts/ci/server-module-builds.py --shard "${shard_idx}/10" --phase build --skip-archguard
+    exit 0
+    ;;
+  build-modules-test-[1-9]|build-modules-test-10)
+    shard_idx="${lane#build-modules-test-}"
+    ci_run "Builds without each module (${shard_idx}/10, test)" 900 python3 scripts/ci/server-module-builds.py --shard "${shard_idx}/10" --phase test --skip-archguard
     exit 0
     ;;
 esac

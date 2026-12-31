@@ -76,6 +76,20 @@ func (c *computer) storedHeld() (held []assistantwire.RewindHeld) {
 	return held
 }
 
+// givenUpStore says when the node asks whether a message it gave up is stored, before it tries the one behind it.
+type givenUpStore struct {
+	*db.DB
+	asked func()
+}
+
+func (s *givenUpStore) NodeSessionStop(ctx context.Context, m, id string) (db.NodeSession, bool, error) {
+	row, found, err := s.DB.NodeSessionStop(ctx, m, id)
+	if strings.Contains(string(row.RewindHeld), `"refused":`) {
+		s.asked()
+	}
+	return row, found, err
+}
+
 // A held message keeps failing over a restart. When its five minutes are up the manager's own book lists it as not delivered, by
 // itself, and the conversation goes on: the one behind it, a newer one, and the next.
 func TestTheManagerListsAHeldMessageThatNeverWentIn(t *testing.T) {
@@ -116,8 +130,10 @@ func TestTheManagerListsAHeldMessageThatNeverWentIn(t *testing.T) {
 			return struct{}{}, true, err
 		}
 	})
+	c.states = &givenUpStore{DB: c.store, asked: func() { c.set(func() { c.noLauncher = false }) }}
 	c.start()
 	c.got("the running question", "the second one")
+	c.until("the first one to be listed", func() bool { views, ok := book.Views(t.Context()); return ok && len(views[conversation]) > 0 })
 	views, ok := book.Views(t.Context())
 	if !ok || len(views[conversation]) != 1 {
 		t.Fatalf("not delivered: %+v", views)
@@ -281,7 +297,7 @@ func (*branchesHost) UnwrittenSegmentReadable(context.Context, *db.LogicalConver
 func (h *branchesHost) rewindKept(params string) (br *db.ConversationBranch, ids []string) {
 	t := h.c.t
 	t.Helper()
-	out, err := logicalhistory.New(h, nil).Rewind(t.Context(), machine, devicewire.NodeCall{MachineID: machine, Method: assistantwire.DeviceSessionRewind,
+	out, err := logicalhistory.New(h).Rewind(t.Context(), machine, devicewire.NodeCall{MachineID: machine, Method: assistantwire.DeviceSessionRewind,
 		Params: json.RawMessage(`{"session_id":"` + conversation + `","restore":"conversation","reason":"rewind",` + params + `}`)})
 	if err != nil {
 		t.Fatal(err)

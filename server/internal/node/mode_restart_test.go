@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/hooks"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -26,17 +27,15 @@ func restartTyped(f *fakeHerdr) string {
 // agent busy and waits on.
 func putOff(t *testing.T, n *Node, what string) {
 	t.Helper()
-	n.tryModeRestart(sidA)
-	waitFor(t, what, func() bool { r := n.switches().restartTicket(sidA); return r.Mode() != "" && !r.Applying() })
+	n.switching().TryRestart(sidA)
+	waitFor(t, what, func() bool { r := n.books().Switches().Restarts().Ticket(sidA); return r.Mode() != "" && !r.Applying() })
 }
 
 // repick picks id's waiting restart again as of at: with now it is due at once, with no backoff wait in a test.
-func repick(sh *switchShare, id string, at time.Time) {
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	if r := sh.restarts.Ticket(id); r.Mode() != "" && !r.Applying() {
-		sh.restarts.Drop(id)
-		sh.restarts.Set(id, r.Mode(), at, r.Proc())
+func repick(sh *switchflow.Restarts, id string, at time.Time) {
+	if r := sh.Ticket(id); r.Mode() != "" && !r.Applying() {
+		sh.Drop(id)
+		sh.Set(id, r.Mode(), at, r.Proc())
 	}
 }
 
@@ -52,7 +51,7 @@ func TestBypassRestartsAnIdleAgentInIt(t *testing.T) {
 	if err := pick(t, n, map[string]any{"permission_mode": proto.ModeBypass}); err != nil {
 		t.Fatalf("Allow All refused: %v", err)
 	}
-	waitFor(t, "the restart in Allow All", func() bool { return restartTyped(f) != "" && n.switches().restartMode(sidA) == "" })
+	waitFor(t, "the restart in Allow All", func() bool { return restartTyped(f) != "" && n.books().Switches().Restarts().Ticket(sidA).Mode() == "" })
 	typed := restartTyped(f)
 	if strings.Contains(typed, " launch ") || strings.HasPrefix(typed, "cd ") {
 		t.Errorf("not resumed on its own launcher in its folder: %q", typed)
@@ -67,7 +66,7 @@ func TestBypassRestartsAnIdleAgentInIt(t *testing.T) {
 	if got := strings.Join(f.trace(), "\n"); strings.Contains(got, shiftTab("w1:p1")) || strings.Contains(got, "shift+tab") {
 		t.Errorf("pressed shift+tab, which never reaches Allow All here: %q", got)
 	}
-	waitFor(t, "the row out of starting", func() bool { return !n.switches().inFlight(sidA) })
+	waitFor(t, "the row out of starting", func() bool { return !n.books().Switches().InFlight(sidA) })
 	if mode, _ := n.modesOf(sidA); mode != proto.ModeBypass {
 		t.Errorf("mode after the restart = %q", mode)
 	}
@@ -87,7 +86,7 @@ func TestBypassRestartWaitsForTheTurnToEnd(t *testing.T) {
 	if !row.BypassPending {
 		t.Fatal("the row does not say a restart waits")
 	}
-	// the try queueModeRestart started at once finds the agent busy and puts the restart off
+	// the try the pick started at once finds the agent busy and puts the restart off
 	putOff(t, n, "the first try put off")
 	if got := drove(f); len(got) != 0 {
 		t.Fatalf("drove a working agent: %q", got)
@@ -96,7 +95,7 @@ func TestBypassRestartWaitsForTheTurnToEnd(t *testing.T) {
 	quitsToShell(f, cwd)
 	comesUpWhen(f, "w1:p1", func(string) bool { return true })
 	f.reply("session.snapshot", snapshot(nil, nil, []any{claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, "")}, nil))
-	sh := n.switches()
+	sh := n.books().Switches().Restarts()
 	repick(sh, sidA, time.Now())
 	waitFor(t, "the restart once idle", func() bool {
 		listSessions(t, n)
@@ -112,14 +111,14 @@ func TestAnotherModeDropsAWaitingRestart(t *testing.T) {
 	if err := pick(t, n, map[string]any{"permission_mode": proto.ModeBypass}); err != nil {
 		t.Fatal(err)
 	}
-	if n.switches().restartMode(sidA) != proto.ModeBypass {
+	if n.books().Switches().Restarts().Ticket(sidA).Mode() != proto.ModeBypass {
 		t.Fatal("no restart waits")
 	}
 	cycleModes(t, f, "w1:p1", "default")
 	if err := pick(t, n, map[string]any{"permission_mode": "auto"}); err != nil {
 		t.Fatal(err)
 	}
-	if n.switches().restartMode(sidA) != "" || rowOf(t, n, sidA).BypassPending {
+	if n.books().Switches().Restarts().Ticket(sidA).Mode() != "" || rowOf(t, n, sidA).BypassPending {
 		t.Error("the restart still waits")
 	}
 	if restartTyped(f) != "" {
@@ -191,7 +190,7 @@ func TestAWaitingBypassRestartGoesWithItsProcess(t *testing.T) {
 	if err := pick(t, n, map[string]any{"permission_mode": proto.ModeBypass}); err != nil {
 		t.Fatalf("Allow All refused: %v", err)
 	}
-	sh := n.switches()
+	sh := n.books().Switches().Restarts()
 	putOff(t, n, "the first try put off")
 	// That claude exits; a new one resumes the conversation in the same pane, idle, without a bypass flag.
 	run(4101, false)
@@ -202,14 +201,14 @@ func TestAWaitingBypassRestartGoesWithItsProcess(t *testing.T) {
 	f.reply("session.snapshot", snapshot(nil, nil, []any{claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, "")}, nil))
 	repick(sh, sidA, time.Now())
 	listSessions(t, n)
-	n.tryModeRestart(sidA) // the try the listing starts, here to its end
+	n.switching().TryRestart(sidA) // the try the listing starts, here to its end
 	waitFor(t, "no try under way", func() bool {
-		return !sh.restartTicket(sidA).Applying()
+		return !sh.Ticket(sidA).Applying()
 	})
 	if typed := restartTyped(f); typed != "" {
 		t.Fatalf("the claude that resumed the conversation after the one Allow All was picked for was quit and restarted into it: %q", typed)
 	}
-	if n.switches().restartMode(sidA) != "" {
+	if n.books().Switches().Restarts().Ticket(sidA).Mode() != "" {
 		t.Error("the pick still waits, for a process that is gone")
 	}
 	if rowOf(t, n, sidA).BypassPending {
@@ -229,13 +228,13 @@ func TestAWaitingBypassRestartGoesWhenItsProcessExits(t *testing.T) {
 	if !rowOf(t, n, sidA).BypassPending {
 		t.Fatal("no restart waits")
 	}
-	// A try a listing started may still be under way; one being carried out is left alone (dropGoneRestart).
-	sh := n.switches()
+	// A try a listing started may still be under way; one being carried out is left alone (switchflow.Flow.RestartRow).
+	sh := n.books().Switches().Restarts()
 	waitFor(t, "no try under way", func() bool {
-		return !sh.restartTicket(sidA).Applying()
+		return !sh.Ticket(sidA).Applying()
 	})
 	run(4101, false)
-	if rowOf(t, n, sidA).BypassPending || n.switches().restartMode(sidA) != "" {
+	if rowOf(t, n, sidA).BypassPending || n.books().Switches().Restarts().Ticket(sidA).Mode() != "" {
 		t.Error("the pick outlived the claude it was picked for")
 	}
 	if restartTyped(f) != "" {
@@ -252,7 +251,7 @@ func TestBypassRestartNeedsAKnownProcess(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "cannot tell which Claude Code process") {
 		t.Fatalf("pick = %v, want the refusal", err)
 	}
-	if n.switches().restartMode(sidA) != "" || rowOf(t, n, sidA).BypassPending {
+	if n.books().Switches().Restarts().Ticket(sidA).Mode() != "" || rowOf(t, n, sidA).BypassPending {
 		t.Error("a restart was queued anyway")
 	}
 	if got := drove(f); len(got) != 0 {

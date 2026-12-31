@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/usageledger"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -25,12 +26,12 @@ func TestBackgroundAgentStop(t *testing.T) {
 {"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"TaskStop","id":"stop","input":{"task_id":"child"}}]}}
 `)
 	n.backgroundTasks(path)
-	if got := n.subagents(parent); len(got) != 1 || !got[0].Running {
+	if got := n.subagentsInPass(parent, nil); len(got) != 1 || !got[0].Running {
 		t.Fatalf("pending: %+v", got)
 	}
 	appendFile(t, path, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"stop","content":"Stopped"}]},"toolUseResult":{"task_id":"child"}}`+"\n")
 	n.backgroundTasks(path)
-	if got := n.subagents(parent); len(got) != 1 || got[0].Running {
+	if got := n.subagentsInPass(parent, nil); len(got) != 1 || got[0].Running {
 		t.Fatalf("stopped: %+v", got)
 	}
 }
@@ -47,7 +48,7 @@ func TestSubagentsLaunchRelation(t *testing.T) {
 	write("old0", `{"agentType":"general-purpose","finished":true,"spawnDepth":1}`, 25*time.Hour)
 	write("kid9", `{"agentType":"Explore","finished":true,"parentAgentId":"old0","spawnDepth":2}`, 5*time.Minute)
 
-	subs := n.subagents(parent)
+	subs := n.subagentsInPass(parent, nil)
 	got := map[string]string{}
 	for _, a := range subs {
 		got[a.ID] = a.ParentID
@@ -126,12 +127,12 @@ func BenchmarkSubagents(b *testing.B) {
 		meta := `{"agentType":"general-purpose","description":"` + desc + `","toolUseId":"toolu_` + strconv.Itoa(i) + `","finished":true}`
 		writeSubagent(b, dir, "s"+strconv.Itoa(i), meta, time.Duration(i)*2*time.Hour)
 	}
-	if got := len(n.subagents(parent)); got != 12 {
+	if got := len(n.subagentsInPass(parent, nil)); got != 12 {
 		b.Fatalf("listed %d subagents, want 12", got)
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		n.subagents(parent)
+		n.subagentsInPass(parent, nil)
 	}
 }
 
@@ -146,7 +147,7 @@ func TestSubagentsMetaCache(t *testing.T) {
 	byID := func() map[string]bool {
 		t.Helper()
 		got := map[string]bool{}
-		for _, a := range n.subagents(parent) {
+		for _, a := range n.subagentsInPass(parent, nil) {
 			got[a.ID] = a.Running
 		}
 		return got
@@ -155,9 +156,7 @@ func TestSubagentsMetaCache(t *testing.T) {
 		t.Fatalf("first listing %v, want live1 running and gone2 finished", got)
 	}
 	old := filepath.Join(dir, "agent-old3.meta.json")
-	metaCache.Lock()
-	_, cached := metaCache.m.peek(old)
-	metaCache.Unlock()
+	cached := subagentlife.MetaCachedForTest(old)
 	if cached {
 		t.Fatal("the meta of a subagent past the cutoff was read")
 	}
@@ -188,20 +187,18 @@ func TestSubagentsMetaCacheParseFailure(t *testing.T) {
 	writeSubagent(t, dir, "half4", `{"agentType":"gene`, time.Minute)
 	mp := filepath.Join(dir, "agent-half4.meta.json")
 	for range 2 { // the second listing is served from the cached failure
-		if got := n.subagents(parent); len(got) != 0 {
+		if got := n.subagentsInPass(parent, nil); len(got) != 0 {
 			t.Fatalf("listed %+v from a meta that does not parse", got)
 		}
 	}
-	metaCache.Lock()
-	e, cached := metaCache.m.peek(mp)
-	metaCache.Unlock()
-	if !cached || e.ok {
-		t.Fatalf("parse failure cached = %v, ok = %v; want a cached failure", cached, e.ok)
+	cached, ok := subagentlife.MetaCachedStateForTest(mp)
+	if !cached || ok {
+		t.Fatalf("parse failure cached = %v, ok = %v; want a cached failure", cached, ok)
 	}
 	if err := os.WriteFile(mp, []byte(`{"agentType":"general-purpose","description":"示例：写完"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got := n.subagents(parent)
+	got := n.subagentsInPass(parent, nil)
 	if len(got) != 1 || got[0].ID != "half4" || got[0].Description != "示例：写完" || !got[0].Running {
 		t.Fatalf("after the meta was written whole: %+v", got)
 	}
@@ -266,19 +263,19 @@ func TestSubagentEdgeDetails(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "agent-test.jsonl")
 			st := writeBody(t, path, tt.body)
-			got := subagentEdgesCached(path, st, true)
-			if got.started.Format(time.RFC3339) != start || got.lastAt.Format(time.RFC3339) != tt.lastAt ||
-				got.model != tt.model || got.last != tt.last || got.tokens != tt.tokens || got.calls != tt.calls || !reflect.DeepEqual(got.latestTool, tt.tool) {
-				t.Fatalf("details = %+v, tool = %+v; want %+v", got, got.latestTool, tt)
+			got := subagentlife.EdgesCached(path, st, true)
+			if got.Started().Format(time.RFC3339) != start || got.LastAt().Format(time.RFC3339) != tt.lastAt ||
+				got.Model() != tt.model || got.Last() != tt.last || got.Tokens() != tt.tokens || got.Calls() != tt.calls || !reflect.DeepEqual(got.LatestTool(), tt.tool) {
+				t.Fatalf("details = %+v, tool = %+v; want %+v", got, got.LatestTool(), tt)
 			}
-			if again := subagentEdgesCached(path, st, true); !reflect.DeepEqual(got, again) {
+			if again := subagentlife.EdgesCached(path, st, true); !reflect.DeepEqual(got, again) {
 				t.Fatalf("unchanged file changed details: %+v -> %+v", got, again)
 			}
 			// A subagent's: the same steps, latest call and times (#5602), usage and model (#5030).
 			sub := filepath.Join(t.TempDir(), "agent-test.jsonl")
 			st = writeBody(t, sub, tt.body)
-			if s := subagentEdgesCached(sub, st, false); !reflect.DeepEqual(s, got) {
-				t.Fatalf("a subagent's = %+v, tool = %+v; want %+v", s, s.latestTool, got)
+			if s := subagentlife.EdgesCached(sub, st, false); !reflect.DeepEqual(s, got) {
+				t.Fatalf("a subagent's = %+v, tool = %+v; want %+v", s, s.LatestTool(), got)
 			}
 		})
 	}
@@ -330,9 +327,9 @@ func TestSubagentEdgesAppendAndRewrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := subagentEdgesCached(path, st, true)
-			if got.calls != tt.calls || got.tokens != tt.tokens {
-				t.Fatalf("calls/tokens = %d/%d, want %d/%d", got.calls, got.tokens, tt.calls, tt.tokens)
+			got := subagentlife.EdgesCached(path, st, true)
+			if got.Calls() != tt.calls || got.Tokens() != tt.tokens {
+				t.Fatalf("calls/tokens = %d/%d, want %d/%d", got.Calls(), got.Tokens(), tt.calls, tt.tokens)
 			}
 		})
 	}
@@ -373,10 +370,10 @@ func TestSubagentEdgesAppendedRepliesKeepUsage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := subagentEdgesCached(path, st, true)
-			if got.calls != 1 || got.tokens != 10 || got.model != tt.model || got.last != tt.last ||
-				got.lastAt.Format(time.RFC3339) != tt.lastAt || got.latestTool == nil || got.latestTool.Name != "Read" {
-				t.Fatalf("edges = %+v, tool %+v; want calls 1, tokens 10, model %q, last %q at %s", got, got.latestTool, tt.model, tt.last, tt.lastAt)
+			got := subagentlife.EdgesCached(path, st, true)
+			if got.Calls() != 1 || got.Tokens() != 10 || got.Model() != tt.model || got.Last() != tt.last ||
+				got.LastAt().Format(time.RFC3339) != tt.lastAt || got.LatestTool() == nil || got.LatestTool().Name != "Read" {
+				t.Fatalf("edges = %+v, tool %+v; want calls 1, tokens 10, model %q, last %q at %s", got, got.LatestTool(), tt.model, tt.last, tt.lastAt)
 			}
 		})
 	}
@@ -387,7 +384,7 @@ func TestSubagentEdgesSkipOversizedLine(t *testing.T) {
 	body := `{"type":"user","timestamp":"2026-01-01T00:00:00Z"}` + "\n" + strings.Repeat("x", usageledger.MaxLine+1) + "\n" +
 		edgeReply("after", "2026-01-01T00:01:00Z", "model-a", `[{"type":"tool_use","id":"a","name":"Read","input":{}}]`, `{"input_tokens":10}`)
 	st := writeBody(t, path, body)
-	if got := subagentEdgesCached(path, st, true); got.calls != 1 || got.tokens != 10 || got.model != "model-a" {
+	if got := subagentlife.EdgesCached(path, st, true); got.Calls() != 1 || got.Tokens() != 10 || got.Model() != "model-a" {
 		t.Fatalf("details after oversized line = %+v", got)
 	}
 }
@@ -420,7 +417,7 @@ func TestSubagentListsStepsLastToolAndContentTime(t *testing.T) {
 	}
 	n := &Node{home: home}
 	n.localTranscripts.Paths().Replace(map[string]string{parent: tp}, nil)
-	subs := n.subagents(parent)
+	subs := n.subagentsInPass(parent, nil)
 	if len(subs) != 1 {
 		t.Fatalf("listed %+v", subs)
 	}
@@ -439,7 +436,7 @@ func TestSubagentListsStepsLastToolAndContentTime(t *testing.T) {
 	if err := os.Chtimes(jp, later, later); err != nil {
 		t.Fatal(err)
 	}
-	if again := n.subagents(parent)[0]; !again.UpdatedAt.Equal(a.UpdatedAt) {
+	if again := n.subagentsInPass(parent, nil)[0]; !again.UpdatedAt.Equal(a.UpdatedAt) {
 		t.Fatalf("updated_at moved with the mtime: %v", again.UpdatedAt)
 	}
 }
@@ -468,7 +465,7 @@ func TestSubagentListsModelAndTokens(t *testing.T) {
 	}
 	listed := func() proto.Subagent {
 		t.Helper()
-		subs := n.subagents(parent)
+		subs := n.subagentsInPass(parent, nil)
 		if len(subs) != 1 {
 			t.Fatalf("listed %+v", subs)
 		}
@@ -491,7 +488,7 @@ func TestSubagentListsModelAndTokens(t *testing.T) {
 	if a := listed(); a.Model != "claude-haiku-4-5" || a.Tokens != 20450 {
 		t.Fatalf("read again before metaMinInterval: model %q tokens %d", a.Model, a.Tokens)
 	}
-	expireEdges(jp)
+	subagentlife.ExpireEdgeReadForTest(jp)
 	if a := listed(); a.Model != "claude-sonnet-4-5" || a.Tokens != 20780 || a.LastText != "API Error: 500 Server error mid-response" {
 		t.Fatalf("after a later reply and an error: model %q tokens %d last %q", a.Model, a.Tokens, a.LastText)
 	}
@@ -514,9 +511,9 @@ func TestSubagentEdgesEitherWayReadsOnlyNewLines(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		expireEdges(path)
-		if got := subagentEdgesCached(path, st, full); got.calls != calls || got.tokens != tokens || got.model != "model-a" {
-			t.Fatalf("full %v: calls %d tokens %d model %q, want %d, %d, model-a", full, got.calls, got.tokens, got.model, calls, tokens)
+		subagentlife.ExpireEdgeReadForTest(path)
+		if got := subagentlife.EdgesCached(path, st, full); got.Calls() != calls || got.Tokens() != tokens || got.Model() != "model-a" {
+			t.Fatalf("full %v: calls %d tokens %d model %q, want %d, %d, model-a", full, got.Calls(), got.Tokens(), got.Model(), calls, tokens)
 		}
 	}
 	read(false, 1, 5)
@@ -570,16 +567,16 @@ func TestSubagentEdgesLastWords(t *testing.T) {
 		t.Fatal(err)
 	}
 	read := &proto.WorkflowTool{ID: "t1", Name: "Read", Summary: "在读 a.go"}
-	got := subagentEdgesCached(path, st, false)
-	if got.last != "Found it" || got.started.Format(time.RFC3339) != "2026-01-01T00:00:00Z" || got.calls != 1 ||
-		!reflect.DeepEqual(got.latestTool, read) || got.lastAt.Format(time.RFC3339) != "2026-01-01T00:00:03Z" || got.tokens != 6 || got.model != "model-a" {
-		t.Fatalf("a subagent's edges = %+v, tool %+v", got, got.latestTool)
+	got := subagentlife.EdgesCached(path, st, false)
+	if got.Last() != "Found it" || got.Started().Format(time.RFC3339) != "2026-01-01T00:00:00Z" || got.Calls() != 1 ||
+		!reflect.DeepEqual(got.LatestTool(), read) || got.LastAt().Format(time.RFC3339) != "2026-01-01T00:00:03Z" || got.Tokens() != 6 || got.Model() != "model-a" {
+		t.Fatalf("a subagent's edges = %+v, tool %+v", got, got.LatestTool())
 	}
 	// Asked for as a workflow agent's, the unchanged file is not read again, and the other way round.
-	if full := subagentEdgesCached(path, st, true); full != got {
+	if full := subagentlife.EdgesCached(path, st, true); full != got {
 		t.Fatalf("as a workflow agent's: %+v", full)
 	}
-	if again := subagentEdgesCached(path, st, false); again != got {
+	if again := subagentlife.EdgesCached(path, st, false); again != got {
 		t.Fatalf("as a subagent's again: %+v", again)
 	}
 }
@@ -597,7 +594,7 @@ func TestSubagentEdgesLastWordsBeforeOversizedLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := subagentEdgesCached(path, st, false); got.last != "Before the picture" || got.started.IsZero() {
+	if got := subagentlife.EdgesCached(path, st, false); got.Last() != "Before the picture" || got.Started().IsZero() {
 		t.Fatalf("edges = %+v", got)
 	}
 }
@@ -618,7 +615,7 @@ func TestSubagentEdgesConcurrent(t *testing.T) {
 		wg.Go(func() {
 			for range 40 {
 				if st, err := os.Stat(path); err == nil {
-					subagentEdgesCached(path, st, g%2 == 0)
+					subagentlife.EdgesCached(path, st, g%2 == 0)
 				}
 			}
 		})
@@ -638,8 +635,8 @@ func TestSubagentEdgesConcurrent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := subagentEdgesCached(path, st, true); got.calls != 30 || got.tokens != 30 {
-		t.Fatalf("after concurrent reads: calls %d tokens %d, want 30 and 30", got.calls, got.tokens)
+	if got := subagentlife.EdgesCached(path, st, true); got.Calls() != 30 || got.Tokens() != 30 {
+		t.Fatalf("after concurrent reads: calls %d tokens %d, want 30 and 30", got.Calls(), got.Tokens())
 	}
 }
 
@@ -662,7 +659,7 @@ func TestLineKind(t *testing.T) {
 		{"system", `{"type":"system","subtype":"turn_duration","durationMs":1}`, 0},
 		{"user, type after the message", `{"message":{"role":"user","content":"x"},"type":"user","pad":"` + big + `"}`, 'u'},
 	} {
-		if got := lineKind([]byte(c.line)); got != c.want {
+		if got := subagentlife.LineKind([]byte(c.line)); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
@@ -696,7 +693,7 @@ func TestSubagentHandbackIsNoStep(t *testing.T) {
 	}
 	n := &Node{home: home}
 	n.localTranscripts.Paths().Replace(map[string]string{parent: tp}, nil)
-	subs := n.subagents(parent)
+	subs := n.subagentsInPass(parent, nil)
 	if len(subs) != 1 {
 		t.Fatalf("listed %+v", subs)
 	}

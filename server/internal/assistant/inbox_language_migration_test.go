@@ -104,7 +104,7 @@ func TestGoldenInboxMigrationProcessingAndNotes(t *testing.T) {
 			it.Recap = "保存済みの要約 #42"
 			it.Agent.Lost = []string{"lost-session"}
 			it.Agent.Pending = []record.InboxNote{{Name: prompts.NoteHandback, Text: "元の確定指示", Edited: true}}
-			a := h.Service.inbox.inboxAgentForIn(it, "Example owner", &prompts.InboxTask{ID: "todo_1", Title: "Original task", State: "active"}, 1, time.UTC, language)
+			a := h.Service.inbox.sorter.AgentFor(it, "Example owner", &prompts.InboxTask{ID: "todo_1", Title: "Original task", State: "active"}, 1, time.UTC, language)
 			a.KB = &prompts.KBContext{ChatName: "元の名前", ChatID: "chat_1", Summary: "Original <source>summary</source>"}
 			golden(t, "inbox_migration.processing."+name, prompts.RenderInboxAgent(a))
 			for _, n := range []record.InboxNote{

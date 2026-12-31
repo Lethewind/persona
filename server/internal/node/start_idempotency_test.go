@@ -94,9 +94,9 @@ func TestStartIdempotencyDeduplicatesLiveAndRestartedRPCs(t *testing.T) {
 	}
 	// A replacement connection shares the resident waiter table: a live key stays pending there.
 	next := &Node{dir: n.dir}
-	next.share.Store(n.switches())
+	next.carriedBooks = n.books()
 	live := proto.NewStartIdempotencyKey(time.Now())
-	if _, finish, err := n.switches().starts.Begin(t.Context(), n.dir, live); err != nil || finish == nil {
+	if _, finish, err := n.books().Starts().Begin(t.Context(), n.dir, live); err != nil || finish == nil {
 		t.Fatalf("live key: begin replayed or failed: %v", err)
 	}
 	if st, err := next.startRequestStatus(t.Context(), live); err != nil || st.State != proto.StartStatusPending {
@@ -111,7 +111,7 @@ func TestStartIdempotencyPruningPreservesUncertaintyAndSessionIdentity(t *testin
 	unseen := proto.NewStartIdempotencyKey(now.Add(-proto.StartIdempotencyKeep - time.Hour))
 	oldPath := filepath.Join(n.dir, startreceipt.DirName, string(old))
 	writeFile(t, oldPath, "")
-	if _, _, err := n.switches().starts.Begin(t.Context(), n.dir, proto.NewStartIdempotencyKey(now)); err != nil {
+	if _, _, err := n.books().Starts().Begin(t.Context(), n.dir, proto.NewStartIdempotencyKey(now)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(oldPath); !errors.Is(err, os.ErrNotExist) {

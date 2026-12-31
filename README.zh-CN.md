@@ -1,9 +1,8 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.zh-CN.svg">
-  <img src="docs/assets/readme/banner-light.zh-CN.svg" alt="Persona：你的 SuperAgent，一个入口解决所有问题。" width="100%">
-</picture>
+# Persona
+
+**你的 SuperAgent，一个入口解决所有问题。**
 
 [English](README.md) · 简体中文
 
@@ -13,23 +12,11 @@
 
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.zh-CN.webp">
-  <img src="docs/assets/readme/hero-light.zh-CN.webp" alt="iPhone 上的 Persona，展示收件箱、待审批的计划、助手、任务进度和已连接的电脑" width="100%">
-</picture>
-
-<p align="center"><sub>体验模式使用示例数据。</sub></p>
-
-<p align="center">
-<a href="#视频介绍"><img src="docs/assets/promo-preview-zh.webp" alt="预览 Persona 视频介绍" width="48%"></a>
-<a href="https://github.com/nwverse/persona-extensions/blob/main/README.zh-CN.md#视频介绍"><img src="https://raw.githubusercontent.com/nwverse/persona-extensions/main/docs/assets/promo-preview-zh.webp" alt="Persona Extensions 宣传片：加一行地址，再挑需要的扩展" width="48%"></a>
-</p>
-
 ## 视频介绍
 
 https://github.com/user-attachments/assets/5ef97ffd-f6d8-4136-834c-ffcddbf56846
 
-[高清视频与字幕](https://github.com/nwverse/persona/releases/tag/promo-v1) · 部分画面来自早期版本。
+[高清视频与字幕](https://github.com/nwverse/persona/releases/tag/promo-v1) · [Persona 扩展视频介绍](https://github.com/nwverse/persona-extensions/blob/main/README.zh-CN.md#视频介绍) · 部分画面来自早期版本。
 
 ## 主要功能
 
@@ -65,9 +52,9 @@ https://github.com/user-attachments/assets/5ef97ffd-f6d8-4136-834c-ffcddbf56846
 <details>
 <summary>客户端、Agent 和引擎</summary>
 
-[![client: iPhone](docs/assets/readme/badge-iphone.svg)](docs/apple/ios.md) [![client: iPad](docs/assets/readme/badge-ipad.svg)](docs/apple/ios.md) [![client: Web](docs/assets/readme/badge-web.svg)](docs/web/web.md) [![client: Android](docs/assets/readme/badge-android.svg)](docs/android/android.md) [![client: Apple Watch](docs/assets/readme/badge-apple-watch.svg)](docs/apple/ios.md) [![client: Vision Pro](docs/assets/readme/badge-vision-pro.svg)](docs/apple/vision.md) [![client: Mac](docs/assets/readme/badge-mac.svg)](docs/desktop/desktop.md) [![client: CarPlay voice](docs/assets/readme/badge-carplay.svg)](docs/apple/carplay.md)<br>
-[![agent: Claude Code](docs/assets/readme/badge-claude-code.svg)](docs/integrations/claude-integration.md) [![agent: Codex](docs/assets/readme/badge-codex.svg)](docs/integrations/codex.md) [![agent: opencode](docs/assets/readme/badge-opencode.svg)](docs/integrations/opencode.md) [![agent: pi](docs/assets/readme/badge-pi.svg)](docs/integrations/pi.md) [![agent: DSH](docs/assets/readme/badge-dsh.svg)](docs/integrations/dsh.md) [![agent: Antigravity CLI](docs/assets/readme/badge-antigravity.svg)](docs/integrations/runtimes.md#antigravity-cli)<br>
-[![engine: herdr](docs/assets/readme/badge-herdr.svg)](docs/integrations/engines.md) [![engine: Orca](docs/assets/readme/badge-orca.svg)](docs/integrations/engines.md) [![engine: Herdr App](docs/assets/readme/badge-herdr-app.svg)](docs/integrations/engines.md) [![engine: Paseo](docs/assets/readme/badge-paseo.svg)](docs/integrations/paseo.md) [![engine: Cindy](docs/assets/readme/badge-cindy.svg)](docs/integrations/engines.md)
+- **客户端：** [iPhone](docs/apple/ios.md) · [iPad](docs/apple/ios.md) · [Web](docs/web/web.md) · [Android](docs/android/android.md) · [Apple Watch](docs/apple/ios.md) · [Vision Pro](docs/apple/vision.md) · [Mac](docs/desktop/desktop.md) · [CarPlay voice](docs/apple/carplay.md)
+- **Agent：** [Claude Code](docs/integrations/claude-integration.md) · [Codex](docs/integrations/codex.md) · [opencode](docs/integrations/opencode.md) · [pi](docs/integrations/pi.md) · [DSH](docs/integrations/dsh.md) · [Antigravity CLI](docs/integrations/runtimes.md#antigravity-cli)
+- **引擎：** [herdr](docs/integrations/engines.md) · [Orca](docs/integrations/engines.md) · [Herdr App](docs/integrations/engines.md) · [Paseo](docs/integrations/paseo.md) · [Cindy](docs/integrations/engines.md)
 
 [HarmonyOS](docs/harmony/harmony.md) · [启用 CarPlay](docs/apple/carplay.md#enabling-it) · [Agent 运行时](docs/integrations/runtimes.md) · [引擎能力](docs/integrations/engines.md#capabilities-by-engine)
 

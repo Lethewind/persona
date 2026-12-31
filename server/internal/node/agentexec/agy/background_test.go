@@ -12,11 +12,9 @@ import (
 
 	"pgregory.net/rapid"
 
-	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/cronrule"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	agytranscript "github.com/nwverse/persona/server/internal/node/agentexec/agy/transcript"
-	"github.com/nwverse/persona/server/internal/node/agysubagent"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -296,23 +294,22 @@ func TestBackgroundCronExpressionPreservedForAllStoppedSupervision(t *testing.T)
 				t.Fatalf("Description = %q, want %q", got.Description, tc.wantDesc)
 			}
 
-			verifySupervision := func(t *testing.T, row proto.Session) {
+			verifyCronWake := func(t *testing.T, row proto.Session) {
 				t.Helper()
-				if latest, waiting := todoruntime.AllStoppedBackground(row, tc.beforeNext); !waiting {
-					t.Fatalf("at %v (40m quiet before next tick %v): AllStoppedBackground waiting=false (latest=%v), want true", tc.beforeNext, tc.expectedTick, latest)
+				if len(row.Background) != 1 {
+					t.Fatalf("expected 1 background row, got %+v", row.Background)
 				}
-				if since, stopped := todoruntime.AllStoppedSince(row, tc.beforeNext); stopped {
-					t.Fatalf("at %v before next tick: AllStoppedSince unexpectedly stopped at %v", tc.beforeNext, since)
+				b := row.Background[0]
+				wake, recurring := cronrule.MonitorWake(b.Description, b.StartedAt, b.ExpiresAt, start, tc.beforeNext.Location())
+				if !recurring || !wake.Equal(tc.expectedTick) {
+					t.Fatalf("MonitorWake(%q) = (%v, %v), want (%v, true)", b.Description, wake, recurring, tc.expectedTick)
 				}
-
+				if !wake.After(tc.beforeNext) {
+					t.Fatalf("at %v (40m quiet before next tick %v): wake %v not after beforeNext", tc.beforeNext, tc.expectedTick, wake)
+				}
 				overdueAt := tc.expectedTick.Add(quietWindow)
-				latest, waiting := todoruntime.AllStoppedBackground(row, overdueAt)
-				if waiting || !latest.Equal(tc.expectedTick) {
-					t.Fatalf("at %v (overdue past missed tick %v): AllStoppedBackground = (%v, %v), want (%v, false)", overdueAt, tc.expectedTick, latest, waiting, tc.expectedTick)
-				}
-				since, stopped := todoruntime.AllStoppedSince(row, overdueAt)
-				if !stopped || !since.Equal(tc.expectedTick) || overdueAt.Sub(since) < quietWindow {
-					t.Fatalf("at %v (overdue past missed tick %v): AllStoppedSince = (%v, %v), want (%v, true)", overdueAt, tc.expectedTick, since, stopped, tc.expectedTick)
+				if wake.After(overdueAt) || overdueAt.Sub(wake) < quietWindow {
+					t.Fatalf("at %v (overdue past missed tick %v): wake %v did not reach quietWindow", overdueAt, tc.expectedTick, wake)
 				}
 			}
 
@@ -327,9 +324,13 @@ func TestBackgroundCronExpressionPreservedForAllStoppedSupervision(t *testing.T)
 			}
 			tasks.Apply(&direct)
 			t.Run("direct projection", func(t *testing.T) {
-				verifySupervision(t, direct)
+				verifyCronWake(t, direct)
 			})
 
+			merged := agy.MergeCronDescription(tc.rawDesc, got.Description)
+			if merged != tc.wantDesc {
+				t.Fatalf("MergeCronDescription(%q, %q) = %q, want %q", tc.rawDesc, got.Description, merged, tc.wantDesc)
+			}
 			companion := proto.Session{
 				MachineID:         "box",
 				SessionID:         "worker",
@@ -339,15 +340,11 @@ func TestBackgroundCronExpressionPreservedForAllStoppedSupervision(t *testing.T)
 				UpdatedAt:         start,
 				StateSince:        start,
 				Background: []proto.BackgroundTask{
-					{ID: got.ID, Kind: proto.BackgroundTaskKindMonitor, StartedAt: start, Description: tc.rawDesc},
+					{ID: got.ID, Kind: proto.BackgroundTaskKindMonitor, StartedAt: start, Description: merged},
 				},
 			}
-			agysubagent.AttachBackgroundMetadata(&companion, tasks.Running(), tasks.Ended())
-			if companion.Background[0].Description != tc.wantDesc {
-				t.Fatalf("companion Description after AttachBackgroundMetadata = %q, want %q", companion.Background[0].Description, tc.wantDesc)
-			}
-			t.Run("companion metadata attach", func(t *testing.T) {
-				verifySupervision(t, companion)
+			t.Run("merged companion description", func(t *testing.T) {
+				verifyCronWake(t, companion)
 			})
 		})
 	}
@@ -411,12 +408,9 @@ func TestBackgroundCronDescriptionProperties(t *testing.T) {
 			if prompt == "" && label != nil || prompt != "" && (label == nil || label[1] != prompt) {
 				t.Fatalf("Web match %q from %q (input %q), want prompt %q", label, got, description, prompt)
 			}
-			row := proto.Session{Background: []proto.BackgroundTask{task}}
-			if _, waiting := todoruntime.AllStoppedBackground(row, tick.Add(-time.Nanosecond)); !waiting {
-				t.Fatalf("Hub did not wait for %v from %q", tick, got)
-			}
-			if latest, waiting := todoruntime.AllStoppedBackground(row, tick); waiting || !latest.Equal(tick) {
-				t.Fatalf("Hub read %q as latest=%v waiting=%v at %v, want next tick %v", got, latest, waiting, tick, tick)
+			wake, recurring := cronrule.MonitorWake(task.Description, task.StartedAt, task.ExpiresAt, start, time.UTC)
+			if !recurring || !wake.Equal(tick) {
+				t.Fatalf("MonitorWake(%q) = (%v, %v), want (%v, true)", got, wake, recurring, tick)
 			}
 			if second := project(got).Description; second != got {
 				t.Fatalf("rewrite of %q changed %q to %q on the second pass", description, got, second)

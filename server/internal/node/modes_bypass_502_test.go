@@ -115,8 +115,8 @@ func TestBypassDiscoversLiveProcessViaPaneProcessesAndQueuesRestart(t *testing.T
 	if str(ans["applied"]) != "restart" {
 		t.Errorf("applied = %q, want restart", str(ans["applied"]))
 	}
-	waitFor(t, "restart via discovered pane pid", func() bool { return restartTyped(f) != "" && n.switches().restartMode(sidA) == "" })
-	waitFor(t, "restart settled", func() bool { return !n.switches().inFlight(sidA) })
+	waitFor(t, "restart via discovered pane pid", func() bool { return restartTyped(f) != "" && n.books().Switches().Restarts().Ticket(sidA).Mode() == "" })
+	waitFor(t, "restart settled", func() bool { return !n.books().Switches().InFlight(sidA) })
 }
 
 // If Persona still cannot identify the Claude Code PID, session.modes returns a coded modes_process_unknown refusal

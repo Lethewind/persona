@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agyswarm"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/secgate"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -178,7 +179,7 @@ func (n *Node) paneFSMDeps() agy.PaneFSMDeps {
 			})
 		},
 		ExtractParentSubagents: extractAgyParentSubagents,
-		ValidUUID:              uuidRe.MatchString,
+		ValidUUID:              sessionassistant.UUIDPattern.MatchString,
 		SameFile:               sameAgyFile,
 	}
 }
@@ -539,7 +540,7 @@ func (c agyCLI) runtimeRow(s *proto.Session, rows []proto.Session, remote, assis
 		if ok {
 			n.agyRuntimeTaskLogs(s, conversation, facts)
 			if u, readable := n.agyTranscriptMetaForList(conversation, facts); readable {
-				if u.Turn().Activity() != "" && !n.live.agyOff.Load() {
+				if u.Turn().Activity() != "" && !n.liveBook.AgyOff() {
 					n.applyAgyActivity(s, u.Turn())
 				}
 				if len(s.Subagents) == 0 && len(u.subagents.Subagents()) > 0 {

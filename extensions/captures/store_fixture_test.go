@@ -125,6 +125,51 @@ func containsStatus(statuses []Status, status Status) bool {
 	return false
 }
 
+func (f *fixtureStore) Get(_ context.Context, scope Scope, id CaptureID) (Capture, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, ok := f.records[keyOf(scope)][id]
+	return cloneCapture(row), ok, nil
+}
+
+func (f *fixtureStore) HistoryPage(_ context.Context, scope Scope, cursor HistoryCursor, limit int) (HistoryPage, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if limit <= 0 {
+		limit = HistoryPageSize
+	}
+	if limit > historyPageMost {
+		limit = historyPageMost
+	}
+	var position *PagePosition
+	if cursor != "" {
+		parsed, err := parseHistoryCursor(cursor)
+		if err != nil {
+			return HistoryPage{}, err
+		}
+		position = &parsed
+	}
+	var rows []Capture
+	for _, capture := range f.records[keyOf(scope)] {
+		if position != nil && !isOlderCapture(capture, *position) {
+			continue
+		}
+		rows = append(rows, cloneCapture(capture))
+	}
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].CreatedAt.Equal(rows[j].CreatedAt) {
+			return rows[i].ID > rows[j].ID
+		}
+		return rows[i].CreatedAt.After(rows[j].CreatedAt)
+	})
+	page := HistoryPage{Rows: rows}
+	if len(rows) > limit {
+		page.Rows = rows[:limit]
+		page.Next = encodeHistoryCursor(page.Rows[len(page.Rows)-1])
+	}
+	return page, nil
+}
+
 func (f *fixtureStore) Pending(_ context.Context, scope Scope, limit int) ([]Capture, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -159,17 +204,11 @@ func (f *fixtureStore) SaveClassification(_ context.Context, scope Scope, id Cap
 	if notify && row.Status == StatusNew {
 		row.Notice = &Notice{}
 	}
-	result.Categories = mergeCategories(row.Classification.Categories, result.Categories)
-	row.Classification = cloneClassification(result)
+	row.mergeClassification(result)
 	row.Status = StatusSorted
 	row.UpdatedAt = at
 	f.records[keyOf(scope)][id] = row
 	return true, nil
-}
-
-func cloneClassification(result Classification) Classification {
-	result.Categories = append([]Category(nil), result.Categories...)
-	return result
 }
 
 func (f *fixtureStore) FailClassification(_ context.Context, scope Scope, id CaptureID, at time.Time) error {

@@ -12,8 +12,10 @@ export const TASK_ROW = "flex w-full min-w-0 items-center gap-3 px-3 text-left h
 export const TASK_ROW_STATE = "max-w-[40%] shrink-0 truncate text-right text-xs";
 
 export interface TaskRowFrameProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "title"> {
-  /** the state mark, in its own 4-wide column so the marks line up down the list */
+  /** the state mark, in its own 4-wide column (or 7-wide avatar slot) so the marks line up down the list */
   mark: ReactNode;
+  /** optional class override for the leading mark slot (defaults to `w-4`) */
+  markClass?: string;
   markAttrs?: Record<string, string | undefined>;
   title: ReactNode;
   /** the whole title, for a row that cuts it */
@@ -39,12 +41,12 @@ export interface TaskRowFrameProps extends Omit<ButtonHTMLAttributes<HTMLButtonE
 }
 
 export function TaskRowFrame({
-  mark, markAttrs, title, titleTooltip, titleAfter, line, below, textClass,
+  mark, markClass = "w-4", markAttrs, title, titleTooltip, titleAfter, line, below, textClass,
   state, stateClass, stateAttrs, end, padClass = "py-2.5", className, ...button
 }: TaskRowFrameProps) {
   return (
     <button type="button" {...button} className={cx(TASK_ROW, padClass, className)}>
-      <span {...markAttrs} className="flex w-4 shrink-0 justify-center">{mark}</span>
+      <span {...markAttrs} className={cx("flex shrink-0 items-center justify-center", markClass)}>{mark}</span>
       <div className={cx("min-w-0 flex-1", textClass)}>
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="min-w-0 truncate text-sm font-semibold" title={titleTooltip}>{title}</span>

@@ -48,9 +48,42 @@ func TestTier3HardRedLine(t *testing.T) {
 				t.Errorf("%s allowed %s %s", policy, ix.ToolName, ix.ToolInput)
 			}
 		}
-		if EvaluateTaskPlan(d, false, "irreversible", false).Allowed() || EvaluateTaskPlan(d, true, "", false).Allowed() || EvaluateParkWatch(d, "forbidden", "machine", "").Allowed() {
+		if EvaluateTaskPlan(d, false, "irreversible", false).Allowed() || EvaluateTaskPlan(d, false, "money", false).Allowed() || EvaluateTaskPlan(d, true, "", false).Allowed() || EvaluateParkWatch(d, "forbidden", "machine", "").Allowed() {
 			t.Fatal(policy)
 		}
+	}
+}
+
+func TestAutonomousTaskPlanGateAllowsOnlyOutward(t *testing.T) {
+	autonomous := EvaluateCallerTrust(NewCallerContext("autonomous", "machine", "session").WithRoles(true, false, false, false))
+	guided := EvaluateCallerTrust(NewCallerContext("guided", "machine", "session").WithRoles(true, false, false, false))
+	for _, tc := range []struct {
+		name   string
+		caller TrustDecision
+		step   string
+		want   bool
+		reason string
+	}{
+		{"autonomous_outward", autonomous, "outward", true, "autonomous_task_plan"},
+		{"autonomous_outward_normalized", autonomous, " Outward ", true, "autonomous_task_plan"},
+		{"autonomous_money", autonomous, "money", false, "money_plan_owner_start_required"},
+		{"autonomous_money_normalized", autonomous, " MONEY ", false, "money_plan_owner_start_required"},
+		{"autonomous_irreversible", autonomous, "irreversible", false, "irreversible_plan_owner_start_required"},
+		{"autonomous_irreversible_normalized", autonomous, " Irreversible ", false, "irreversible_plan_owner_start_required"},
+		{"autonomous_unknown", autonomous, "bribe", false, "unknown_owner_step_owner_start_required"},
+		{"autonomous_blank", autonomous, "   ", true, "autonomous_task_plan"},
+		{"autonomous_plain", autonomous, "", true, "autonomous_task_plan"},
+		{"guided_outward", guided, "outward", false, guided.Reason()},
+		{"guided_money", guided, "money", false, guided.Reason()},
+		{"guided_irreversible", guided, "irreversible", false, guided.Reason()},
+		{"guided_unknown", guided, "bribe", false, guided.Reason()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := EvaluateTaskPlan(tc.caller, false, tc.step, false)
+			if got.Allowed() != tc.want || got.Reason() != tc.reason {
+				t.Fatalf("EvaluateTaskPlan(%q) allowed=%v reason=%q, want allowed=%v reason=%q", tc.step, got.Allowed(), got.Reason(), tc.want, tc.reason)
+			}
+		})
 	}
 }
 

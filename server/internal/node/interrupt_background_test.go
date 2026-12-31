@@ -86,3 +86,24 @@ func TestInterruptWithOnlyBackgroundWorkSaysSo(t *testing.T) {
 		})
 	}
 }
+
+func backgroundTaskIDs(tasks []proto.BackgroundTask) []proto.BackgroundTaskID {
+	var out []proto.BackgroundTaskID
+	for _, t := range tasks {
+		out = append(out, t.ID)
+	}
+	return out
+}
+
+func wantIDs(t *testing.T, what string, tasks []proto.BackgroundTask, want ...proto.BackgroundTaskID) {
+	t.Helper()
+	got := backgroundTaskIDs(tasks)
+	if len(got) != len(want) {
+		t.Fatalf("%s: %v, want %v", what, got, want)
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			t.Fatalf("%s: %v, want %v", what, got, want)
+		}
+	}
+}

@@ -10,22 +10,14 @@ import (
 	"github.com/nwverse/persona/server/internal/node/resident/ownerlines"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-// A resident node (attach.go) makes a new Node for every hub connection. Each new Node read every listed transcript
-// whole again for its background tasks (bgscan.go): on a real corpus that was about half of a reconnect's CPU and a
-// quarter of a gigabyte read, and the first list after the reconnect lacked those sessions' background state until
-// the big reads were done. The scans are carried from one connection's Node to the next instead, and each is checked
-// on its first use on the new connection: it goes on from its offset only when the path is still the file it read
-// (os.SameFile: device and inode on Unix) and that file still starts with the bytes it read (bgHeadLen of them at
-// most, hashed). Anything else starts it over from the beginning, as on a node's first connection.
-
-// bgCarry holds a resident node's background-task scans between two connections' Nodes.
-type bgCarry struct {
-	mu    sync.Mutex
-	scans map[string]*bgScan
-}
+// A resident node (attach.go) makes a new Node for every hub connection. Carrying background-task scans and quick
+// metas across reconnects avoids re-reading gigabytes of unchanged transcripts on every hub slot switch. Each carried
+// scan is revalidated on first use (os.SameFile + hashed head); carried quick metas clear readAt so changed files are
+// never skipped by metaMinInterval and only size+mtime matches reuse cached head+tail metadata.
 
 // finishedCarry preserves a resident node's in-memory finished-terminal grace clocks and ownership fallbacks across
 // hub reconnects (attach.go) so a transient reconnect never resets a 30-minute idle reclaim timer to zero. A full
@@ -42,7 +34,7 @@ type finishedCarry struct {
 
 // connectionCarry bundles the resident cross-connection carriers; unread is the per-replacement one-shot DTO.
 type connectionCarry struct {
-	bg         *bgCarry
+	bg         *transcriptindex.Carry[quickMeta, *bgScan]
 	finished   *finishedCarry
 	unread     *unreadCarry
 	ownerLines *ownerlines.Report
@@ -115,35 +107,26 @@ func (n *Node) handOverFinishedTerminals(c *finishedCarry) {
 	c.mu.Unlock()
 }
 
-// adoptBgScans gives n the scans the last connection's Node handed over: none on the first connection, nor when that
-// Node had not ended yet (Attach waits for it 10 s at most). Called before Serve, while nothing else runs on n.
-func (n *Node) adoptBgScans(c *bgCarry) {
-	c.mu.Lock()
-	scans := c.scans
-	c.scans = nil
-	c.mu.Unlock()
-	if len(scans) == 0 {
-		return
-	}
-	for _, sc := range scans { // each one's lock without n.mu: n.mu is never held while taking a bgScan's lock
+// adoptBgScans gives n the quick metas and scans the last connection's Node handed over. Called before Serve.
+func (n *Node) adoptBgScans(c *transcriptindex.Carry[quickMeta, *bgScan]) {
+	c.Adopt(func(sc *bgScan) { // each scan's lock without n.mu: n.mu is never held while taking a bgScan's lock
 		sc.mu.Lock()
 		sc.seen.carried = true
 		sc.mu.Unlock()
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	n.transcriptMetaCache.Scans().MergeMissing(scans) // the new Node's own scans win
+	}, func(metas map[string]quickMeta, scans map[string]*bgScan) {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		// Zero readAt so a file modified across reconnect is re-read immediately instead of hitting metaMinInterval.
+		n.transcriptMetaCache.Metas().MergeMissing(metas, func(m quickMeta) quickMeta { m.readAt = time.Time{}; return m })
+		n.transcriptMetaCache.Scans().MergeMissing(scans) // the new Node's own entries win
+	})
 }
 
-// handOverBgScans leaves n's scans for the next connection's Node, once n's Serve has returned. Something of n still
-// running reads into a map of its own from then on, so a scan is never in two Nodes' maps.
-func (n *Node) handOverBgScans(c *bgCarry) {
+// handOverBgScans leaves n's quick metas and scans for the next connection's Node once Serve has returned.
+func (n *Node) handOverBgScans(c *transcriptindex.Carry[quickMeta, *bgScan]) {
 	n.mu.Lock()
-	scans := n.transcriptMetaCache.Scans().Drain()
-	n.mu.Unlock()
-	c.mu.Lock()
-	c.scans = scans // a Node that ends later than the next one began leaves its scans for the one after that
-	c.mu.Unlock()
+	defer n.mu.Unlock()
+	c.HandOver(&n.transcriptMetaCache)
 }
 
 // bgHeadLen: how many of a transcript's first bytes a scan hashes to know the file again on the next connection.

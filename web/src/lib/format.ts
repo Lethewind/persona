@@ -160,6 +160,13 @@ export function backgroundWaiting(s: Session): boolean {
   return reason?.kind === "background" && reason.waiting === true;
 }
 
+/** Working only because background work runs after the turn ended (not a foreground reply and not a pure wait). */
+export function backgroundWorking(s: Session): boolean {
+  if (activityOf(s) !== "working") return false;
+  if (backgroundWaiting(s)) return false;
+  return Boolean(s.background_working || viewOf(s).reason?.kind === "background");
+}
+
 export function stateColor(st: StatusMarkState): string {
   switch (st) {
     case "needs_you":

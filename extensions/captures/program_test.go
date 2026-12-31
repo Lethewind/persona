@@ -134,7 +134,8 @@ func TestProgramSortsFilesSendsAndBriefs(t *testing.T) {
 	if err := host.Call("routine_facts.collect", wire.RoutineFactsParams{Contribution: routineFactsID, Date: "2026-12-26", Language: "en"}, &facts); err != nil {
 		t.Fatal(err)
 	}
-	if len(facts.Facts) != 0 || len(facts.Sections) != 1 || facts.Sections[0].Body != "Buy oat milk" {
+	if len(facts.Facts) != 0 || len(facts.Sections) != 1 ||
+		facts.Sections[0].Body != wordsFor("en").text("brief_window")+"\nBuy oat milk" {
 		t.Fatalf("facts = %+v", facts)
 	}
 	hub.kb.only(t)

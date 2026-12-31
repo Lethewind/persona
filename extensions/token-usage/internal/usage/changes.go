@@ -188,6 +188,7 @@ func (s *ChangeSum) include(d Counts) {
 type Direction struct {
 	ChangeSum
 	Top         []Contributor `json:"top"`
+	OmittedTies int           `json:"omitted_ties,omitempty"`
 	OtherGroups int           `json:"other_groups"`
 	OtherDelta  Counts        `json:"other_delta"`
 }
@@ -202,11 +203,24 @@ func (d *Direction) include(row Contributor, n int) {
 		}
 		return cmp.Or(cmp.Compare(b.MetricDelta, a.MetricDelta), cmp.Compare(a.Name, b.Name))
 	})
-	if index < n {
-		if len(d.Top) == n {
-			d.Top = d.Top[:n-1]
-		}
+	if len(d.Top) < n {
 		d.Top = slices.Insert(d.Top, index, row)
+		return
+	}
+	cutoff := d.Top[n-1].MetricDelta
+	if index == n {
+		if row.MetricDelta == cutoff {
+			d.OmittedTies++
+		}
+		return
+	}
+	// The old last row drops out. It joins the hidden ties if the cutoff
+	// holds. A stronger cutoff leaves every previously hidden row behind.
+	d.Top = slices.Insert(d.Top[:n-1], index, row)
+	if d.Top[n-1].MetricDelta == cutoff {
+		d.OmittedTies++
+	} else {
+		d.OmittedTies = 0
 	}
 }
 

@@ -42,6 +42,7 @@ func TestExtensionStatusCopies(t *testing.T) {
 			{"extension-status.unknown_point", Args{"name": "author-point"}},
 			{"extension-status.dev_engines", Args{"required": ">=10"}},
 			{"extension-status.sandbox_no_bwrap", nil},
+			{"extension-status.cleanup_pending", nil},
 			{"extension-status.killed_oom", Args{"signal": "SIGKILL"}},
 			{"extension-status.killed_signal", Args{"signal": "SIGSEGV"}},
 			{"extension-status.oom_paused", Args{"count": 3, "signal": "SIGKILL", "window": "15m0s"}},

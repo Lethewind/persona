@@ -331,7 +331,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   assert.notEqual(transcriptVersion(brainDir, true)?.key, beforeWake?.key, 'wake receipts must invalidate a listed transcript')
 })
 
-test('list snapshot capacity covers every selected session', { timeout: 30_000 }, async (t) => {
+test('list snapshot capacity covers every selected session', { timeout: 60_000 }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), 'agy-list-capacity-'))
   const agyDir = join(home, 'agy')
   const brain = join(agyDir, 'brain')
@@ -352,6 +352,8 @@ test('list snapshot capacity covers every selected session', { timeout: 30_000 }
   )`)
   const insert = db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, 0, 0, 1, ?, \'[]\', \'\')')
   const old = new Date(Date.now() - 60_000)
+  // Batch all 257 fixture inserts in one transaction so slow/contended disks do not fsync 257 times.
+  db.exec('BEGIN')
   for (const [index, id] of ids.entries()) {
     const logs = join(brain, id, '.system_generated', 'logs')
     mkdirSync(logs, { recursive: true })
@@ -366,6 +368,7 @@ test('list snapshot capacity covers every selected session', { timeout: 30_000 }
     utimesSync(file, old, old)
     insert.run(id, 'CASCADE_RUN_STATUS_IDLE', `Session ${index}`)
   }
+  db.exec('COMMIT')
   db.close()
   const binary = join(home, 'fake-agy.mjs')
   writeFileSync(binary, `#!/usr/bin/env node

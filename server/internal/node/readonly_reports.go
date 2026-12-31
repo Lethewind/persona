@@ -128,7 +128,7 @@ func (n *Node) readonlyReportRPC(ctx context.Context, req sockRequest) any {
 				params.ToolSet = assistantwire.ReadonlyReportsToolSet
 				return n.discoverMCP(ctx, params)
 			},
-			func(session string) bool { return n.guestOf(session) != nil },
+			func(session string) bool { return n.guests(nil).Tools(session) != nil },
 			func(ctx context.Context, session, pane, opID string, args json.RawMessage, guest bool) any {
 				if guest {
 					return reportRefused()

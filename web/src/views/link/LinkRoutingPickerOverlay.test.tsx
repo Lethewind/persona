@@ -16,6 +16,9 @@ const store = vi.hoisted(() => {
 
 const exec = vi.hoisted(() => ({
   open: vi.fn(),
+  inApp: vi.fn(async (): Promise<"tunnel" | "in_app"> => "in_app"),
+  tunnelAvailable: vi.fn(() => false),
+  tunnelPort: vi.fn(() => undefined as number | undefined),
   browsers: vi.fn(async () => []),
 }));
 
@@ -38,13 +41,16 @@ vi.mock("../../lib/link-routing-picker-state", () => ({
 
 vi.mock("../../lib/link-routing-execution", () => ({
   openRemoteLinkDetailed: exec.open,
+  openLinkInAppOrTunnel: exec.inApp,
+  desktopPortTunnelAvailable: exec.tunnelAvailable,
+  tunnelPortForURL: exec.tunnelPort,
   fetchMachineBrowsers: exec.browsers,
 }));
 
 vi.mock("../../lib/store", () => ({
   useStore: (selector: (s: { machines: unknown[] }) => unknown) =>
-    selector({ machines: [{ id: "m2", name: "Target", online: true }] }),
-  getState: () => ({ machines: [{ id: "m2", name: "Target", online: true }] }),
+    selector({ machines: [{ id: "m2", name: "Target", online: true, preview_url: true }] }),
+  getState: () => ({ machines: [{ id: "m2", name: "Target", online: true, preview_url: true }] }),
 }));
 
 vi.mock("../../lib/ui-placements-client", () => ({
@@ -79,6 +85,9 @@ describe("LinkRoutingPickerHost open in-flight fence", () => {
     store.listeners.clear();
     store.close.mockReset();
     exec.open.mockReset();
+    exec.inApp.mockReset();
+    exec.tunnelAvailable.mockReset();
+    exec.tunnelPort.mockReset();
     exec.browsers.mockClear();
     host = document.createElement("div");
     document.body.append(host);
@@ -123,6 +132,37 @@ describe("LinkRoutingPickerHost open in-flight fence", () => {
     await act(async () => {
       releaseOpen({ ok: true });
     });
+    await vi.waitFor(() => expect(store.close).toHaveBeenCalledTimes(1));
+  });
+
+  it("routes in-app opens through the shared tunnel-aware path and shows the tunnel hint", async () => {
+    exec.tunnelAvailable.mockReturnValue(true);
+    exec.tunnelPort.mockReturnValue(5173);
+    exec.inApp.mockResolvedValue("tunnel");
+
+    await act(async () => {
+      root.render(<LinkRoutingPickerHost formFactor="regular" />);
+    });
+    const checkbox = await vi.waitFor(() => {
+      const found = host.querySelector<HTMLInputElement>("input[type=checkbox]");
+      if (!found) throw new Error("in-app checkbox not rendered");
+      return found;
+    });
+    await act(async () => {
+      checkbox.click();
+    });
+    expect(host.textContent).toContain("link-routing.open_in_app_tunnel_hint");
+
+    const button = [...host.querySelectorAll<HTMLButtonElement>("button[data-ui-placement]")].find(
+      (candidate) => candidate.textContent === "link-routing.open_elsewhere",
+    );
+    expect(button?.disabled).toBe(false);
+    await act(async () => {
+      button!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    await vi.waitFor(() => expect(exec.inApp).toHaveBeenCalledTimes(1));
+    expect(exec.inApp).toHaveBeenCalledWith(expect.objectContaining({ machineId: "m2", url: "https://example.com/docs" }));
+    expect(exec.open).not.toHaveBeenCalled();
     await vi.waitFor(() => expect(store.close).toHaveBeenCalledTimes(1));
   });
 });

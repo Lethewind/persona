@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -1253,4 +1254,135 @@ func TestHubRecordStoreAttemptCapsAndNoticeTransitions(t *testing.T) {
 				key, capture.Status, inActive, inPending, inFiled)
 		}
 	}
+}
+
+func TestHubRecordStoreHistoryPageKeysetGetAndScope(t *testing.T) {
+	ctx := t.Context()
+	scope := testRecordScope()
+	hub := newStatefulRecordHub()
+	store := newStatefulStore(t, hub)
+	base := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)
+	ids := []string{"cap_h0", "cap_h1", "cap_h2", "cap_h3", "cap_h4"}
+	for i, id := range ids {
+		created := base.Add(time.Duration(i) * time.Minute)
+		row := testRecordCapture(id, fmt.Sprintf("op-history-%05d", i), created)
+		if i%2 == 0 {
+			row.Status = StatusFiled
+			row.FiledTo = &FiledTo{Track: "home", Ref: "inbox/" + id + ".md"}
+			row.UpdatedAt = created.Add(time.Hour)
+		}
+		if _, _, err := store.Insert(ctx, scope, row); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first, err := store.HistoryPage(ctx, scope, "", 2)
+	if err != nil || len(first.Rows) != 2 {
+		t.Fatalf("first page=%d err=%v", len(first.Rows), err)
+	}
+	if first.Rows[0].ID != "cap_h4" || first.Rows[1].ID != "cap_h3" || first.Next == "" {
+		t.Fatalf("first page order/cursor wrong: %+v", first.Rows)
+	}
+	second, err := store.HistoryPage(ctx, scope, first.Next, 2)
+	if err != nil || len(second.Rows) != 2 || second.Rows[0].ID != "cap_h2" || second.Rows[1].ID != "cap_h1" {
+		t.Fatalf("second page=%+v err=%v", second.Rows, err)
+	}
+	third, err := store.HistoryPage(ctx, scope, second.Next, 2)
+	if err != nil || len(third.Rows) != 1 || third.Rows[0].ID != "cap_h0" || third.Next != "" {
+		t.Fatalf("last page=%+v err=%v", third, err)
+	}
+
+	// An invalid cursor is rejected instead of scanning unbounded.
+	if _, err := store.HistoryPage(ctx, scope, HistoryCursor("not-a-cursor"), 2); err == nil {
+		t.Fatal("invalid cursor accepted")
+	}
+	// Negative limits fall back to the default page size rather than unbounded scans.
+	defaultPage, err := store.HistoryPage(ctx, scope, "", -1)
+	if err != nil || len(defaultPage.Rows) != 5 {
+		t.Fatalf("default history page=%d err=%v", len(defaultPage.Rows), err)
+	}
+
+	got, found, err := store.Get(ctx, scope, "cap_h4")
+	if err != nil || !found || got.ID != "cap_h4" {
+		t.Fatalf("Get = %+v found=%v err=%v", got, found, err)
+	}
+	if _, found, err := store.Get(ctx, scope, "cap_missing"); err != nil || found {
+		t.Fatalf("missing Get found=%v err=%v", found, err)
+	}
+	if _, _, err := store.Get(ctx, Scope{Owner: "other", Installation: scope.Installation}, "cap_h4"); err == nil {
+		t.Fatal("scope mismatch accepted for Get")
+	}
+}
+
+func TestHubRecordStoreHistoryPagingDuringConcurrentUpdates(t *testing.T) {
+	ctx := t.Context()
+	scope := testRecordScope()
+	hub := newStatefulRecordHub()
+	store := newStatefulStore(t, hub)
+	const total = 2*HistoryPageSize + 5
+	want := make([]Capture, total)
+	for i := range total {
+		// Ties span page boundaries, so the cursor needs both creation time and ID.
+		created := legacyBaseTime.Add(time.Duration(i/3) * time.Second)
+		want[total-1-i] = insertStatefulCapture(t, store, hub, fmt.Sprintf("cap_conc_%02d", i), fmt.Sprintf("op-conc-%05d", i), created)
+	}
+	first, err := store.HistoryPage(ctx, scope, "", HistoryPageSize)
+	if err != nil || len(first.Rows) != HistoryPageSize || first.Next == "" {
+		t.Fatalf("first page: rows=%d next=%q err=%v", len(first.Rows), first.Next, err)
+	}
+
+	// Write only after the reader has its cursor. Classify the very next unread row while
+	// the reader checks the first page, then join the writer before continuing that cursor.
+	newer := testRecordCapture("cap_newer", "op-conc-newer", legacyBaseTime.Add(time.Hour))
+	updated := &want[HistoryPageSize]
+	updated.Status, updated.UpdatedAt = StatusSorted, newer.CreatedAt.Add(time.Minute)
+	updated.Classification = Classification{Tagged: true, Title: "classified"}
+	var writer sync.WaitGroup
+	writer.Go(func() {
+		if _, created, err := store.Insert(ctx, scope, newer); err != nil || !created {
+			t.Errorf("insert newer row: created=%v err=%v", created, err)
+		}
+		changed, err := store.SaveClassification(ctx, scope, updated.ID, updated.Classification, false, updated.UpdatedAt)
+		if err != nil || !changed {
+			t.Errorf("update unread row: changed=%v err=%v", changed, err)
+		}
+	})
+
+	checkDetail := func(expected Capture) {
+		t.Helper()
+		got, found, err := store.Get(ctx, scope, expected.ID)
+		if err != nil || !found || !reflect.DeepEqual(got, expected) {
+			t.Errorf("detail %s = %+v, found=%v err=%v, want %+v", expected.ID, got, found, err, expected)
+		}
+	}
+	checkRows := func(rows, expected []Capture) {
+		t.Helper()
+		for i, row := range rows {
+			if !reflect.DeepEqual(row, expected[i]) {
+				t.Errorf("history row = %+v, want %+v", row, expected[i])
+			}
+			checkDetail(expected[i])
+		}
+	}
+	checkRows(first.Rows, want[:HistoryPageSize])
+	writer.Wait()
+	checkDetail(newer)
+	checkDetail(*updated)
+
+	checkPages := func(cursor HistoryCursor, remaining []Capture) {
+		t.Helper()
+		for len(remaining) > 0 {
+			count := min(HistoryPageSize, len(remaining))
+			page, err := store.HistoryPage(ctx, scope, cursor, HistoryPageSize)
+			if err != nil || len(page.Rows) != count || (page.Next == "") != (count == len(remaining)) {
+				t.Fatalf("after %q: rows=%d next=%q err=%v, want %d of %d", cursor, len(page.Rows), page.Next, err, count, len(remaining))
+			}
+			checkRows(page.Rows, remaining[:count])
+			remaining = remaining[count:]
+			cursor = page.Next
+		}
+	}
+	// Only a fresh traversal should include the insert. Both must see the update in its original position.
+	checkPages(first.Next, want[HistoryPageSize:])
+	checkPages("", append([]Capture{newer}, want...))
 }

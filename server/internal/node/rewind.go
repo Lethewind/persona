@@ -97,7 +97,7 @@ func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]
 	if !o.Reason.Valid() {
 		return nil, fmt.Errorf("bad params: invalid rewind reason %q", o.Reason)
 	}
-	if err := n.switchingRefusal(id); err != nil { // a launcher switch, maybe on the last connection's Node
+	if err := n.switching().Refusal(id); err != nil { // a launcher switch, maybe on the last connection's Node
 		return nil, err
 	}
 	if o.Stop && n.isAssistantSession(id) {
@@ -108,7 +108,7 @@ func (n *Node) rewind(ctx context.Context, id string, o rewindOpts) (map[string]
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return nil, err
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(id, ""); isGuest {
 		return nil, rewindError(rewindUnsupported, "Guest conversations cannot be rewound.")
 	}
 	if n.isAssistantSession(id) {

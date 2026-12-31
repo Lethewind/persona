@@ -2211,6 +2211,22 @@
       ],
       "state": "removed",
       "removed_in": "v0.31.0"
+    },
+    {
+      "id": "health.pre-0.1.22-workout-upload",
+      "kind": "api",
+      "requires": {"evidence": ["historical-versions", "external-consumers", "health-extension-before-0.1.22-unsupported"]},
+      "providers": [
+        {"file": "server/internal/healthhost/compat_workouts.go", "match": "symbol", "value": "pluginNeedsWorkoutTask", "count": 4},
+        {"file": "server/internal/healthhost/compat_workouts.go", "match": "symbol", "value": "submitWithWorkoutTask", "count": 2}
+      ],
+      "consumers": [
+        {"match": "symbol", "value": "pluginNeedsWorkoutTask"},
+        {"match": "symbol", "value": "submitWithWorkoutTask"}
+      ],
+      "evidence": [],
+      "state": "deprecated",
+      "removed_in": ""
     }
   ]
 }

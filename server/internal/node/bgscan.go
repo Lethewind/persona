@@ -11,6 +11,7 @@ import (
 	"time"
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -137,7 +138,7 @@ func (n *Node) bgEnded(path string) []proto.BackgroundTask {
 func recentBackgroundEnded(tasks []proto.BackgroundTask) []proto.BackgroundTask {
 	var ended []proto.BackgroundTask
 	for _, t := range tasks {
-		if t.EndedAt != nil && time.Since(*t.EndedAt) < workflowKeep {
+		if t.EndedAt != nil && time.Since(*t.EndedAt) < subagentlife.WorkflowKeep {
 			ended = append(ended, t)
 		}
 	}

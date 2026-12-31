@@ -61,7 +61,7 @@ func (n *Node) checkExternalAssistant(ctx context.Context, id, launcher string, 
 		return nil
 	}
 	binding := execution.External
-	isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(id, "")
 	if spare || !execution.IsMain || binding == nil || binding.Scope != proto.ExternalMainChatScope ||
 		id == "" || binding.SessionID != id || isGuest || nodekit.GuestToolsFrom(ctx) != nil {
 		return nodeassistant.ExternalRefusal(ctx, "adapter_scope_required")

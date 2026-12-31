@@ -13,16 +13,15 @@ import (
 // ReadKey names one projection-round queue snapshot. Bounded and full reads have different scan semantics, and the
 // id digest prevents a later nested list from reusing a snapshot fetched for a different subset.
 func ReadKey(bounded bool, ids []string) string {
+	if !bounded {
+		return "todo-queued-plans:full"
+	}
 	h := sha256.New()
 	for _, id := range ids {
 		_, _ = h.Write([]byte(id))
 		_, _ = h.Write([]byte{0})
 	}
-	mode := "full"
-	if bounded {
-		mode = "bounded"
-	}
-	return "todo-queued-plans:" + mode + ":" + hex.EncodeToString(h.Sum(nil))
+	return "todo-queued-plans:bounded:" + hex.EncodeToString(h.Sum(nil))
 }
 
 // Unique resolves one queued task per to-do across distinct plans. raw exposes a plan row's task JSON and tasks

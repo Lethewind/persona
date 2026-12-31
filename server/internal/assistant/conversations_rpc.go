@@ -225,7 +225,7 @@ func (s *Service) conversationHistoryOptions(ctx context.Context, includeArchive
 		return spaces, leaders
 	}).SpaceDomain(func(ctx context.Context, sp string) string {
 		e, _ := s.trackEntryOf(ctx, sp)
-		return conversationhistory.ExplicitSpaceDomain(sp, e.Config.Domain)
+		return conversationhistory.ResolvedSpaceDomain(sp, e.Config.Domain)
 	}).Read(time.Time{}, time.Time{}, 0, 0, here.Main)
 }
 

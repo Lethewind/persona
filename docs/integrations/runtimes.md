@@ -667,7 +667,7 @@ and Kiro, conversations on Kiro and OpenCode. They run a session under the `sess
 visitor's first, and names the runtime it chose (`visitor_runtime`). A node announcing `visitor_given_id_v1` (for OpenCode
 `visitor_opencode_v1`; `proto.VisitorRuntimeCapability`) refuses a
 start that would go to another runtime, or to one the start does not name (`visitor_unsupported`, nothing started), and saves the visitor mark and the process the session will run in before it
-asks the runtime (`startVisitorAs` in `server/internal/node/assistant_guest.go`), so both hold when the node starts again.
+asks the runtime (`StartVisitor` in `server/internal/node/assistant/guest/visitor_start.go`), so both hold when the node starts again.
 The same start may be asked again under its ID. An answer under another ID refuses the start: a session nothing was known
 of is noted as the visitor's and stopped, and one that was there, or that another start may have made meanwhile, is left as
 it is (`visitorAstray`). What the runtime started counts as the visitor's until it is stopped or has ended

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"io"
 	"sync"
@@ -105,7 +106,6 @@ func hubPipe(t *testing.T, n *Node) <-chan hubPush {
 func boundedTestNode(t *testing.T) *Node {
 	t.Helper()
 	n := remoteTestNode(t)
-	n.codices.index.scanWait = 0
-	n.codices.index.listWait = 0
+	n.codices.index = codexhome.NewHomeIndex(0, 0, 0)
 	return n
 }

@@ -193,6 +193,8 @@ export interface ProviderForm {
   env: string;
   env_touched: boolean;
   proxy: string;
+  /** True once the user edits the proxy field, including changing it away and back to the masked value. */
+  proxy_touched: boolean;
   no_proxy: string;
   timeout_ms: string;
   compact_window: string;
@@ -237,6 +239,7 @@ export function newForm(): ProviderForm {
     env: "",
     env_touched: false,
     proxy: "",
+    proxy_touched: false,
     no_proxy: "",
     timeout_ms: "",
     compact_window: "",
@@ -335,6 +338,7 @@ export function formFromView(v: ProviderView): ProviderForm {
     // a saved provider's tiers are its own: nothing fills them in (#4975)
     tier_source: Object.fromEntries(TIER_SLOTS.map((s) => [s, "user"])),
     proxy: v.proxy ?? "",
+    proxy_touched: false,
     no_proxy: v.no_proxy ?? "",
     timeout_ms: numText(v.timeout_ms),
     compact_window: numText(v.compact_window),
@@ -843,6 +847,12 @@ export function providerBody(
     if (before ? !sameJSON(before[k], v) : v !== "" && v !== 0 && v !== false && !(Array.isArray(v) && v.length === 0)) body[k] = v;
   }
   if (f.headers_touched) body.headers = f.headers.trim();
+  if (f.proxy_touched) {
+    // The final value may equal the masked view value after an edit away and back. Send it explicitly with the
+    // touched flag so the hub replaces the stored historical userinfo instead of treating it as an unchanged echo.
+    body.proxy = f.proxy.trim();
+    body.proxy_changed = true;
+  }
   if (!chat && f.env_touched) body.env = f.env.replace(/\s+$/, ""); // the start kept: the hub's line numbers match the box
   // The hub migrates affected purpose aliases in the same transaction as these clears.
   if (chat && clearLegacyChat) Object.assign(body, legacyChatClears(old));

@@ -275,8 +275,8 @@ func TestPullEndToEndCommitAndConfirm(t *testing.T) {
 		t.Fatal("expected pull log entry")
 	}
 
-	commit, err := m.Commit(context.Background(), res.ID, nil)
-	if err != nil || !commit.Accepted || commit.ID != res.ID {
+	commit, err := m.Commit(context.Background(), string(res.ID), nil)
+	if err != nil || !commit.Accepted || commit.ID != string(res.ID) {
 		t.Fatalf("Commit: %+v, %v", commit, err)
 	}
 	if got := hash(t, m.exe); got != rawSHA {
@@ -293,7 +293,7 @@ func TestPullEndToEndCommitAndConfirm(t *testing.T) {
 		t.Fatal("backup hash differs from previous executable")
 	}
 
-	m.ResponseWritten(res.ID)
+	m.ResponseWritten(string(res.ID))
 	if restarts.Load() != 1 {
 		t.Fatalf("restarts = %d, want 1", restarts.Load())
 	}
@@ -339,7 +339,7 @@ func TestPullURLFallbackAndValidationErrors(t *testing.T) {
 	if firstHits.Load() != 1 || secondHits.Load() != 1 {
 		t.Fatalf("hits first=%d second=%d, want 1,1", firstHits.Load(), secondHits.Load())
 	}
-	if err := m.Abort(res.ID); err != nil {
+	if err := m.Abort(string(res.ID)); err != nil {
 		t.Fatal(err)
 	}
 	if left := pullFiles(t, m.exe); len(left) != 0 {

@@ -27,7 +27,7 @@ type pageValidatorEntry struct {
 // previously emitted weak ETag so conditional GET /api/v1/tasks requests can return
 // 304 Not Modified before hydrating, projecting, filtering, or marshaling the list.
 type PageValidatorCache struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	entries []pageValidatorEntry // most recently used at the end
 }
 
@@ -48,22 +48,38 @@ func (c *PageValidatorCache) MatchCtx(ctx context.Context, query, revision strin
 		return "", "", false
 	}
 	endLock := telemetry.ListLock(ctx, telemetry.ListTasks, "validator_cache")
-	c.mu.Lock()
+	c.mu.RLock()
 	endLock()
-	idx := slices.IndexFunc(c.entries, func(e pageValidatorEntry) bool {
-		return e.query == query && e.revision == revision
-	})
+	idx := -1
+	for i := len(c.entries) - 1; i >= 0; i-- {
+		if c.entries[i].query == query && c.entries[i].revision == revision {
+			idx = i
+			break
+		}
+	}
 	if idx < 0 {
-		c.mu.Unlock()
+		c.mu.RUnlock()
 		return "", "", false
 	}
 	entry := c.entries[idx]
-	if idx < len(c.entries)-1 {
-		c.entries = append(slices.Delete(c.entries, idx, idx+1), entry)
-	}
-	c.mu.Unlock()
+	// Keep hot entries in the MRU half on a pure read-lock path without exclusive lock contention.
+	promote := len(c.entries) > 8 && idx < len(c.entries)/2
+	c.mu.RUnlock()
 	if !assistantwire.WeakETagMatches(ifNoneMatch, entry.tag) {
 		return "", "", false
+	}
+	if promote {
+		c.mu.Lock()
+		for i := len(c.entries) - 1; i >= 0; i-- {
+			if c.entries[i].query == query && c.entries[i].revision == revision {
+				if i < len(c.entries)-1 {
+					e := c.entries[i]
+					c.entries = append(slices.Delete(c.entries, i, i+1), e)
+				}
+				break
+			}
+		}
+		c.mu.Unlock()
 	}
 	return entry.tag, entry.taskRevision, true
 }

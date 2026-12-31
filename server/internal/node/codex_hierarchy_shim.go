@@ -1,238 +1,33 @@
 package node
 
 import (
-	"path/filepath"
-	"slices"
-	"strings"
-	"sync"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhierarchy"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/transcript"
 )
 
-const (
-	codexProjectCacheTTL   = 30 * time.Second
-	codexProjectCacheLimit = 512
-	codexProjectProbeWait  = 500 * time.Millisecond
-)
-
-var codexProjectSlots = make(chan struct{}, 8)
-
-type codexProjectCacheEntry struct {
-	root string
-	at   time.Time
+func (n *Node) projectRoots() *codexhierarchy.ProjectRoots {
+	return codexhierarchy.SharedProjectRoots(func(clean string) (string, string) {
+		return codexhierarchy.ResolveRoot(clean, realPath, git)
+	})
 }
 
-type codexProjectRun struct {
-	done    chan struct{}
-	started time.Time
-	real    string
-	root    string
-	ok      bool
+func (n *Node) codexProjectRoot(cwd string, cache map[string]string) string {
+	return n.projectRoots().Resolve(cwd, cache)
 }
 
-var codexProjectRoots = struct {
-	sync.Mutex
-	entries   map[string]codexProjectCacheEntry
-	rawToReal map[string]string
-	pending   map[string]*codexProjectRun
-	probeWait time.Duration // 0 uses codexProjectProbeWait
-}{
-	entries:   make(map[string]codexProjectCacheEntry),
-	rawToReal: make(map[string]string),
-	pending:   make(map[string]*codexProjectRun),
-}
-
-var codexProjectResolve = func(clean string) (string, string) {
-	return codexhierarchy.ResolveRoot(clean, realPath, git)
-}
-
-// Resolve Git's shared metadata on the source machine, never by directory name.
-// Slow or blocked working directories wait at most codexProjectProbeWait once so
-// offline mounts or permission prompts cannot stall sessionList or desktopWorkspaces.
-func codexProjectRoot(cwd string, cache map[string]string) string {
-	if cwd == "" || !filepath.IsAbs(cwd) {
-		return ""
-	}
-	clean := filepath.Clean(cwd)
-	if root, ok := cache[clean]; ok {
-		return root
-	}
-	codexProjectRoots.Lock()
-	if real, ok := codexProjectRoots.rawToReal[clean]; ok {
-		if entry, cached := codexProjectRoots.entries[real]; cached && time.Since(entry.at) < codexProjectCacheTTL {
-			codexProjectRoots.Unlock()
-			cache[clean] = entry.root
-			cache[real] = entry.root
-			return entry.root
-		}
-	}
-	if entry, cached := codexProjectRoots.entries[clean]; cached && time.Since(entry.at) < codexProjectCacheTTL {
-		codexProjectRoots.Unlock()
-		cache[clean] = entry.root
-		return entry.root
-	}
-	probeWait := codexProjectRoots.probeWait
-	if probeWait <= 0 {
-		probeWait = codexProjectProbeWait
-	}
-	run := codexProjectRoots.pending[clean]
-	if run != nil && time.Since(run.started) >= probeWait {
-		codexProjectRoots.Unlock()
-		return clean
-	}
-	if run == nil {
-		select {
-		case codexProjectSlots <- struct{}{}:
-		default:
-			codexProjectRoots.Unlock()
-			return clean
-		}
-		resolve := codexProjectResolve
-		run = &codexProjectRun{done: make(chan struct{}), started: time.Now()}
-		codexProjectRoots.pending[clean] = run
-		go func() {
-			var real, root string
-			var ok bool
-			defer func() {
-				<-codexProjectSlots
-				codexProjectRoots.Lock()
-				if ok {
-					// Failures use the same short TTL: a later git init or restored directory
-					// must become visible without restarting the node.
-					if len(codexProjectRoots.entries) >= codexProjectCacheLimit {
-						clear(codexProjectRoots.entries)
-						clear(codexProjectRoots.rawToReal)
-					}
-					codexProjectRoots.rawToReal[clean] = real
-					codexProjectRoots.entries[real] = codexProjectCacheEntry{root: root, at: time.Now()}
-					run.real, run.root, run.ok = real, root, true
-				}
-				if codexProjectRoots.pending[clean] == run {
-					delete(codexProjectRoots.pending, clean)
-				}
-				close(run.done)
-				codexProjectRoots.Unlock()
-			}()
-			real, root = resolve(clean)
-			ok = true
-		}()
-	}
-	codexProjectRoots.Unlock()
-
-	remain := probeWait - time.Since(run.started)
-	if remain <= 0 {
-		select {
-		case <-run.done:
-			if run.ok {
-				cache[clean] = run.root
-				cache[run.real] = run.root
-				return run.root
-			}
-		default:
-		}
-		return clean
-	}
-	timer := time.NewTimer(remain)
-	defer timer.Stop()
-	select {
-	case <-run.done:
-		if run.ok {
-			cache[clean] = run.root
-			cache[run.real] = run.root
-			return run.root
-		}
-		return clean
-	case <-timer.C:
-		return clean
-	}
-}
-
-// decorateCodexSessionIn places a thread's row and names its source, with the App's state looked up once per home in a list pass
-// (listRound).
+// decorateCodexSessionIn supplies node-owned origin/App facts to the hierarchy
+// and space decoration rules in codexhierarchy.
 func (n *Node) decorateCodexSessionIn(s *proto.Session, src codexSource, legacy string, projects map[string]string, pass *codexRound) {
-	origin := codexThreadOriginIn(src, pass) // a rollout's first line, else the App's database row (#8191)
-	s.ParentThreadID = firstNonEmpty(s.ParentThreadID, origin.Parent())
-	s.IsSubagent = s.IsSubagent || origin.Sub() || s.ParentThreadID != ""
-	if origin.Started() != nil && s.Hierarchy == nil {
-		s.Hierarchy = origin.Started() // shares immutable cached StartedAt + AgentIntroduced (#5120, #19545)
-	}
-	if (s.IsSubagent || origin.AgentCreated() || origin.Exec()) && !s.AgentIntroduced() {
-		s.SetAgentIntroduced(true)
-	}
-	if s.ParentThreadID != "" {
-		s.ParentSessionID = codexSourceID(src.home, s.ParentThreadID, legacy)
-	}
-	if s.IsSubagent && origin.Root() != "" && origin.Root() != src.thread {
-		s.RootSessionID = codexSourceID(src.home, origin.Root(), legacy)
-	}
-	if s.IsSubagent {
-		s.Capabilities.Send, s.Capabilities.Attach, s.Capabilities.Interrupt = false, false, false
-		s.Capabilities.Rewind = proto.CanModes(false)
-		s.Capabilities.EditInPlace = false
-	}
-	if !desktopOriginThread(origin, src, pass) {
-		// An App chat whose rollout is gone is grouped as one with a rollout (codex_appdb.go).
-		if _, app := codexAppThreadOfIn(src, pass.rolloutFacts()); !app {
-			return
-		}
-	}
-	s.AgentName, s.AgentSurface = "Codex App", transcript.SurfaceDesktop
+	origin := codexThreadOriginIn(src, pass)
 	app := pass.appState(src.home)
-	s.SpaceKind = "codex_app"
-	chat := src.thread
-	if s.IsSubagent {
-		chat = firstNonEmpty(origin.Root(), s.ParentThreadID, chat)
+	_, hasAppRow := codexAppThreadOfIn(src, pass.rolloutFacts())
+	appListed := app.listed(src.thread)
+	var placement *codexhierarchy.AppPlacement
+	if app != nil {
+		placement = codexhierarchy.NewAppPlacement(app.assigned, app.projects, app.order, app.projectless, &app.folderOnce, &app.folderIndex)
 	}
-	cwd := s.Cwd
-	if pid, _ := app.project(chat, cwd); pid != "" {
-		project := app.projects[pid]
-		roots := project.RootPaths()
-		if len(roots) == 1 && filepath.IsAbs(roots[0]) {
-			cwd = roots[0]
-		}
-	}
-	s.RepoRoot = codexProjectRoot(cwd, projects)
-	if app != nil && !app.inNoProject(chat) {
-		if pid := app.assigned[chat]; pid != "" {
-			if p, ok := app.projects[pid]; ok {
-				s.SpaceID = codexDesktopProjectID(src.home, pid)
-				s.SpaceName = strings.TrimSpace(p.Name())
-				if s.SpaceName == "" && s.RepoRoot != "" {
-					s.SpaceName = filepath.Base(s.RepoRoot)
-				}
-				s.SpaceName = firstNonEmpty(s.SpaceName, "Codex project")
-				s.SpaceIndex = int32(slices.Index(app.order, pid) + 1)
-				return
-			}
-		}
-	}
-	// A chat the App keeps in no project (projectless-thread-ids) is under "Codex chats", as the App's sidebar lists it
-	// and placeCodexDesktopIn placed it, whatever folder the App made for it (~/Documents/Codex/<date>/<name>): by its
-	// folder it was a project of its own. A subagent goes by its chat: resolveCodexHierarchy gives it its chat's place,
-	// but not when the chat is not listed (archived in the App, or read from its database without sqlite3).
-	// A project is named as the App names it when its folder is the repository's root (folderName), else by the folder,
-	// and numbered by its place in the App's sidebar (space_index, folderPlace; 0, none, for any other).
-	if s.RepoRoot != "" && !app.inNoProject(chat) {
-		s.SpaceID, s.SpaceName = projectSpace+s.RepoRoot, firstNonEmpty(app.folderName(s.RepoRoot), filepath.Base(s.RepoRoot))
-		s.SpaceIndex = int32(app.folderPlace(s.RepoRoot))
-	} else {
-		s.SpaceID, s.SpaceName = "codex-chats:"+src.home, "Codex 对话"
-	}
-}
-
-// projectSpace prefixes the space of a repository's desktop-app sessions on a computer, the root following it: the Codex
-// App's chats in a project (decorateCodexSessionIn) and the Claude desktop app's sessions (placeClaudeDesktop) alike, so
-// both apps' sessions of a repository are one project. The name is the Codex App's from before Claude's were placed:
-// pins and clients' remembered sections name spaces by it.
-const projectSpace = "codex-project:"
-
-// resolveCodexHierarchy delegates to the node-free core; the parent-chain walk
-// and space propagation are pure session rules.
-func resolveCodexHierarchy(sessions []proto.Session) {
-	codexhierarchy.ResolveSessions(sessions)
+	facts := codexhierarchy.NewSessionFacts(src.home, src.thread, legacy, origin, hasAppRow, appListed, placement)
+	codexhierarchy.DecorateSession(s, facts, projects, n.codexProjectRoot, codexDesktopProjectID)
 }
 
 // programRun: a one-shot run a program started (`codex exec`, an SDK; an evaluation opens dozens at once, #2131),

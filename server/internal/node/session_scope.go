@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	usagemeterlocal "github.com/nwverse/persona/server/internal/usagemeter/local"
 )
 
@@ -27,12 +28,12 @@ func readNodeSessionScope(home, root string) (*nodeSessionScope, error) {
 	if dir == "" {
 		return nil, nil
 	}
-	if !filepath.IsAbs(os.Getenv("PERSONA_HOME")) || !filepath.IsAbs(root) || sameScopePath(root, home) || sameScopePath(root, filepath.Join(home, ".persona")) || sameScopePath(root, filepath.Join(home, compat.StateDir)) {
+	if !filepath.IsAbs(os.Getenv("PERSONA_HOME")) || !filepath.IsAbs(root) || nodeassistant.SameScopePath(root, home) || nodeassistant.SameScopePath(root, filepath.Join(home, ".persona")) || nodeassistant.SameScopePath(root, filepath.Join(home, compat.StateDir)) {
 		return nil, fmt.Errorf("%s requires an independent absolute PERSONA_HOME", usagemeterlocal.NodeSessionDirEnv)
 	}
 	s := &nodeSessionScope{dir: dir, claude: os.Getenv("CLAUDE_CONFIG_DIR"), codex: os.Getenv("CODEX_HOME")}
 	for _, item := range []struct{ name, path string }{{usagemeterlocal.NodeSessionDirEnv, s.dir}, {"CLAUDE_CONFIG_DIR", s.claude}, {"CODEX_HOME", s.codex}} {
-		if !filepath.IsAbs(item.path) || !sessionScopeWithin(root, item.path) || sameScopePath(root, item.path) {
+		if !filepath.IsAbs(item.path) || !sessionScopeWithin(root, item.path) || nodeassistant.SameScopePath(root, item.path) {
 			return nil, fmt.Errorf("%s must be an absolute directory inside the independent PERSONA_HOME", item.name)
 		}
 	}
@@ -42,20 +43,6 @@ func readNodeSessionScope(home, root string) (*nodeSessionScope, error) {
 	return s, nil
 }
 
-func sessionScopePathIn(p string, pass *listFS) string {
-	p = filepath.Clean(stripWinExtendedPath(p))
-	if real, err := pass.evalSymlinks(p); err == nil {
-		return stripWinExtendedPath(real)
-	}
-	parent := filepath.Dir(p)
-	if parent == p {
-		return p
-	}
-	return filepath.Join(sessionScopePathIn(parent, pass), filepath.Base(p))
-}
-
-func sameScopePath(a, b string) bool { return sessionScopePathIn(a, nil) == sessionScopePathIn(b, nil) }
-
 func sessionScopeWithin(root, p string) bool {
 	return sessionScopeWithinIn(root, p, nil)
 }
@@ -64,7 +51,7 @@ func sessionScopeWithinIn(root, p string, pass *listFS) bool {
 	if p == "" {
 		return false
 	}
-	rel, err := filepath.Rel(sessionScopePathIn(root, pass), sessionScopePathIn(p, pass))
+	rel, err := filepath.Rel(nodeassistant.ScopePathIn(root, pass.evalSymlinks), nodeassistant.ScopePathIn(p, pass.evalSymlinks))
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
@@ -86,7 +73,7 @@ func (n *Node) assistantFallbackDir() string {
 // scope, and a conversation resumed there again dropped out of every list, so the manager ended each channel message
 // to it as gone after channel.MissingAfter.
 func (n *Node) unlistedAssistantDir(dir string) bool {
-	return n.sessionScope != nil && dir != "" && sameScopePath(dir, identity.AssistantDir(n.home)) && !n.sessionScopeAllows(dir)
+	return n.sessionScope != nil && dir != "" && nodeassistant.SameScopePath(dir, identity.AssistantDir(n.home)) && !n.sessionScopeAllows(dir)
 }
 
 func (n *Node) scopedTranscript(path string) bool {

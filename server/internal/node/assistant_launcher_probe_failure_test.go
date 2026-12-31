@@ -52,14 +52,14 @@ func TestAssistantLauncherProbeFailureClosesStart(t *testing.T) {
 			}
 			for _, resume := range []bool{false, true} {
 				for _, asked := range []string{"", "default", "legacy", t.TempDir()} {
-					got, err := n.assistantProfileSelection(t.Context(), "", "probe_failure", asked, resume)
+					got, err := n.selectProfile(t.Context(), "", "probe_failure", asked, resume)
 					refused(err, true)
 					if got != "" {
 						t.Fatalf("failed probe selected %q", got)
 					}
 				}
 			}
-			authGot, _, err := n.assistantAuthProfile(t.Context(), "probe_failure", "", "")
+			authGot, _, err := n.authProfile(t.Context(), "probe_failure", "", "")
 			if refused(err, true); authGot != "" {
 				t.Fatalf("auth selected %q", authGot)
 			}
@@ -108,7 +108,7 @@ func TestAssistantLauncherProbeCallerStopsWaiting(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				got, err := n.assistantProfileSelection(ctx, "", "probe_failure", "", false)
+				got, err := n.selectProfile(ctx, "", "probe_failure", "", false)
 				if got != "" {
 					err = errors.New("failed probe selected a profile")
 				}
@@ -123,7 +123,7 @@ func TestAssistantLauncherProbeCallerStopsWaiting(t *testing.T) {
 				t.Errorf("caller failure = %v, want %v", err, want)
 			}
 			writeFile(t, release, "release\n")
-			got, err := n.assistantProfileSelection(t.Context(), "", "probe_failure", "", false)
+			got, err := n.selectProfile(t.Context(), "", "probe_failure", "", false)
 			if err != nil || got != profile {
 				t.Fatalf("probe did not recover: %q, %v", got, err)
 			}
@@ -160,14 +160,14 @@ func TestLauncherProbeFailureIsNotCached(t *testing.T) {
 	if second.Error != "" || second.Agent != "claude" {
 		t.Fatalf("failure was cached: %+v", second)
 	}
-	got, err := n.assistantProfileSelection(t.Context(), "", "probe_failure", "", false)
+	got, err := n.selectProfile(t.Context(), "", "probe_failure", "", false)
 	want := filepath.Join(n.dir, "profiles", "probe_failure")
 	if err != nil || got != want {
 		t.Fatalf("successful probe with no profile: %q, %v; want %q", got, err, want)
 	}
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
-	if got, err := n.assistantProfileSelection(canceled, "", "probe_failure", "", false); got != "" || !errors.Is(err, context.Canceled) {
+	if got, err := n.selectProfile(canceled, "", "probe_failure", "", false); got != "" || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled caller reused cached profile: %q, %v", got, err)
 	}
 	if agent, err := n.assistantAgent(canceled, "probe_failure"); agent != "" || err == nil {

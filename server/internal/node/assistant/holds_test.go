@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"pgregory.net/rapid"
 )
@@ -17,6 +18,7 @@ func TestAConversationStaysOnTheModelThatAnswered(t *testing.T) {
 	primary, fallback := modelswitch.Execution{Model: "primary"}, modelswitch.Execution{Model: "fallback"}
 	rapid.Check(t, func(t *rapid.T) {
 		o, ids := &Owner{}, rapid.SampledFrom([]string{"a", "b"})
+		records := NewModelRecords(recordtest.New(map[string]recordtest.Row{"a": {Launcher: "claude"}, "b": {Launcher: "claude"}}), func() {})
 		at := map[string]time.Time{} // when each held conversation's fallback answered
 		over := map[string]bool{}    // another model was chosen since
 		var back bool                // primary was served again since it last was not
@@ -47,12 +49,12 @@ func TestAConversationStaysOnTheModelThatAnswered(t *testing.T) {
 				o.Hold(id, "claude", primary, fallback, nil, when)
 				at[id], over[id] = when, false
 			case 1:
-				o.ModelChosen(id)
+				o.CommitModelChoice(records, id, modelswitch.Execution{NewModelChoice: true})
 				if _, held := at[id]; held {
 					over[id] = true
 				}
 			case 2:
-				o.ForgetHold(id)
+				o.ContextReplaced(records, id)
 				drop(id)
 			case 3:
 				o.RouteUnavailable(id, "claude", "fallback", "", time.Now())
@@ -61,7 +63,9 @@ func TestAConversationStaysOnTheModelThatAnswered(t *testing.T) {
 				o.ModelUnavailable("claude", time.Now(), "primary")
 				back = false
 			case 5:
-				o.ServedAgain(id, "claude", "primary", &proto.ModelRecovery{From: "primary", To: "fallback"})
+				o.PutMark(records, id, &proto.ModelRecovery{From: "primary", To: "fallback"})
+				o.ReleaseMark(records, id, "primary")
+				o.RecordMark(records, id)
 				drop(id)
 				back = true
 			case 6:

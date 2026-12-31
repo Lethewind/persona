@@ -10,6 +10,7 @@ import { stripBase } from "./base";
 import { answerCard } from "./card-answer";
 import { postNotification } from "./notify";
 import { allowBody, denyBody, needsFieldValues, requiresReview } from "./quick-answers";
+import { isOutwardCard, outboundApprovalAllowed } from "./outbound-body";
 import { href, navigate } from "./router";
 import { getState } from "./store";
 import type { Resolution } from "./answered";
@@ -59,6 +60,9 @@ export function planClick(m: unknown, interactions: readonly Interaction[], now:
   if (allow && requiresReview(ix)) return undefined;
   // Fields, sender pickers, secrets and command lines block every quick answer; a review card's quick Deny is preserved.
   if (needsFieldValues(ix) && !requiresReview(ix)) return undefined;
+  // U1-V2: every outward card turns Allow into opening the card (a notification shows only a short summary), and an
+  // incomplete outward body does too; Deny stays quick.
+  if (allow && (isOutwardCard(ix) || !outboundApprovalAllowed(ix))) return undefined;
   if (allow && confirmationEnabled() && approvalImpact(ix)) return undefined; // the worker opens the request
   return { ix, allow, body: allow ? allowBody() : denyBody() };
 }

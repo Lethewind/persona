@@ -35,7 +35,7 @@ func mustJSON(t *testing.T, v any) string {
 func TestHandoffIsStoredByteForByte(t *testing.T) {
 	c := newProviders(t).chat()
 	full := handoff{From: "old", MachineID: "server", Until: at, For: "new", FromEngine: "codex", NativeSessionID: "n", TranscriptPath: "/t",
-		FromLauncher: "l", FromModel: "m", Summary: "s", SummarySource: "x", SummaryFallback: "f", OpenTodos: "o", WorkflowProtocols: "w", Partial: true,
+		FromLauncher: "l", FromModel: "m", Summary: "s", SummarySource: "x", SummaryFallback: "f", OpenTodos: "o", WorkflowProtocols: "w", Partial: true, HistoryMissing: true,
 		Recent: []handoffTurn{{"user", "hi"}}, Older: []prompts.EngineHandoffTranscript{{Engine: "claude", Session: "e", Path: "/e"}},
 		Pick: &models.ModelPick{MachineID: "server", Launcher: "claude", Model: "p", At: at}}
 	for i, v := 0, reflect.ValueOf(full); i < v.NumField(); i++ {
@@ -46,7 +46,7 @@ func TestHandoffIsStoredByteForByte(t *testing.T) {
 		want string
 	}{
 		{handoff{}, `{"from":"","machine_id":"","until":"0001-01-01T00:00:00Z"}`},
-		{full, `{"from":"old","machine_id":"server","until":"2026-12-01T02:03:04Z","for":"new","from_engine":"codex","native_session_id":"n","transcript_path":"/t","from_launcher":"l","from_model":"m","summary":"s","summary_source":"x","summary_fallback":"f","open_todos":"o","workflow_protocols":"w","partial":true,"recent":[{"role":"user","text":"hi"}],"older":[{"engine":"claude","native_session_id":"e","transcript_path":"/e"}],"pick":{"machine_id":"server","launcher":"claude","model":"p","at":"2026-12-01T02:03:04Z"}}`},
+		{full, `{"from":"old","machine_id":"server","until":"2026-12-01T02:03:04Z","for":"new","from_engine":"codex","native_session_id":"n","transcript_path":"/t","from_launcher":"l","from_model":"m","summary":"s","summary_source":"x","summary_fallback":"f","open_todos":"o","workflow_protocols":"w","partial":true,"history_missing":true,"recent":[{"role":"user","text":"hi"}],"older":[{"engine":"claude","native_session_id":"e","transcript_path":"/e"}],"pick":{"machine_id":"server","launcher":"claude","model":"p","at":"2026-12-01T02:03:04Z"}}`},
 	} {
 		must(t, c.saveHandoff(t.Context(), tc.h))
 		raw, _ := c.core.(*providers).MemStore().Raw("assistant.main_handoff")
@@ -147,5 +147,22 @@ func TestHandoffBoundsEverySource(t *testing.T) {
 				check(t, first() == input, "handoff was consumed more than once")
 			})
 		}
+	}
+}
+
+func TestMainStateFitsFullHandoff(t *testing.T) {
+	p := newProviders(t)
+	p.rollingState = "[open concern] Check the sample"
+	p.HandleCalls(func(context.Context, string, string, any) (any, error) {
+		return handoff{Summary: strings.Repeat("🍃", segmentrotate.SummaryMaxBytes), HistoryMissing: true}, nil
+	})
+	c := p.chat()
+	h, err := c.prepareHandoff(t.Context(), box, "conv1")
+	must(t, err)
+	h.For = "next"
+	must(t, c.saveHandoff(t.Context(), h))
+	saved := read(t, c)
+	if !saved.HistoryMissing || len(saved.Summary) > segmentrotate.SummaryMaxBytes || !utf8.ValidString(saved.Summary) || !strings.HasPrefix(saved.Summary, p.rollingState+"\n\n🍃") {
+		t.Fatalf("bounded handoff: missing=%v bytes=%d", saved.HistoryMissing, len(saved.Summary))
 	}
 }

@@ -78,6 +78,24 @@ func CopyTodo(t *Todo) Todo {
 	return out
 }
 
+// CopyHeader returns a lightweight header-only copy for cold or historical rows, cloning only the slices and
+// supervision header fields mutated during list projection.
+func CopyHeader(t *Todo, cold bool) Todo {
+	row := *t
+	if cold {
+		row.HistoryHeader = true
+	}
+	row.After, row.Spaces, row.Agents = slices.Clone(row.After), slices.Clone(row.Spaces), slices.Clone(row.Agents)
+	if row.Supervision != nil {
+		sv := *row.Supervision
+		if len(sv.Criteria) > 0 {
+			sv.Criteria = slices.Clone(sv.Criteria)
+		}
+		row.Supervision = &sv
+	}
+	return row
+}
+
 // CopyAgents returns agents with their own times; never nil, since an app reads [] for no agents.
 func CopyAgents(agents []TodoAgent) []TodoAgent {
 	out := make([]TodoAgent, len(agents))

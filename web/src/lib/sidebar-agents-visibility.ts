@@ -1,12 +1,9 @@
 import { useMemo, useSyncExternalStore } from "react";
 import { useActivePlacementDrag } from "./conversation-placement";
 import { useAgentsSidebar } from "./looks";
+import type { ProjectedSidebarAgents } from "./sidebar-agents-placement";
 
-type SidebarAgentsPlacementLike = {
-  showSection: boolean;
-  explicitPinned?: boolean;
-  showAdd: boolean;
-};
+type SidebarAgentsPlacementLike = Pick<ProjectedSidebarAgents, "showSection" | "explicitPinned" | "showAdd">;
 
 const K = "sidebar.agents.always_show";
 const L = new Set<() => void>();

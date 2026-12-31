@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -37,6 +38,13 @@ func (c *Card) holdLocked(r *cardroute.Route) proto.Interaction {
 func (c *Card) unrouteLocked() proto.Interaction {
 	c.route, c.ix.Delegating = nil, false
 	return c.ix
+}
+
+func (c *Card) releaseUndecidedLocked(lang i18n.Lang, reasonKey string) proto.Interaction {
+	if cardpolicy.InternalQuestion(c.ix) && (c.ix.Delegate == nil || c.ix.Delegate.Reason == "") {
+		c.ix.Delegate = cardpolicy.WithOwnerReason(c.ix.Delegate, i18n.T(lang, reasonKey))
+	}
+	return c.unrouteLocked()
 }
 
 // Ladder is the conversations a card goes through, nearest first, with the computer each runs on.
@@ -249,8 +257,8 @@ func NewHolds(rung, busy time.Duration, reminders int) Holds {
 
 // AdvanceOverdue moves every card held long enough one conversation up. The rungs' states are read under the same
 // hold as the cards: a rung that starts its turn meanwhile must not lose a card it was just given time for. dead says
-// which conversations take no message, why tells the owner so, internal which cards need another reviewer.
-func (b *Book) AdvanceOverdue(now time.Time, h Holds, sessions Rungs, dead func(string) bool, why string, internal func(proto.Interaction) bool) Overdue {
+// which conversations take no message, internal which cards need another reviewer.
+func (b *Book) AdvanceOverdue(now time.Time, h Holds, sessions Rungs, dead func(string) bool, lang i18n.Lang, internal func(proto.Interaction) bool) Overdue {
 	out := Overdue{ToUser: map[string][]string{}, Unreachable: map[string][]string{}}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -265,17 +273,17 @@ func (b *Book) AdvanceOverdue(now time.Time, h Holds, sessions Rungs, dead func(
 	states := sessions.RungStates(keys)
 	for _, c := range b.cards {
 		if c.route != nil && !c.claimed {
-			c.advanceLocked(&out, now, h, states, dead, why, internal)
+			c.advanceLocked(&out, now, h, states, dead, lang, internal)
 		}
 	}
 	return out
 }
 
-func (c *Card) advanceLocked(out *Overdue, now time.Time, h Holds, states map[[2]string]string, dead func(string) bool, why string, internal func(proto.Interaction) bool) {
+func (c *Card) advanceLocked(out *Overdue, now time.Time, h Holds, states map[[2]string]string, dead func(string) bool, lang i18n.Lang, internal func(proto.Interaction) bool) {
 	r, id := c.route, c.ix.ID
 	// A rung whose conversation takes no message is passed at once; with none left to go to, the owner decides (#38697).
 	if dead(r.At()) && !cardpolicy.RungLeft(r.Step(), r.Len(), r.OnChain(), r.Parked(), func(i int) bool { return dead(r.RungAt(i)) }) {
-		c.ix.Delegate = cardpolicy.WithOwnerReason(c.ix.Delegate, why)
+		c.ix.Delegate = cardpolicy.WithOwnerReason(c.ix.Delegate, i18n.T(lang, "assistant-supervisors.unreachable"))
 		if !cardpolicy.InternalQuestion(c.ix) {
 			task := cmp.Or(r.Todo(), r.Work())
 			out.Unreachable[task] = append(out.Unreachable[task], id)
@@ -292,7 +300,7 @@ func (c *Card) advanceLocked(out *Overdue, now time.Time, h Holds, states map[[2
 			return
 		}
 		if r.StandaloneDue(now, c.ix.ExpiresAt, cardpolicy.ChainExpirySafety, busy) && now.Before(c.ix.ExpiresAt) {
-			out.Shown = append(out.Shown, c.unrouteLocked())
+			out.Shown = append(out.Shown, c.releaseUndecidedLocked(lang, "assistant-supervisors.review_timeout"))
 		}
 		return
 	}

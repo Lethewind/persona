@@ -335,6 +335,7 @@ func TestHoldAsksTheCardOnce(t *testing.T) {
 		t.Run(how, func(t *testing.T) {
 			setVar(t, &lookEvery, 100*time.Millisecond)
 			setVar(t, &pauseAfter, time.Hour)
+			setVar(t, &userQuiet, 1200*time.Millisecond) // longer than the woken session takes to come up
 			hub := workingAgent(t)
 			hub.raise(card)
 			up := newSessionsUp(t, false, func(n int) bool { return how == "reconnected" && n == 1 })

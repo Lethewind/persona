@@ -5,11 +5,12 @@ package assistant
 import (
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"net/http"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestConversationSwitchPreparesClaudeInAssistantProfile(t *testing.T) {
@@ -31,7 +32,7 @@ func TestConversationSwitchPreparesClaudeInAssistantProfile(t *testing.T) {
 			r := newConversationSwitchTestRig(t)
 			setModel(t, r.s, "assistant", ModelBinding{ConfigDir: tc.configDir})
 			r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-				return segmentTarget{Registered: true, Engine: tc.engine, SupervisionPolicy: true, Prepare: true}, nil
+				return devicewire.SegmentTarget{Registered: true, Engine: tc.engine, SupervisionPolicy: true, Prepare: true}, nil
 			})
 
 			code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost,
@@ -56,10 +57,10 @@ func TestConversationSwitchRechecksBindingAfterTargetProbe(t *testing.T) {
 	}
 	r.f.answerNodeLoopback("assistant.segment.check", func(string, json.RawMessage) (any, error) {
 		setModel(t, r.s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
-		return segmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
 	})
-	p := logicalSwitchRequest{OperationID: "stale-binding", ExpectedEpoch: 1, MachineID: "server", Launcher: "claude", Model: "new-model"}
-	if _, err := r.s.beginLogicalSwitchWithBinding(ctx, "server", "fresh-chat", p, &binding); !errors.Is(err, models.ErrModelConflict) {
+	p := convswitch.LogicalSwitchRequest{OperationID: "stale-binding", ExpectedEpoch: 1, MachineID: "server", Launcher: "claude", Model: "new-model"}
+	if _, err := r.s.logicalHistory().BeginLogicalSwitchWithBinding(ctx, "server", "fresh-chat", p, &binding); !errors.Is(err, models.ErrModelConflict) {
 		t.Fatalf("switch after binding change: %v", err)
 	}
 	if sw, err := r.d.ConversationSwitch(ctx, "server", "fresh-chat", p.OperationID); err != nil || sw != nil {
@@ -85,21 +86,21 @@ func TestConversationSwitchPreservesExplicitConfigDir(t *testing.T) {
 			r := newConversationSwitchTestRig(t)
 			setModel(t, r.s, "assistant", ModelBinding{ConfigDir: tc.binding})
 			r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-				return segmentTarget{Registered: true, Engine: tc.engine, SupervisionPolicy: true, Prepare: true}, nil
+				return devicewire.SegmentTarget{Registered: true, Engine: tc.engine, SupervisionPolicy: true, Prepare: true}, nil
 			})
 
-			p := logicalSwitchRequest{
+			p := convswitch.LogicalSwitchRequest{
 				OperationID: tc.op, ExpectedEpoch: 1, MachineID: "server",
 				Launcher: tc.launcher, Model: "new-model", ConfigDir: tc.request,
 			}
-			if _, err := r.s.beginLogicalSwitch(t.Context(), "server", "fresh-chat", p); err != nil {
+			if _, err := r.s.logicalHistory().Begin(t.Context(), "server", "fresh-chat", p); err != nil {
 				t.Fatal(err)
 			}
 			sw, err := r.d.ConversationSwitch(t.Context(), "server", "fresh-chat", p.OperationID)
 			if err != nil || sw == nil {
 				t.Fatalf("stored switch: %+v %v", sw, err)
 			}
-			var stored logicalSwitchRequest
+			var stored convswitch.LogicalSwitchRequest
 			if err := json.Unmarshal(sw.Request, &stored); err != nil {
 				t.Fatal(err)
 			}
@@ -123,14 +124,14 @@ func TestZeroTurnRecoveryCarriesClaudeProfile(t *testing.T) {
 		t.Fatal("no active segment")
 	}
 	active.Engine, active.Launcher = "claude", "claude"
-	next, err := rig.s.beginZeroTurnRecoverySwitch(ctx, rig.d, conv, active)
+	next, err := rig.s.logicalHistory().BeginZeroTurnRecoverySwitch(ctx, rig.d, conv, active)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if next.Switch == nil {
 		t.Fatal("zero-turn recovery did not begin a switch")
 	}
-	var request logicalSwitchRequest
+	var request convswitch.LogicalSwitchRequest
 	if err := json.Unmarshal(next.Switch.Request, &request); err != nil {
 		t.Fatal(err)
 	}
@@ -143,24 +144,24 @@ func TestConversationSwitchReplayUsesStoredClaudeProfile(t *testing.T) {
 	r := newConversationSwitchTestRig(t)
 	ctx := t.Context()
 	setModel(t, r.s, "assistant", ModelBinding{ConfigDir: models.AssistantConfigDirLegacy})
-	p := logicalSwitchRequest{
+	p := convswitch.LogicalSwitchRequest{
 		OperationID:   "replay-config-dir",
 		ExpectedEpoch: 1,
 		MachineID:     "server",
 		Launcher:      "claude",
 		Model:         "new-model",
 	}
-	if _, err := r.s.beginLogicalSwitch(ctx, "server", "fresh-chat", p); err != nil {
+	if _, err := r.s.logicalHistory().Begin(ctx, "server", "fresh-chat", p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.s.beginLogicalSwitch(ctx, "server", "fresh-chat", p); err != nil {
+	if _, err := r.s.logicalHistory().Begin(ctx, "server", "fresh-chat", p); err != nil {
 		t.Fatalf("replay with empty client config_dir: %v", err)
 	}
 	sw, err := r.d.ConversationSwitch(ctx, "server", "fresh-chat", p.OperationID)
 	if err != nil || sw == nil {
 		t.Fatalf("stored switch: %+v %v", sw, err)
 	}
-	var stored logicalSwitchRequest
+	var stored convswitch.LogicalSwitchRequest
 	if err := json.Unmarshal(sw.Request, &stored); err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func TestConversationSwitchReplayKeepsClaudeProfileWithoutASecondPrepare(t *test
 	r.f.answerNode("assistant.segment.check", func(_ string, raw json.RawMessage) (any, error) {
 		var p map[string]any
 		_ = json.Unmarshal(raw, &p)
-		return segmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
 	})
 
 	code, raw := conversationSwitchTestCall(t, r.s, http.MethodPost,

@@ -270,11 +270,11 @@ var nodeIDMints = map[string]string{
 	"Node.forkWith": "a branch or side chat of a Claude Code session: session.fork (the hub: carry, which asks agents.forks and reports the " +
 		"start's end), assistant.aside when the manager gave no id (the manager's own: KeepStart)",
 	"Node.forkRuntime": "a branch of a runtime's Claude conversation: session.fork (carry)",
-	"claudeCLI.startLeg": "the other engine's session a switch to it starts: the message carrying out a switch that waits (session.send " +
+	"claudeCLI.StartLeg": "the other engine's session a switch to it starts: the message carrying out a switch that waits (session.send " +
 		"with apply_switch: the hub's carrying, an owner's start under way until it is refused or for ownerStartingFor; the manager's " +
 		"agent_switch sends switch_now, which the node refuses for the other engine). The session it makes names the one it came from " +
 		"(EngineHistory, which requestrole.CameFrom reads), the pick is asked of first (session.modes: forks), and a switch listed as waiting, under " +
-		"way or looked for late (watchLateCodex) on that computer, before a visitor's start or at its answer, is a start under way (Carries)",
+		"way or looked for late (switchflow.Flow.Late) on that computer, before a visitor's start or at its answer, is a start under way (Carries)",
 	"Node.admitAssistant": "a new assistant conversation's session when the manager gave no id: assistant.send of a new conversation " +
 		"(KeepStart), which assistant.channel_start and assistant.segment.prepare run (a segment: Starting)",
 	"Node.openAssistantCodex": "an assistant conversation's Codex thread: assistant.send of a new conversation (KeepStart), a segment's (Starting)",
@@ -370,20 +370,23 @@ func nodeIDMakers(t *testing.T, dir string) []string {
 	return out
 }
 
+const switchflowDir = "node/sessionexec/switchflow"
+
 // switchClocks are the clocks on the way of an owner's message carrying out a switch to the other engine, from the hub's
 // send (sendMessageOnce, which notes the owner's start) to the end of the node's look for a late Codex thread, that start
 // afresh rather than within the one before: a context.WithTimeout or WithDeadline of context.WithoutCancel, Background
-// or TODO, a time.After, a time.NewTimer or a time.Now().Add, in sendMessageOnce and node/engine_switch.go. Each by its
+// or TODO, a time.After, a time.NewTimer or a time.Now().Add, in sendMessageOnce, node/sessionexec/switchflow/move.go and
+// node/codex_switch.go. Each by its
 // package, function and wait as spelled there, and the duration it adds after the one before (dir:expr; none: it runs
 // within another, or once the node has answered).
 var switchClocks = []struct{ dir, fn, wait, adds string }{
 	{"hub", "sendMessageOnce", "clientop.SendWait(p, row)", "hub/clientop:switchSendWait"}, // the hub's wait for the node's answer
 	{"hub", "sendMessageOnce", "5*time.Second", ""},                                        // a share's turn revoked after the call
-	{"node", "applyEngineSwitch", "engineSwitchBudget", "node:engineSwitchBudget"},         // from the first Ctrl+C, however late
+	{switchflowDir, "Move", "acrossBudget", switchflowDir + ":acrossBudget"},               // from the first Ctrl+C, however late
 	{"node", "codexMessageMayHaveGone", "5*time.Second", "node:5*time.Second"},             // once a start's wait has run out
 	{"node", "codexMessageMayHaveGone", "codexFailWait", "node:codexFailWait"},
-	{"node", "watchLateCodex", "lateCodexWait", "node:lateCodexWait"},
-	{"node", "watchLateCodex", "time.Second", ""}, // within the look
+	{switchflowDir, "Late", "wait", "node:lateCodexWait"},
+	{switchflowDir, "Late", "time.Second", ""}, // within the look
 }
 
 // An owner's start whose answer names no session (the message carrying out a switch to the other engine) is under way
@@ -395,8 +398,9 @@ var switchClocks = []struct{ dir, fn, wait, adds string }{
 // switch as picked meanwhile however long. A clock added to those functions, or changed, fails here until named.
 func TestAnOwnersSwitchIsUnderWayWhileItsSessionMayCome(t *testing.T) {
 	t.Parallel()
-	found := append(freshClocks(t, "hub", "send.go", func(fn string) bool { return fn == "sendMessageOnce" }),
-		freshClocks(t, "node", "engine_switch.go", func(string) bool { return true })...)
+	all := func(string) bool { return true }
+	found := slices.Concat(freshClocks(t, "hub", "send.go", func(fn string) bool { return fn == "sendMessageOnce" }),
+		freshClocks(t, switchflowDir, "move.go", all), freshClocks(t, "node", "codex_switch.go", all))
 	var named []string
 	var longest time.Duration
 	for _, c := range switchClocks {

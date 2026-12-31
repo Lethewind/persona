@@ -1,11 +1,12 @@
 // A read-only lens over the workspace. Only the selected record requests a Journey.
-import { useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { taskWaitWords, type TaskSummary } from "../../features/tasks";
 import { formatDate, t } from "../../i18n";
 import { todoID } from "../../lib/ids-wire";
 import { servedChangeClaim } from "../../lib/task-story";
 import type { TodoJourneyNextAction, TodoServedStory, TodoStoryChange } from "../../lib/task-story-journey";
 import { Button, cx, PageLoading } from "../../ui/atoms";
+import { DisclosureButton } from "../../ui/Disclosure";
 import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
 import { When } from "../../ui/When";
@@ -67,10 +68,10 @@ export default function WorkPanorama(props: Props) {
   const family = flatten(group);
   const task = family.find(t => t.id === picked) ?? group.task;
   return (
-    <div data-testid="tw-panorama" className="grid min-w-0 items-start gap-4 @2xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+    <div data-testid="tw-panorama" className="grid min-w-0 items-start gap-4 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
       <nav aria-label={t("task-workspace.panorama")} className="min-w-0">
         <h3 className="mb-2 text-meta font-semibold text-ink-2">{t("task-workspace.story_roots", { count: roots.length })}</h3>
-        <div className="max-h-52 space-y-1 overflow-y-auto overscroll-contain @2xl:max-h-[60dvh]">
+        <div className="max-h-32 space-y-1 overflow-y-auto overscroll-contain @2xl:max-h-[60dvh]">
           {roots.map(root => {
             const row = root.task;
             const summary = summaries.get(row.id);
@@ -98,7 +99,7 @@ export default function WorkPanorama(props: Props) {
           })}
         </div>
       </nav>
-      <article className="min-w-0 rounded-card border border-line bg-panel p-4 [overflow-wrap:anywhere]">
+      <article className="@container min-w-0 rounded-card border border-line bg-panel p-3 [overflow-wrap:anywhere]">
         {family.length > 1 && <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label={t("task-workspace.story_parts")}>
           {family.map((part, i) => <button type="button" key={part.id} aria-pressed={part.id === task.id}
             onClick={() => setPicked(part.id)} title={part.title}
@@ -152,43 +153,69 @@ function Scene({ task, summary, refreshTick }: { task: WorkspaceSidebarTask; sum
   </>;
 }
 
-function Step({ icon, title, children }: { icon: string; title: string; children: ReactNode }) {
-  return <li className="relative flex min-w-0 gap-3 pb-4 last:pb-0">
-    <span aria-hidden className="relative flex shrink-0 justify-center">
-      <span className="relative z-10 grid size-7 place-items-center rounded-full bg-field text-accent-ink"><Icon name={icon} size={15} /></span>
-    </span>
-    <div className="min-w-0 flex-1">
-      <h3 className="mb-1 pt-1 text-meta font-semibold text-ink">{title}</h3>
+// Each connector lives in the gap between rows. The lines show which facts
+// belong to the same matter, not inferred task dependencies or a forecast.
+function Fork({ inward = false }: { inward?: boolean }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 400 32" preserveAspectRatio="none"
+      className={cx("block h-7 w-full text-accent-ink", inward && "rotate-180")} fill="none">
+      <path d="M200 0 V7 Q200 15 190 15 H108 Q98 15 98 25 V32 M200 7 Q200 15 210 15 H292 Q302 15 302 25 V32"
+        stroke="currentColor" strokeWidth="1.6" vectorEffect="non-scaling-stroke" />
+      <circle cx="200" cy="14" r="3.5" fill="currentColor" />
+    </svg>
+  );
+}
+
+function Node({ name, title, icon, children, focus, dashed }: {
+  name: string; title: string; icon: string; children: ReactNode; focus?: boolean; dashed?: boolean;
+}) {
+  return (
+    <section data-map-node={name} className={cx("min-w-0 rounded-card border px-2.5 py-2 @md:px-3",
+      focus ? "border-accent bg-accent-tint text-ink" : "border-line-strong bg-surface",
+      dashed && "border-dashed")}>
+      <h3 className={cx("mb-1 flex items-center gap-1.5 text-meta font-semibold", focus ? "text-accent-ink" : "text-ink")}>
+        <Icon name={icon} size={15} className="shrink-0" />{title}
+      </h3>
       {children}
-    </div>
-  </li>;
+    </section>
+  );
+}
+
+// Keep long records inside their node, including on a phone. A visual excerpt
+// is never substituted for the full text in the source or a decision action.
+function Excerpt({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const textId = useId();
+  if (text.length <= 46 && !text.includes("\n")) return <p>{text}</p>;
+  return <div className="flex min-w-0 flex-col">
+    <p id={textId} className={cx("min-w-0 whitespace-pre-line [overflow-wrap:anywhere]", !open && "line-clamp-3")}>{text}</p>
+    <DisclosureButton kind="full" open={open} onToggle={() => setOpen(!open)} controls={textId} className="mt-1 self-start" />
+  </div>;
 }
 
 function Progress({ story }: { story: TodoServedStory }) {
+  // The current decision has its own node. Do not repeat the same request
+  // (including its internal routing reason) as a second progress update.
   const changes = [story.latest_change, story.latest_verified_change, story.latest_report]
     .filter((c): c is TodoStoryChange => !!c)
+    .filter(c => !(c.code === "decision_asked" && c.event_id && c.event_id === story.pending_decision?.ask_id))
     .map(c => servedChangeClaim(c, story.current.delivery_state));
   const distinct = changes.filter((row, index) => changes.findIndex(c => c.id === row.id) === index);
   if (!distinct.length) return <p>{t("task-workspace.story_no_change")}</p>;
   return <ul className="space-y-2">{distinct.map(change =>
     <li key={change.id} className="min-w-0">
-      <div className="flex flex-wrap items-center gap-x-2 text-submeta">
-        <span className={change.confidence === "verified" ? "text-accent-ink" : "text-ink-2"}>
+      <div className="flex flex-wrap items-center gap-x-1.5 text-submeta">
+        <span className={change.confidence === "verified" ? "text-green" : "text-ink-2"}>
           {change.confidence === "verified" ? t("task-workspace.story_verified") : change.confidence === "reported" ?
             t("task-workspace.story_reported") : t("task-workspace.story_recorded")}
         </span>
         {change.at && <When className="text-ink-3" at={change.at} />}
       </div>
-      <p>{change.text}</p>
-      {change.evidence && (
-        <DisclosureSection
-          className="text-meta"
-          headerClassName="inline-flex items-center gap-1 cursor-pointer text-accent-ink"
-          header={t("task-workspace.story_evidence")}
-        >
-          {change.evidence}
-        </DisclosureSection>
-      )}
+      <Excerpt text={change.text} />
+      {change.evidence && <DisclosureSection className="text-meta"
+        headerClassName="inline-flex items-center gap-1 text-accent-ink" header={t("task-workspace.story_evidence")}>
+        {change.evidence}
+      </DisclosureSection>}
     </li>)}</ul>;
 }
 
@@ -204,36 +231,22 @@ function StoryFlow({ story, task, summary }: { story: TodoServedStory; task: Wor
   const blockers = story.blockers?.filter(b => !["resolved", "cancelled", "done"].includes(b.state)) ?? [];
   const cue = summary && taskDecisionCue(summary);
   const next = cue?.recheck ? t("task-workspace.story_check") : nextStep(story.next_action.action);
+  const options = ask?.options?.filter(option => option.label?.trim()) ?? [];
+  const pair = options.length === 2;
+  const hasGoal = !!goal && goal !== task.title;
   return (
-    <div className="mt-4 text-sm text-ink-2">
-      <ol className="relative before:absolute before:inset-y-3 before:left-3.5 before:border-l before:border-line">
-        <Step icon="info" title={t("task-workspace.story_why")}>
-          {background && background !== task.title ? <p className="whitespace-pre-line">{background}</p> : t("task-workspace.story_no_background")}
-        </Step>
-        <Step icon="activity" title={t("task-workspace.story_progress")}><Progress story={story} /></Step>
-        <Step icon="alertCircle" title={t("task-workspace.story_issues")}>
-          {cue?.check && <p className="mb-1 text-meta text-ink-2">{cue.check}</p>}
-          {question && <p>{question}</p>}
-          {ask?.cost_of_waiting && <p>{t("task-story.impact", { impact: ask.cost_of_waiting })}</p>}
-          {waiting && <p>{waiting}</p>}
-          {!waiting && blockers.length > 0 && <p>{t("task-workspace.story_blockers", { count: blockers.length })}</p>}
-          {!question && !waiting && !blockers.length && <p>{story.blockers_known ? t("task-workspace.story_none") : t("task-workspace.story_unknown")}</p>}
-        </Step>
-        <Step icon="target" title={t("task-workspace.story_goal")}>
-          <p>{goal && goal !== task.title ? goal : t("task-workspace.story_no_goal")}</p>
-          {ask?.options?.some(o => o.leads_to) && (
-            <DisclosureSection
-              className="mt-1"
-              headerClassName="inline-flex items-center gap-1 cursor-pointer text-meta text-accent-ink"
-              header={t("task-workspace.story_options")}
-            >
-              {ask.options.map((option, i) => option.leads_to && <p key={i} className="mt-1">{option.label} · {option.leads_to}</p>)}
-            </DisclosureSection>
-          )}
+    <figure data-testid="tw-story-map" aria-label={t("task-workspace.story_map")}
+      className="mt-3 min-w-0 text-meta leading-normal text-ink-2">
+      <div className="grid grid-cols-2 gap-3">
+        <Node name="background" icon="info" title={t("task-workspace.story_why")} dashed={!background || background === task.title}>
+          <Excerpt text={background && background !== task.title ? background : t("task-workspace.story_no_background")} />
+        </Node>
+        <Node name="goal" icon="target" title={t("task-workspace.story_goal")} dashed>
+          <Excerpt text={hasGoal ? goal : t("task-workspace.story_no_goal")} />
           {criteria.length > 0 && (
             <DisclosureSection
               className="mt-1"
-              headerClassName="inline-flex items-center gap-1 cursor-pointer text-meta text-accent-ink"
+              headerClassName="inline-flex items-center gap-1 text-meta text-accent-ink"
               header={t("task-workspace.story_criteria", { count: criteria.length })}
             >
               {criteria.map((criterion, i) => <div key={i} className="mt-2">
@@ -245,12 +258,50 @@ function StoryFlow({ story, task, summary }: { story: TodoServedStory; task: Wor
               </div>)}
             </DisclosureSection>
           )}
-        </Step>
-      </ol>
-      <div className="mt-4 rounded-control border border-line bg-field px-3 py-2.5">
-        <h3 className="text-meta font-semibold text-ink">{t("task-workspace.story_next")}</h3>
-        <p>{next}</p>
+        </Node>
       </div>
-    </div>
+      <Fork inward />
+      <div className="mx-auto w-full @md:w-5/6">
+        <Node name="progress" icon="activity" title={t("task-workspace.story_progress")}>
+          <Progress story={story} />
+        </Node>
+      </div>
+      <div aria-hidden className="mx-auto h-4 w-px bg-accent-ink" />
+      <Node name="issue" icon="alertCircle" title={t("task-workspace.story_issues")} focus={!!question || !!waiting || blockers.length > 0}>
+        {cue?.check && <p className="mb-1 text-meta text-ink-2">{cue.check}</p>}
+        {question && <Excerpt text={question} />}
+        {ask?.cost_of_waiting && <Excerpt text={t("task-story.impact", { impact: ask.cost_of_waiting })} />}
+        {waiting && waiting !== question && <Excerpt text={waiting} />}
+        {!waiting && blockers.length > 0 && <p>{t("task-workspace.story_blockers", { count: blockers.length })}</p>}
+        {!question && !waiting && !blockers.length && <p>{story.blockers_known ? t("task-workspace.story_none") : t("task-workspace.story_unknown")}</p>}
+      </Node>
+      {options.length > 0 && <div role="group" aria-label={t("task-workspace.story_options")}>
+        {pair ? <Fork /> : (
+          <svg aria-hidden="true" viewBox="0 0 100 20" className="block h-5 w-full text-accent-ink" preserveAspectRatio="none">
+            <path d="M50 0 V4 Q50 10 47 10 H6 Q3 10 3 16 V20" fill="none" stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+          </svg>
+        )}
+        <div className={cx(pair && "grid grid-cols-2 gap-3")}>
+          {options.map((option, i) => <div key={option.id ?? i} className={cx("relative min-w-0", !pair && "pl-[7%] pb-2 last:pb-0")}>
+            {!pair && <svg aria-hidden="true" className="absolute inset-y-0 left-0 h-full w-[7%] text-accent-ink"
+              viewBox="0 0 7 100" preserveAspectRatio="none">
+              <path d={i === options.length - 1 ? "M3 0 V50 H7" : "M3 0 V100 M3 50 H7"}
+                fill="none" stroke="currentColor" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+            </svg>}
+            <div data-map-branch="" className="h-full min-w-0 rounded-card border border-line-strong bg-surface p-2.5">
+              <div className="mb-1 flex items-start gap-1.5 font-semibold text-ink">
+                <span className="grid size-5 shrink-0 place-items-center rounded-full bg-accent-tint text-submeta text-accent-ink">{i + 1}</span>
+                <Excerpt text={option.label} />
+              </div>
+              <Excerpt text={option.leads_to || t("task-workspace.story_unknown")} />
+            </div>
+          </div>)}
+        </div>
+      </div>}
+      <figcaption className="mt-3 flex items-start gap-2 rounded-control bg-field px-3 py-2.5">
+        <Icon name="arrowRight" size={16} className="mt-0.5 shrink-0 text-accent-ink" />
+        <p><strong className="mr-2 font-semibold text-ink">{t("task-workspace.story_next")}</strong>{next}</p>
+      </figcaption>
+    </figure>
   );
 }

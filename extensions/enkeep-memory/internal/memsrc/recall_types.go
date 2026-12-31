@@ -151,6 +151,8 @@ type RecallRequest struct {
 	// wire-invisible like other evaluation hooks.
 	NowDay         string                `json:"-"`
 	ExitQuarantine *entry.ExitQuarantine `json:"-"`
+	// SpaceDomains holds Hub-resolved space -> domain overrides (wire-invisible).
+	SpaceDomains map[string]string `json:"-"`
 }
 
 // RecallResponse is the unified recall result.

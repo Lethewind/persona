@@ -4,5 +4,8 @@
   "scope": "Choose direction, space, or all.",
   "ended": "The space supervisor’s term ended. Main now supervises “{title}”.",
   "warning": "The supervisor for {space} could not be transferred. Check its assignment.",
-  "unreachable": "The supervising conversation can't receive messages, so this one is yours to decide."
+  "unreachable": "The supervising conversation can't receive messages, so this one is yours to decide.",
+  "review_timeout": "The supervising conversation didn't answer in time, so this one is yours to decide.",
+  "review_undecided": "The supervising conversation left this question open twice. Please decide.",
+  "owner_decision": "This came up while Persona was working on its own. Only you can decide."
 }

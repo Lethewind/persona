@@ -259,3 +259,45 @@ func SelectLocked[T, R any](rows map[string]*T, ids map[string]bool, keep func(*
 	}
 	return out
 }
+
+// SelectMergedLocked projects hot and extra rows without mutating either map, with hot taking
+// precedence over extra when an ID appears in both.
+func SelectMergedLocked[T, R any](hot, extra map[string]*T, ids map[string]bool, keep func(*T) bool, project func(*T) (R, bool)) []R {
+	if len(extra) == 0 {
+		return SelectLocked(hot, ids, keep, project)
+	}
+	n := len(hot) + len(extra)
+	if ids != nil {
+		n = min(n, len(ids))
+	}
+	if keep != nil {
+		n = 0
+	}
+	out := make([]R, 0, n)
+	add := func(t *T) {
+		if t != nil && (keep == nil || keep(t)) {
+			if v, ok := project(t); ok {
+				out = append(out, v)
+			}
+		}
+	}
+	if ids != nil {
+		for id := range ids {
+			if t := hot[id]; t != nil {
+				add(t)
+			} else {
+				add(extra[id])
+			}
+		}
+		return out
+	}
+	for _, t := range hot {
+		add(t)
+	}
+	for id, t := range extra {
+		if hot[id] == nil {
+			add(t)
+		}
+	}
+	return out
+}

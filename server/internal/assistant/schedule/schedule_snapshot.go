@@ -46,13 +46,20 @@ func (c *Component) fillSnapshot(ctx context.Context, space, viewer string, filt
 		return
 	}
 	visible := make(map[string]string, len(sc.Tasks))
+	ownerIDs := moduleOwnerTaskIDs(sc.Tasks)
 	for _, t := range sc.Tasks {
+		if t.hasModuleOwner() {
+			continue
+		}
 		if c.scheduleSpaceVisible(ctx, space, scope, t.Space) {
 			visible[t.ID] = t.Space
 		}
 	}
 	var runs []ScheduleRun
 	for _, r := range sc.Runs {
+		if _, hidden := ownerIDs[r.RefID]; hidden {
+			continue
+		}
 		if taskSpace, ok := visible[r.RefID]; ok && r.SpaceAtRun != nil && *r.SpaceAtRun == taskSpace {
 			runs = append(runs, r)
 		}
@@ -85,7 +92,7 @@ func (c *Component) fillSnapshot(ctx context.Context, space, viewer string, filt
 
 	// Match the Today card's overnight window. Only a success visible in this scope can clear a missed run.
 	since := time.Date(now.Year(), now.Month(), now.Day()-1, 18, 0, 0, 0, loc)
-	misses := missedRuns(runs, since)
+	misses := missedRuns(runs, since, ownerIDs)
 	slices.SortStableFunc(misses, func(a, b ScheduleRun) int { return b.At.Compare(a.At) })
 	for _, r := range misses {
 		task := sc.Tasks[sc.IndexLocked(r.RefID)]

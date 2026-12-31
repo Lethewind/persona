@@ -42,6 +42,7 @@ type handoff struct {
 	OpenTodos         string                            `json:"open_todos,omitempty"`
 	WorkflowProtocols string                            `json:"workflow_protocols,omitempty"`
 	Partial           bool                              `json:"partial,omitempty"`
+	HistoryMissing    bool                              `json:"history_missing,omitempty"`
 	Recent            []handoffTurn                     `json:"recent,omitempty"`
 	Older             []prompts.EngineHandoffTranscript `json:"older,omitempty"`
 	// Pick: model pick of a cleared main conversation; nil for a replaced one.
@@ -138,7 +139,14 @@ func (c *Chat) prepareHandoff(ctx context.Context, machine, old string) (handoff
 	}
 	err := c.core.Call(read, machine, assistantwire.DeviceAssistantHandoff, params, &h)
 	h.From, h.MachineID = old, machine
-	return h.bounded(), err
+	// The existing summary carries the snapshot through an empty start as well.
+	// Bound the transcript separately so a full checkpoint cannot crowd it out.
+	h = h.bounded()
+	if state := c.work.RollingState(ctx, machine, old); state != "" {
+		summary := segmentrotate.ClipSummaryUTF8Bytes(h.Summary, segmentrotate.SummaryMaxBytes-len(state)-2)
+		h.Summary = strings.TrimSpace(state + "\n\n" + summary)
+	}
+	return h, err
 }
 
 // CarriedPick is the model pick a cleared main conversation left for the next one.

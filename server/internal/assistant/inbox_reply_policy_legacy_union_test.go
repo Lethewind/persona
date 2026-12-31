@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -161,7 +162,7 @@ func TestInboxReplyPolicyFreshAdmissionAndHandback(t *testing.T) {
 			it.Agent.SessionID = "session-policy-association"
 			h.Service.inbox.Release()
 		}
-		_, _, err := h.Service.suggest(context.Background(), "session-policy-association", suggestIn{Kind: record.SuggestReply, Text: "Synthetic draft across a policy change"})
+		_, _, err := h.Service.suggest(context.Background(), "session-policy-association", assist.SuggestIn{Kind: record.SuggestReply, Text: "Synthetic draft across a policy change"})
 		if !replyPolicyDenied(err) {
 			t.Fatalf("suggestion used the pre-wait policy, error = %v", err)
 		}
@@ -200,7 +201,7 @@ func TestInboxReplyPolicyFreshAdmissionAndHandback(t *testing.T) {
 			it.Agent.SessionID = "session-A"
 			h.Service.inbox.Release()
 		}
-		_, _, err := h.Service.suggest(context.Background(), "session-A", suggestIn{Kind: record.SuggestReply, Text: "Delayed synthetic suggestion"})
+		_, _, err := h.Service.suggest(context.Background(), "session-A", assist.SuggestIn{Kind: record.SuggestReply, Text: "Delayed synthetic suggestion"})
 		if !errors.Is(err, errNotProcessing) {
 			t.Fatalf("suggestion lost its session binding during the fresh read, error = %v", err)
 		}

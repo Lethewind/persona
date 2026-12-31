@@ -1,6 +1,8 @@
 package record
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,5 +212,29 @@ func TestRecordIdleContextRules(t *testing.T) {
 	}
 	if _, changed := RecordIdleContext(&next, 400000, at, true); changed {
 		t.Fatal("same token count reported a change")
+	}
+}
+
+// Of the messages that find the user away at once, one has the context compacted.
+func TestClaimIdleAttemptOnce(t *testing.T) {
+	now := time.Now().UTC()
+	policy := &assistantwire.IdleCompaction{Enabled: true, IdleMinutes: 30, ContextTokens: 300_000}
+	s := testStore(map[string]wireRow{"c": {IsMain: true, IdleCompaction: &recordwire.IdleCompactionState{Policy: *policy, Since: now.Add(-time.Hour), Tokens: 400_000}}})
+	var all sync.WaitGroup
+	var claims atomic.Int32
+	start := make(chan struct{})
+	for range 8 {
+		all.Go(func() {
+			<-start
+			if s.ClaimIdleAttempt("c", policy, now) {
+				claims.Add(1)
+			}
+		})
+	}
+	close(start)
+	all.Wait()
+	got, _ := s.stored("c")
+	if claims.Load() != 1 || got.IdleCompaction == nil || !got.IdleCompaction.Attempted || got.IdleCompaction.Retried || !got.IdleCompaction.AttemptStartedAt.Equal(now) {
+		t.Fatalf("%d claims, the record keeps %+v", claims.Load(), got.IdleCompaction)
 	}
 }

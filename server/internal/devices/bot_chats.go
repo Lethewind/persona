@@ -256,8 +256,8 @@ func (d *Devices) LearnBotChats(id string, of any, kept func() []string) {
 }
 
 // UnknownOwners says of a session that an archive record has from the Orca of the computer id, and of the folder it works in, that nobody is
-// given it: a rule there blocks the folder, and nobody has said whether it is a bot's chat. It is nil while no folder is blocked. A session
-// that the computer lists whatever the rules say (SetKeep) is never one. While the rules cannot be read every such session is one.
+// given it: a rule there blocks the folder, and nobody has said whether it is a bot's chat. It is nil while no folder is blocked. Keeping a session listed
+// for a task or direction says nothing about ownership. While the rules cannot be read every such session is one.
 func (d *Devices) UnknownOwners(id string) func(session, folder string) bool {
 	m := d.machineByID(id)
 	if m == nil {
@@ -271,12 +271,11 @@ func (d *Devices) UnknownOwners(id string) func(session, folder string) bool {
 		return nil
 	}
 	c, blocks := m.knownBotChats(ctx), map[string]bool{}
-	kept, _ := d.keptOn(id)
 	return func(session, folder string) bool {
 		c.mu.Lock()
 		unknown := c.unknown(session)
 		c.mu.Unlock()
-		if !unknown || slices.Contains(kept, session) {
+		if !unknown {
 			return false
 		}
 		if _, looked := blocks[folder]; !looked {
@@ -306,7 +305,7 @@ func (m *Machine) withholds(ctx context.Context, session string) bool {
 }
 
 // askBotChats has the computer asked about what is kept here, until it has answered about each session that nobody has said it of
-// (unansweredBotChats). anew: it may know more by now (proto.EventOrcaBotsChanged), so what it had no word on is asked again.
+// (unansweredBotChats). anew: it may know more by now (proto.EventOrcaBotsChanged), so even a previous ownerless answer is checked again.
 func (m *Machine) askBotChats(anew bool) {
 	c := &m.botChats
 	c.mu.Lock()
@@ -378,7 +377,7 @@ func (m *Machine) unansweredBotChats(ctx context.Context) (peer *rpc.Peer, sessi
 		c.peer, c.answered = peer, nil
 	}
 	for _, session := range slices.Concat(c.kept, held) {
-		if !asked[session] && !c.answered[session] && c.unknown(session) {
+		if !asked[session] && !c.answered[session] && c.book.Chats[session].Bot == (proto.BotRef{}) {
 			asked[session], sessions = true, append(sessions, wireids.SessionID(session))
 		}
 	}
@@ -395,7 +394,15 @@ func (m *Machine) askedBotChats(ctx context.Context, peer *rpc.Peer, sessions []
 		return false
 	}
 	c, now, learned := &m.botChats, time.Now().UTC().Truncate(time.Second), false
+	m.mu.Lock()
+	current := m.peer == peer
+	m.mu.Unlock()
 	c.mu.Lock()
+	if !current || c.peer != peer {
+		// A reconnect or bot change invalidates the entire reply, including positive answers.
+		c.mu.Unlock()
+		return true
+	}
 	for _, chat := range got.Chats {
 		if chat.Bot.ID != "" && slices.Contains(sessions, chat.SessionID) {
 			c.put(chat.SessionID.String(), botChat{Bot: chat.Bot, Folder: chat.Folder, Seen: now}, chat.Home)
@@ -408,13 +415,17 @@ func (m *Machine) askedBotChats(ctx context.Context, peer *rpc.Peer, sessions []
 			learned = true
 		}
 	}
-	if c.peer == peer {
-		if c.answered == nil {
-			c.answered = map[string]bool{}
+	for _, id := range got.Unknown {
+		if _, known := c.book.Nobodys[id.String()]; known && slices.Contains(sessions, id) {
+			delete(c.book.Nobodys, id.String())
+			c.changed, learned = true, true
 		}
-		for _, id := range sessions {
-			c.answered[id.String()] = true
-		}
+	}
+	if c.answered == nil {
+		c.answered = map[string]bool{}
+	}
+	for _, id := range sessions {
+		c.answered[id.String()] = true
 	}
 	c.mu.Unlock()
 	if learned {

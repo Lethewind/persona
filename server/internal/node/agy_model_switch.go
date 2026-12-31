@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +15,9 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -126,7 +131,7 @@ func (n *Node) switchOrchDeps() agy.SwitchOrchDeps {
 		return ""
 	}
 
-	d.SwitchingRefusal = n.switchingRefusal
+	d.SwitchingRefusal = n.switching().Refusal
 	d.TakeWrites = func(id string) func() { return n.execution().Writes().Take(id) }
 	d.Agent = n.agent
 	d.WorkSentRecent = func(pane string, at time.Time) bool { return n.workSent.recent(pane, at) }
@@ -334,4 +339,134 @@ func (n *Node) setAgyPermissionMode(ctx context.Context, pane, want string) erro
 // selects its own tier; an unsuffixed model keeps the previous effort only if supported.
 func (n *Node) reconcileAgyEffort(id, launcher, model string) string {
 	return agy.SwitchOrchReconcileEffort(n.switchOrchDeps(), id, launcher, model)
+}
+
+// Antigravity's own part of a switch to or from another CLI (sessionexec/switchflow).
+
+func (agyCLI) rowsNamedByPane() {}
+
+func (c agyCLI) Own(id string) (string, bool) { return c.recorded(id, agyAgent) }
+
+func (c agyCLI) Folder(id string, a host.Agent) string {
+	st, _ := c.n.state.Get(id)
+	return firstNonEmpty(st.Cwd(), a.Cwd)
+}
+
+func (c agyCLI) runsInTerminal(ctx context.Context, launcher string) bool {
+	return agy.TerminalLauncher(c.n.agentKindOf(launcher, ""), launcher, func() ([]proto.Launcher, error) { return c.n.launchers(ctx) })
+}
+
+func (c agyCLI) VerifyOwn(ctx context.Context, own string) error {
+	if !c.runsInTerminal(ctx, own) {
+		return fmt.Errorf("its launcher %s no longer runs Antigravity in a terminal, so it could not be brought back on it", own)
+	}
+	return nil
+}
+
+func (c agyCLI) Busy(ctx context.Context, id string) string {
+	a, live, starting := c.n.terminalNow(ctx, id)
+	if !live {
+		return ""
+	}
+	return modelswitch.AgyBusy(a.AgentStatus, c.n.workSent.recent(a.PaneID, time.Now()), starting)
+}
+
+func (c agyCLI) StillOpen(id string) error {
+	if conv := c.n.agyHandoffConversation(id); conv != "" && agyPresenceHeld(c.n.agyRootFor(conv), conv) {
+		return errors.New("an Antigravity process still has the conversation open")
+	}
+	return nil
+}
+
+// Departure names the durable agy-<uuid> transcript of the pane's conversation, which ComeBack can resume.
+func (c agyCLI) Departure(id, pane string) (leg, native string) {
+	if native = c.n.agyConversation(id, pane); native == "" {
+		return id, ""
+	}
+	return agyAgent + "-" + native, native
+}
+
+func (c agyCLI) ComeBack(ctx context.Context, m *switchflow.Move) error {
+	launch, err := c.n.launcherFor(c.n.startKind(ctx))
+	if err != nil {
+		return err
+	}
+	prev := m.Before()
+	_, err = c.n.startWorkAgentWithResume(ctx, launch, m.Folder(), m.Own(), agyAgent, prev.Model(), prev.ModelEffort(), prev.AppMode(), "", m.Site().Agent().WorkspaceID, "", m.Native())
+	m.RestoreRecord(c.n.state)
+	return err
+}
+
+func (c agyCLI) Left(m *switchflow.Move) {
+	legID := agyAgent + "-" + m.Native()
+	if _, exists := c.n.state.Get(legID); m.Native() != "" && !exists {
+		prev := m.Before()
+		c.n.state.RememberAgySwitchLeg(legID, recordwire.SwitchLeg{Launcher: m.Own(), Cwd: m.Folder(), Model: prev.Model(), Effort: prev.ModelEffort(), Mode: prev.AppMode(),
+			Readonly: prev.DispatchReadonly(), Boundary: prev.BoundaryConstraints(), StartedAt: prev.StartedAt()})
+	}
+}
+
+func (agyCLI) CheckEffort(effort string) error {
+	return modelswitch.ValidEngineEffort(agyAgent, effort)
+}
+
+func (c agyCLI) CheckLauncher(ctx context.Context, launcher, _ string) error {
+	if err := c.n.launcherRuns(ctx, launcher, agyAgent); err != nil {
+		return err
+	}
+	if isDesktopLauncher(launcher) {
+		return refusal(proto.CodeSwitchOtherAgent, fmt.Sprintf("launcher %s does not run Antigravity in a terminal", launcher), nil)
+	}
+	return nil // fresh checks the model
+}
+
+func (c agyCLI) Fresh(ctx context.Context, ps proto.PendingSwitch) (model, effort string, err error) {
+	effort = modelswitch.PickedEffort(ps.Effort)
+	if model, err = c.n.agyPaneStartModel(ctx, ps.Launcher, ps.Model, effort); err != nil {
+		return "", "", refusal(proto.CodeSwitchModelLocked, fmt.Sprintf("launcher %s would not run model %s: %v", ps.Launcher, ps.Model, err), nil)
+	}
+	return model, effort, nil
+}
+
+// Parked: an Antigravity conversation (agy-<uuid>) needs its files, and no process or other pane having it open.
+func (c agyCLI) Parked(_ context.Context, p *switchflow.Plan, id string) (cwd, model, why string) {
+	conv, ok := modelswitch.AgySessionConversation(id)
+	if c.n.launcherRemoteAgent(p.Launcher()) {
+		return "", p.Model(), "the launcher runs Antigravity on remote agents"
+	} else if !ok {
+		return "", p.Model(), "not an Antigravity conversation"
+	}
+	dir := c.n.agyRootFor(conv)
+	root, err := agyBrain(dir, conv)
+	if err != nil {
+		return "", p.Model(), "its Antigravity conversation is gone"
+	}
+	root.Close()
+	if c.n.panes.View().AgyClaimedElsewhere("", conv) || agyPresenceHeld(dir, conv) {
+		return "", p.Model(), "an Antigravity process has it open"
+	}
+	st, _ := c.n.state.Get(id)
+	cwd, why = modelswitch.ParkedFolder(st.Cwd(), p.Folder())
+	return cwd, p.Model(), why
+}
+
+func (c agyCLI) StartLeg(ctx context.Context, m *switchflow.Move, h *recordwire.Handoff, cwd, prompt string) (string, error) {
+	launch, err := c.n.launcherFor(c.n.startKind(ctx))
+	if err != nil {
+		return "", err
+	}
+	conv, model := "", m.FreshModel()
+	if h.Resumed {
+		conv, model = modelswitch.AgyResumeConversation(m.Parked()), m.ResumeModel()
+	}
+	s, err := c.n.startWorkAgentWithResume(ctx, launch, cwd, m.Pick().Launcher, agyAgent, model, m.Effort(), m.Mode(), prompt, m.Site().Agent().WorkspaceID, "", conv)
+	if s == nil {
+		return "", err
+	}
+	return s.SessionID, err
+}
+
+// RecordIn: a pane's agent is recorded by its pane, whichever conversation it runs.
+func (agyCLI) RecordIn(pane, _ string) string {
+	return otherSession(host.Agent{Agent: agyAgent, PaneID: pane})
 }

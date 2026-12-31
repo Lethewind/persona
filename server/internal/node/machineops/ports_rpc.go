@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -17,22 +19,78 @@ import (
 	"github.com/nwverse/persona/server/internal/streams"
 )
 
+// ScreenLinks owns the screen-share link registry and serializes session
+// admission with module shutdown so an in-flight port.dial cannot open a link
+// after EndAll has switched the module off.
+type ScreenLinks struct {
+	mu    sync.Mutex
+	links screenport.Links
+}
+
+func (g *ScreenLinks) Set(links screenport.Links) {
+	g.mu.Lock()
+	g.links = links
+	g.mu.Unlock()
+}
+
+func (g *ScreenLinks) Raw() screenport.Links {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.links
+}
+
+func (g *ScreenLinks) Active(on bool) screenport.Links {
+	if !on {
+		return nil
+	}
+	return g.Raw()
+}
+
+func (g *ScreenLinks) Open(on func() bool, pair string, conn io.ReadWriteCloser) (io.ReadWriteCloser, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.links == nil || on == nil || !on() {
+		return nil, false
+	}
+	return g.links.Open(pair, conn), true
+}
+
+func (g *ScreenLinks) EndAll() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.links != nil {
+		g.links.EndAll()
+	}
+}
+
 // portDialer owns port.dial stream orchestration and port.probe. The scanner
 // supplies the last observed address; stream, screen and input owners supply
 // connections and relays.
 type portDialer struct {
 	Scanner    *PortScanner
 	Streams    *streams.Mux
-	Links      func() screenport.Links
+	Links      *ScreenLinks
+	ScreenOn   func() bool
 	Media      func() screenport.Media
 	WrapInput  func(pair string, conn net.Conn) net.Conn
 	AwakeWatch func() func()
 }
 
 // NewPortDialer builds the local port stream dialer.
-func NewPortDialer(scanner *PortScanner, mux *streams.Mux, links func() screenport.Links, media func() screenport.Media,
+func NewPortDialer(scanner *PortScanner, mux *streams.Mux, links *ScreenLinks,
+	screenOn func() bool, media func() screenport.Media,
 	wrapInput func(string, net.Conn) net.Conn, awakeWatch func() func()) *portDialer {
-	return &portDialer{Scanner: scanner, Streams: mux, Links: links, Media: media, WrapInput: wrapInput, AwakeWatch: awakeWatch}
+	return &portDialer{
+		Scanner: scanner, Streams: mux, Links: links, ScreenOn: screenOn,
+		Media: media, WrapInput: wrapInput, AwakeWatch: awakeWatch,
+	}
+}
+
+func (d *portDialer) activeLinks() screenport.Links {
+	if d.Links == nil || d.ScreenOn == nil {
+		return nil
+	}
+	return d.Links.Active(d.ScreenOn())
 }
 
 type awakeConn struct {
@@ -53,9 +111,10 @@ func (d *portDialer) Dial(ctx context.Context, raw json.RawMessage) (any, error)
 	if err := json.Unmarshal(raw, &p); err != nil || p.ID == "" || p.Port <= 0 || p.Port > 65535 {
 		return nil, errors.New("port.dial: need id and port")
 	}
-	link := p.Link && p.Port == termhost.ScreenSharingPort && p.Pair != "" && d.Links != nil && d.Links() != nil
+	activeLinks := d.activeLinks()
+	link := p.Link && p.Port == termhost.ScreenSharingPort && p.Pair != "" && activeLinks != nil
 	if link && p.Attach {
-		return ReattachScreen(ctx, p.ID, p.Pair, false, d.Streams, d.Links())
+		return ReattachScreen(ctx, p.ID, p.Pair, false, d.Streams, activeLinks)
 	}
 	addr := ""
 	if d.Scanner != nil {
@@ -89,9 +148,7 @@ func (d *portDialer) Dial(ctx context.Context, raw json.RawMessage) (any, error)
 		} // the phone's scroll records out of the stream, to Persona Input (#7775)
 	}
 	if link {
-		links := d.Links()
-		if links != nil {
-			relay := links.Open(p.Pair, conn)
+		if relay, ok := d.Links.Open(d.ScreenOn, p.Pair, conn); ok {
 			d.Streams.Start(p.ID, relay)
 			return map[string]any{"link": 1}, nil
 		}

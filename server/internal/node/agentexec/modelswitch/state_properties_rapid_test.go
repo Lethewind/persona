@@ -375,8 +375,8 @@ func TestRapidReplyAfterTranscriptStateMachine(t *testing.T) {
 	}
 }
 
-func TestRapidRuntimeModesAndLauncherModesPartition(t *testing.T) {
-	var staleSameLauncher, incompatible, allowed, launcherProceed, launcherStale, launcherCancel int
+func TestRapidRuntimeModesPartition(t *testing.T) {
+	var staleSameLauncher, incompatible, allowed int
 
 	names := []string{"", "rt-a", "rt-b", " rt-a "}
 	rapid.Check(t, func(rt *rapid.T) {
@@ -416,36 +416,10 @@ func TestRapidRuntimeModesAndLauncherModesPartition(t *testing.T) {
 			}
 			allowed++
 		}
-
-		// Also verify DecideLauncherModes partition.
-		d := LauncherModesDecision{
-			OwnLauncher:     rapid.SampledFrom([]string{"l1", "l2"}).Draw(rt, "lmOwn"),
-			FromLauncher:    rapid.SampledFrom([]string{"", "l1", "l2"}).Draw(rt, "lmFrom"),
-			Requested:       rapid.SampledFrom([]string{"l1", "l2"}).Draw(rt, "lmReq"),
-			OffLauncher:     rapid.Bool().Draw(rt, "lmOff"),
-			Checked:         rapid.Bool().Draw(rt, "lmChecked"),
-			HasWaiting:      rapid.Bool().Draw(rt, "lmHasWait"),
-			WaitingLauncher: rapid.SampledFrom([]string{"", "l1", "l2"}).Draw(rt, "lmWait"),
-		}
-		branch := DecideLauncherModes(d)
-		switch branch {
-		case LauncherModesProceed:
-			launcherProceed++
-		case LauncherModesStale:
-			launcherStale++
-		case LauncherModesCancel:
-			launcherCancel++
-		default:
-			rt.Fatalf("unknown launcher modes branch %d", branch)
-		}
-		if d.FromLauncher != "" && d.FromLauncher != d.OwnLauncher && branch != LauncherModesStale {
-			rt.Fatalf("stale FromLauncher %q != OwnLauncher %q yielded branch %d", d.FromLauncher, d.OwnLauncher, branch)
-		}
 	})
 
-	if staleSameLauncher == 0 || incompatible == 0 || allowed == 0 || launcherProceed == 0 || launcherStale == 0 || launcherCancel == 0 {
-		t.Fatalf("insufficient partition coverage: staleSame=%d incompat=%d allowed=%d proceed=%d stale=%d cancel=%d",
-			staleSameLauncher, incompatible, allowed, launcherProceed, launcherStale, launcherCancel)
+	if staleSameLauncher == 0 || incompatible == 0 || allowed == 0 {
+		t.Fatalf("insufficient partition coverage: staleSame=%d incompat=%d allowed=%d", staleSameLauncher, incompatible, allowed)
 	}
 }
 

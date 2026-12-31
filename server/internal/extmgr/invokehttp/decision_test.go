@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -387,6 +388,166 @@ func TestRegisteredPathClosedToNonOwnerProperty(t *testing.T) {
 			rt.Fatalf("non-owner %s/%s got %q, want Closed (never None)", role, caller, kind)
 		}
 	})
+}
+
+func TestCallerEndpointsAreIsolatedFromOtherOwners(t *testing.T) {
+	ctx := context.Background()
+	ownerA := `{"manifest_version":1,"id":"owner-a","name":"A","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "exports":{"extension_points":[{"id":"sender","version":2,"invoke_http":true}]}}`
+	ownerB := `{"manifest_version":1,"id":"owner-b","name":"B","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "exports":{"extension_points":[{"id":"sender","version":2,"invoke_http":true}]}}`
+	sharedSender := `{"manifest_version":1,"id":"sender","name":"Sender","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "contributes":{
+        "owner-a.sender":[{"id":"a","invoke_path":"/shared"}],
+        "owner-b.sender":[{"id":"b","invoke_path":"/shared"}]}}`
+	reg := registryFrom(t, ownerA, ownerB, sharedSender)
+	if err := reg.SetContribution(ctx, "sender", "owner-a.sender", "a", false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/extensions/sender/shared"
+	if kind, _ := classify(ctx, reg, "extension", "owner-a", "POST", path, false); kind != invokehttp.Attempt {
+		t.Fatalf("inactive owner A = %q, want Attempt", kind)
+	}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", path, nil)
+	if gate := guard(w, req, reg, "extension", "owner-a", true); gate != invokehttp.Refused || w.Code != http.StatusConflict {
+		t.Fatalf("A guard = %d code %d, want Refused/409", gate, w.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body["code"] != "extension_not_called" {
+		t.Fatalf("A body = %s", w.Body.String())
+	}
+	if kind, _ := classify(ctx, reg, "extension", "owner-b", "POST", path, false); kind != invokehttp.Allow {
+		t.Fatalf("live owner B = %q, want Allow", kind)
+	}
+}
+
+func TestOwnerPointWithoutInvokeHTTPDoesNotAllow(t *testing.T) {
+	reg := testRegistry(t, `{"manifest_version":1,"id":"point-owner","name":"Owner","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "exports":{"extension_points":[{"id":"sender","version":2}]}}`, senderManifest)
+	kind, _ := classify(context.Background(), reg, "extension", "point-owner", "POST",
+		"/api/v1/extensions/sender/outbound/send", false)
+	if kind != invokehttp.Attempt {
+		t.Fatalf("disabled invoke_http point = %q, want Attempt", kind)
+	}
+}
+
+func TestDisabledPointDoesNotAffectOtherOpenPoint(t *testing.T) {
+	ctx := context.Background()
+	owner := `{"manifest_version":1,"id":"point-owner","name":"Owner","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "exports":{"extension_points":[
+        {"id":"sender","version":2,"invoke_http":true},
+        {"id":"sender2","version":2}]}}`
+	sender := `{"manifest_version":1,"id":"sender","name":"Sender","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "contributes":{
+        "point-owner.sender":[{"id":"one","invoke_path":"/one"}],
+        "point-owner.sender2":[{"id":"two","invoke_path":"/two"}]}}`
+	reg := testRegistry(t, owner, sender)
+	if kind, _ := classify(ctx, reg, "extension", "point-owner", "POST",
+		"/api/v1/extensions/sender/one", false); kind != invokehttp.Allow {
+		t.Fatalf("open point = %q, want Allow", kind)
+	}
+	if kind, _ := classify(ctx, reg, "extension", "point-owner", "POST",
+		"/api/v1/extensions/sender/two", false); kind != invokehttp.Attempt {
+		t.Fatalf("closed point = %q, want Attempt", kind)
+	}
+}
+
+func allowEvidence(ctx context.Context, reg *extension.Registry, caller, path string) bool {
+	tg, ok := invokehttp.ParseTarget(path)
+	if !ok {
+		return false
+	}
+	target := reg.Snapshot(invokehttp.TargetID(tg))
+	owner := reg.Snapshot(caller)
+	if target == nil || target.Full == nil || owner == nil || owner.Full == nil {
+		return false
+	}
+	for _, key := range extension.InvokeEndpointKeys(target.Full) {
+		pointKey, rawPath, ok := strings.Cut(key, "\x00")
+		if !ok || rawPath != invokehttp.TargetRawRest(tg) {
+			continue
+		}
+		ownerID, point, ok := extension.SplitExported(pointKey)
+		if !ok || ownerID != caller {
+			continue
+		}
+		pointDecl := owner.Full.Exported(point)
+		if pointDecl == nil || !pointDecl.InvokeHTTP {
+			continue
+		}
+		for _, c := range reg.ContributionsToContext(ctx, caller)[point] {
+			if c.Extension != invokehttp.TargetID(tg) {
+				continue
+			}
+			var item struct {
+				InvokePath string `json:"invoke_path"`
+			}
+			if json.Unmarshal(c.Item, &item) == nil && item.InvokePath == rawPath {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func TestAllowOnlyCallerOwnedEnabledLiveRegistration(t *testing.T) {
+	ctx := context.Background()
+	sharedOwnerA := `{"manifest_version":1,"id":"owner-a","name":"A","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "exports":{"extension_points":[{"id":"sender","version":2,"invoke_http":true}]}}`
+	sharedOwnerB := `{"manifest_version":1,"id":"owner-b","name":"B","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "exports":{"extension_points":[{"id":"sender","version":2,"invoke_http":true}]}}`
+	sharedSender := `{"manifest_version":1,"id":"sender","name":"Sender","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "contributes":{
+        "owner-a.sender":[{"id":"a","invoke_path":"/shared"}],
+        "owner-b.sender":[{"id":"b","invoke_path":"/shared"}]}}`
+	mixedOwner := `{"manifest_version":1,"id":"point-owner","name":"Owner","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "exports":{"extension_points":[
+        {"id":"sender","version":2,"invoke_http":true},
+        {"id":"sender2","version":2}]}}`
+	mixedSender := `{"manifest_version":1,"id":"sender","name":"Sender","version":"1.0.0",
+      "engines":{"extension_protocol":1},
+      "contributes":{
+        "point-owner.sender":[{"id":"one","invoke_path":"/one"}],
+        "point-owner.sender2":[{"id":"two","invoke_path":"/two"}]}}`
+	sharedReg := registryFrom(t, sharedOwnerA, sharedOwnerB, sharedSender)
+	if err := sharedReg.SetContribution(ctx, "sender", "owner-a.sender", "a", false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	scenarios := []struct {
+		name    string
+		reg     *extension.Registry
+		callers []string
+		paths   []string
+	}{
+		{"single", testRegistry(t, ownerManifest, senderManifest), []string{"point-owner", "other"}, []string{"/outbound/send", "/echo"}},
+		{"two owners same path", sharedReg, []string{"owner-a", "owner-b", "other"}, []string{"/shared", "/other"}},
+		{"one disabled point", testRegistry(t, mixedOwner, mixedSender), []string{"point-owner", "other"}, []string{"/one", "/two"}},
+	}
+	for _, sc := range scenarios {
+		sc := sc
+		t.Run(sc.name, func(t *testing.T) {
+			rapid.Check(t, func(rt *rapid.T) {
+				caller := rapid.SampledFrom(sc.callers).Draw(rt, "caller")
+				segment := rapid.SampledFrom(sc.paths).Draw(rt, "path")
+				path := "/api/v1/extensions/sender" + segment
+				kind, _ := classify(ctx, sc.reg, "extension", caller, "POST", path, false)
+				if kind == invokehttp.Allow && !allowEvidence(ctx, sc.reg, caller, path) {
+					rt.Fatalf("Allow without caller-owned enabled live registration: %s %s", caller, path)
+				}
+			})
+		})
+	}
 }
 
 func recheck(w http.ResponseWriter, r *http.Request, reg *extension.Registry, role, ext string, current bool) bool {

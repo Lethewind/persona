@@ -33,10 +33,14 @@
   }
 }
 
+/* The modal layer (docs/design/DESIGN_SYSTEM.md 2.6, "Web layers"): 40, as a Dialog. Two modals on one layer stack by the
+ * order they opened in (each portals to the end of <body>), so a Dialog the sheet opens is above it; the full-screen
+ * layout workbench (39) stays below both. `isolation` keeps the panel's own layers inside the sheet. */
 .ext-sheet-backdrop {
   position: fixed;
   inset: 0;
   z-index: 40;
+  isolation: isolate;
   display: flex;
   justify-content: flex-end;
   background: rgb(0 0 0 / 0.22);
@@ -51,6 +55,10 @@
 .ext-sheet-panel {
   display: flex;
   flex-direction: column;
+  /* body copy at the interface's text size (text-meta, 13 px), whatever the page under the sheet set */
+  font-size: var(--text-meta);
+  line-height: var(--text-meta--line-height);
+  letter-spacing: var(--text-meta--letter-spacing);
   width: min(560px, calc(100vw - 48px));
   height: 100%;
   max-height: 100dvh;

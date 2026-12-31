@@ -86,7 +86,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	if procOrigin == "" && !execution.OriginKnown && id != "" {
 		procOrigin = n.assistantOrigin(id)
 	}
-	visitor := execution.Visitor || n.isVisitorSession(id)
+	visitor := execution.Visitor || n.sessionFlags().Visitor(id)
 	var visitorID string
 	if visitor && !resume && execution.StartupContext != nil {
 		visitorID = sessionassistant.NewIDFrom(execution.StartupContext)
@@ -110,7 +110,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	startup.compactLimit = n.assistantCompactionPolicy(launcher, cwd, "", execution).codexLimit()
 	startup.compactPrompt = n.assistantCompactInstructions(id)
 	if procOrigin != originInbox && !visitor {
-		writePolicy = n.launchWritePolicy(context.Background(), id, execution)
+		writePolicy = n.writes().Launch(context.Background(), id, execution.Execution)
 	}
 	args := n.codexAssistantArgs(key, !writePolicy.IsZero())
 	if visitor {
@@ -144,7 +144,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	cmd.Env = identity.Environment(cmd.Env, gateEnv...)
 	cmd.Env = identity.Environment(cmd.Env, modelswitch.ModelSourceEnvironment(sourceSession(assistantModelSource(execution), id), n.bin)...)
 	if agent == "codex" {
-		cmd, err = n.confineCodexStart(writePolicy, cwd, cmd)
+		cmd, err = n.writes().ConfineCodex(writePolicy, cwd, cmd, n.codexHome())
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +153,7 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 	msysCmdLine(cmd)
 	processExecution := execution
 	processExecution.StartupContext = nil // a live or resident process must never keep the completed RPC's context
-	if processExecution.IsRouter() || n.isRouterSession(id) {
+	if processExecution.IsRouter() || n.sessionFlags().Router(id) {
 		processExecution.SessionProfile = assistantwire.SessionProfileRouter
 	}
 	p, err := n.startPrepared(context.Background(), id, cwd, launcher, nodeassistant.NewLaunch(agentexec.ProcessStart{Agent: agent, Cmd: cmd,

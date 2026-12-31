@@ -1,5 +1,6 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { api, credentialOwner, enc, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
+import { isDesktopApp } from "../../lib/desktop-runtime";
 import { groupDevices, type DeviceGroupKey } from "../../lib/devices";
 import { ago } from "../../lib/format";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
@@ -224,7 +225,7 @@ export function Devices() {
         <div className={cx("flex items-center gap-2", extension && "flex-wrap")}>
           <span className={cx("truncate text-[13px]", gone ? "text-ink-3" : "text-ink")}>{tok.name || tok.id}</span>
           {extension && <Pill>{t("settings-browser-extension.paired_status")}</Pill>}
-          {tok.id === data?.current && <Pill tone="green">{t("settings.this_browser")}</Pill>}
+          {tok.id === data?.current && <Pill tone="green">{t(isDesktopApp() ? "settings.this_app" : "settings.this_browser")}</Pill>}
           {!gone && tok.id !== data?.current && data?.online.has(tok.id) && <Pill tone="green">{t("settings.device_online")}</Pill>}
           {tok.role !== "full" && <Pill>{roles[tok.role] ?? tok.role}</Pill>}
         </div>

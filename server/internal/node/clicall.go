@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
@@ -117,7 +118,7 @@ func (n *Node) runtimeWorkerBoundToSession(h *runtimeConn, session string) bool 
 	if h == nil || !h.assistant() || session == "" {
 		return false
 	}
-	if isGuest, _, kind, tools, _ := n.guestSessionInfo(session, ""); isGuest {
+	if isGuest, _, kind, tools, _ := n.guests(nil).Resolve(session, ""); isGuest {
 		if !runtimeSessionID(session) {
 			return false
 		}
@@ -477,7 +478,7 @@ func (n *Node) runtimeMayName(h *runtimeConn, session string) bool {
 	if n.assistantSession(session) {
 		return false
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfo(session, ""); isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(session, ""); isGuest {
 		return runtimeSessionID(session) && h != nil && n.runtimeSupportsGuest(h) && n.runtimes != nil && n.runtimes.owns(h, session)
 	}
 	if _, _, known := n.runtimes.belongs(session); known {
@@ -491,7 +492,7 @@ func (n *Node) runtimeAssistantChat(h *runtimeConn, session string) bool {
 	if h == nil || !h.assistant() || !n.runtimes.owns(h, session) || !n.runtimeAssistant(session) {
 		return false
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfo(session, ""); isGuest && !n.runtimeSupportsGuest(h) {
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(session, ""); isGuest && !n.runtimeSupportsGuest(h) {
 		return false
 	}
 	return true
@@ -630,7 +631,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return toolVisibilityDenied()
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfo(session, n.mcpCallerCwd(c, session)); isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(session, n.mcpCallerCwd(c, session)); isGuest {
 		return toolVisibilityDenied()
 	}
 	ref, registered := n.Assistants().Current(session)
@@ -813,14 +814,14 @@ func (n *Node) callCLISession(ctx context.Context, c net.Conn, req sockRequest, 
 		}
 	}
 	var res proto.ToolResult
-	isGuest, _, guestKind, guestTools, _ := n.guestSessionInfo(session, n.mcpCallerCwd(c, session))
+	isGuest, _, guestKind, guestTools, _ := n.guests(nil).Resolve(session, n.mcpCallerCwd(c, session))
 	paneGuest := !desktop && !isAsstCaller && req.SessionID == "" && req.Pane != "" && session == n.paneCaller(req.Pane)
-	if isGuest && ((!desktop && !isAsstCaller && !paneGuest) || sessionassistant.CheckGuestToolsForKind(guestKind, guestTools) != nil || !slices.Contains(guestTools, req.Name)) {
+	if isGuest && ((!desktop && !isAsstCaller && !paneGuest) || !assistantguest.ToolAllowed(guestKind, guestTools, req.Name)) {
 		return toolVisibilityDenied()
 	}
 	mcpSID := session
 	if isGuest {
-		mcpSID = n.guestMCPSessionID(session)
+		mcpSID = n.guests(nil).MCPSessionID(session)
 	}
 	params := assistantwire.LocalToolCallParams(req.Name, req.Args, mcpSID, assistant, isGuest)
 	if !desktop {
@@ -1153,7 +1154,7 @@ func (h *runtimeConn) isAgyRuntime() bool {
 }
 
 func (n *Node) runtimeAgySession(h *runtimeConn, raw string) string {
-	if !uuidRe.MatchString(raw) {
+	if !sessionassistant.UUIDPattern.MatchString(raw) {
 		return ""
 	}
 	if h.isAgyDesktopRuntime() {
@@ -1256,7 +1257,7 @@ func (n *Node) connectorCLIs(cwd string) map[string]string {
 // one manager cannot remove another's commands or change which connector a shared command name calls.
 func (n *Node) assistantBin(cwd string) string {
 	key := assistantPrepareDir(cwd)
-	if key == assistantPrepareDir(n.assistantDirOf(".persona/assistant")) {
+	if key == assistantPrepareDir(assistantguest.AssistantDirOf(n.dir, n.home, ".persona/assistant")) {
 		return filepath.Join(n.dir, "assistant-bin")
 	}
 	return filepath.Join(n.dir, "assistant-bins", fmt.Sprintf("%x", sha256.Sum256([]byte(key))))
@@ -1283,7 +1284,7 @@ func (n *Node) skillBaseFacts(in localext.SkillRequest) localext.SkillFacts {
 	id := in.SessionID
 	var f localext.SkillFacts
 	f.Machine = in.Machine
-	isGuest, _, _, _, _ := n.guestSessionInfo(id, in.Cwd)
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(id, in.Cwd)
 	f.Guest = isGuest
 	f.RuntimeAssistant = n.runtimeAssistant(id)
 	f.RuntimeSessionID = runtimeSessionID(id)
@@ -1334,7 +1335,7 @@ func (n *Node) fillSkillBranch(ctx context.Context, in localext.SkillRequest, f 
 	f.AgentFamily, f.AgentError = n.assistantAgent(ctx, target.Launcher)
 	plan := localext.PlanKind(f.AgentFamily)
 	if f.AgentError == nil && plan.Claude {
-		selected, perr := n.assistantProfileSelection(ctx, in.SessionID, target.Launcher, in.ConfigDir, in.SessionID != "")
+		selected, perr := n.selectProfile(ctx, in.SessionID, target.Launcher, in.ConfigDir, in.SessionID != "")
 		if perr != nil {
 			return in, f, perr
 		}
@@ -1342,7 +1343,7 @@ func (n *Node) fillSkillBranch(ctx context.Context, in localext.SkillRequest, f 
 		// identity, so it is written back to the request before Catalog binds
 		// skill IDs.
 		in.ConfigDir = selected
-		f.ProfileDir = n.assistantConfigDir(target.Launcher, selected)
+		f.ProfileDir = n.profiles().ConfigDir(target.Launcher, selected)
 		f.OwnSettings = n.launcherOwnSettings(ctx, target.Launcher)
 		f.ManagedPaths = localext.NewManagedSettingsPaths(
 			claudeManagedSettings, claudeManagedSettingsDirs,
@@ -1436,7 +1437,7 @@ func (n *Node) sessionBaseFacts(ctx context.Context, owner, id string) localext.
 	if a, ok := n.agent(id); ok {
 		f.PaneLive, f.PaneAgent, f.PaneCwd, f.PaneID = true, a.Agent, a.Cwd, a.PaneID
 	}
-	f.PendingSwitch = n.pendingSwitch(id) != nil
+	f.PendingSwitch = n.switching().Pending(id) != nil
 	if h, _, err := n.paneHost(f.PaneID); err == nil && h != nil {
 		f.PaneKind, f.PaneKindOK = h.Kind(), true
 	}
@@ -1455,7 +1456,7 @@ func (n *Node) prepareSessionFacts(ctx context.Context, owner, id string) (local
 		return f, nil
 	}
 	// A live pane can be in a guest directory even when the saved row is not.
-	f.Guest, _, _, _, _ = n.guestSessionInfo(id, f.PaneCwd)
+	f.Guest, _, _, _, _ = n.guests(nil).Resolve(id, f.PaneCwd)
 	in := localext.NewRequest(owner, f.Machine, id, f.PaneCwd, plan.Launcher, "")
 	in, f, err := n.fillSkillBranch(ctx, in, f)
 	f.SelectedConfigDir = in.ConfigDir
@@ -1479,7 +1480,7 @@ func (n *Node) skillsList(ctx context.Context, raw json.RawMessage) (any, error)
 	}
 	cwd := req.Cwd
 	if cwd == "" {
-		cwd = n.assistantDirOf(".persona/assistant")
+		cwd = assistantguest.AssistantDirOf(n.dir, n.home, ".persona/assistant")
 		key := assistantPrepareDir(cwd)
 		n.mu.Lock()
 		if _, prepared := n.assistantPrepared[key]; !prepared && len(n.assistantPrepared) == 1 {

@@ -226,8 +226,42 @@ func TestBuildCapacitySaturationAndStaleness(t *testing.T) {
 		inv.Accounts[i].Stale = true
 	}
 	stale := buildCapacitySnapshot(inv, nil, now)
-	if stale.Providers[0].Saturated() {
+	if !stale.Providers[0].Stale || stale.Providers[0].Saturated() {
 		t.Fatalf("stale data must not saturate: %+v", stale.Providers[0])
+	}
+}
+
+func TestBuildCapacityRecoveryUsesOnlyFreshAccounts(t *testing.T) {
+	now := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
+	soon, later := now.Add(5*time.Minute), now.Add(time.Hour)
+	inv := proto.GatewayAccounts{Accounts: []proto.GatewayAccount{
+		gwAccount("codex", "cooldown", true, tp(soon), true),
+		gwAccount("codex", "exhausted", false, nil, false, gwWindow("five_hour", fp(1), later)),
+		gwAccount("claude", "exhausted", false, nil, false),
+	}}
+	usage := []proto.UsageAccount{{
+		Provider: "claude", Local: true, Stale: true, SampledAt: now.Add(-time.Hour),
+		Windows: []proto.UsageWindow{uw("5h", 300, 100, soon)},
+	}}
+	snap := buildCapacitySnapshot(inv, usage, now)
+	codex, _ := snap.Provider("codex")
+	claude, _ := snap.Provider("claude")
+	for _, p := range []proto.ProviderCapacity{codex, claude} {
+		if p.Accounts != 2 || p.Available != 0 || p.Stale || !p.Saturated() {
+			t.Fatalf("want two unavailable accounts with fresh evidence, got %+v", p)
+		}
+	}
+	if codex.EarliestRecovery == nil || !codex.EarliestRecovery.Equal(later) {
+		t.Errorf("recovery = %v, want fresh reset %s", codex.EarliestRecovery, later)
+	}
+	if claude.EarliestRecovery != nil {
+		t.Errorf("recovery = %v, want nil without a fresh reset", claude.EarliestRecovery)
+	}
+
+	inv.Accounts = append(inv.Accounts, gwAccount("codex", "active", true, nil, true))
+	withRoom, _ := buildCapacitySnapshot(inv, usage, now).Provider("codex")
+	if withRoom.Accounts != 3 || withRoom.Available != 1 || withRoom.Stale || withRoom.Saturated() {
+		t.Errorf("a stale schedulable account should still count toward availability: %+v", withRoom)
 	}
 }
 

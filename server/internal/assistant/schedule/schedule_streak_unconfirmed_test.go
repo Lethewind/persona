@@ -484,7 +484,7 @@ func TestUnresolvedSemanticsUnchangedForOtherCallers(t *testing.T) {
 	}
 
 	// missedRuns still requires a confirmed ok run (!Unresolved) to mark an earlier failure recovered.
-	missed := missedRuns(runs, base.Add(-time.Hour))
+	missed := missedRuns(runs, base.Add(-time.Hour), nil)
 	if len(missed) != 1 || missed[0].ID != "f1" {
 		t.Fatalf("missedRuns = %+v, want [f1]", missed)
 	}

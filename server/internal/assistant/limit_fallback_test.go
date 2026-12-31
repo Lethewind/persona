@@ -7,20 +7,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
-	"sync"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/settings/savedtest"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 )
 
 // The usage-limit fallback (#14435, limit_fallback.go) on the conversation-switch rig: real Postgres, the logical
@@ -277,13 +277,13 @@ func TestLimitFallbackMovesMainToABackupAndBack(t *testing.T) {
 	}
 	// Activated with no input, it is not accepted idle: the summary of the backup's work waits for the next input.
 	waitFor(t, "the restore to activate", func() bool {
-		r.s.logicalSweep(ctx)
+		r.s.logicalHistory().LogicalSweep(ctx)
 		conversationSwitchTestStatus(t, r.s, back.ID)
 		op, err := r.d.ConversationSwitch(ctx, "server", "main-chat", back.Items[0].OperationID)
 		return err == nil && op != nil && op.Phase == "active"
 	})
 	for range 3 {
-		r.s.logicalSweep(ctx)
+		r.s.logicalHistory().LogicalSweep(ctx)
 		if got := conversationSwitchTestItemFor(t, conversationSwitchTestStatus(t, r.s, back.ID), "main-chat").Outcome; got != convswitch.Switching {
 			t.Fatalf("restore accepted without its first input: %s", got)
 		}
@@ -757,13 +757,13 @@ func TestLimitFallbackRestoreReconnect(t *testing.T) {
 				})
 			}
 			if after == "unregistered launcher" {
-				r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) { return segmentTarget{}, nil })
+				r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) { return devicewire.SegmentTarget{}, nil })
 			}
 			if after == "recover" {
 				// First-turn restores wait for input; the owner's next message accepts the original operation.
 				waitFor(t, "original restore to activate", func() bool {
 					conversationSwitchTestStatus(t, r.s, restore.ID)
-					r.s.logicalSweep(ctx)
+					r.s.logicalHistory().LogicalSweep(ctx)
 					op, err := r.d.ConversationSwitch(ctx, "server", id, item.OperationID)
 					return err == nil && op != nil && op.Phase == "active"
 				})

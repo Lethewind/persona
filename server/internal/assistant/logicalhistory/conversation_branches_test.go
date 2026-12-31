@@ -41,7 +41,7 @@ func TestBranchesSuppressInterruptOnlyVersions(t *testing.T) {
 		{RootUUID: "interrupted-partial", AnchorUUID: "anchor", SupersededUUID: "current", Preview: "Other prompt", ItemCount: 3},
 		{RootUUID: "empty-manual", AnchorUUID: "anchor", SupersededUUID: "current", Manual: true},
 	}}
-	c := New(branchHost{fakeHost{platformtest.NewBase(t)}, node}, nil)
+	c := New(branchHost{fakeHost{platformtest.NewBase(t)}, node})
 	ctx := t.Context()
 	if _, err := c.SnapshotBranch(ctx, db.ConversationBranchSnapshot{
 		ID: "br_empty", GroupID: "bg_edit", MachineID: "server", SessionID: "agent-1",
@@ -78,7 +78,7 @@ func TestBranchesSuppressInterruptOnlyVersions(t *testing.T) {
 // The computer answers a preview by its own transcript's id; the conversation names it under the active segment. What else the
 // preview says goes through as it is, fields this version does not know included.
 func TestPublicRewindPreviewNamesTheActiveSegment(t *testing.T) {
-	c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{}}, nil)
+	c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{}})
 	public := func(method string, active logwire.Segment, raw json.RawMessage) json.RawMessage {
 		return c.PublicRewindPreview(t.Context(), method, "server", "chat", active, raw)
 	}
@@ -174,7 +174,7 @@ func TestRewindArchivesTheActualCut(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			node, superseded := &movingNode{old: tc.old}, []string(nil)
-			c := New(movingHost{fakeHost{platformtest.NewBase(t)}, node, &superseded}, nil)
+			c := New(movingHost{fakeHost{platformtest.NewBase(t)}, node, &superseded})
 			out, err := c.Rewind(t.Context(), "server", devicewire.NodeCall{MachineID: "server", Method: assistantwire.DeviceSessionRewind,
 				Params: json.RawMessage(`{"session_id":"chat","target_item_id":"u3#0","restore":"conversation","reason":"` + tc.reason + `"}`)})
 			if err != nil {
@@ -237,7 +237,7 @@ func TestSegmentBranchFingerprints(t *testing.T) {
 		}
 		report, _ := readCutReport(raw, conv)
 		check(t, report.Cut.Items)
-		c := New(fakeHost{platformtest.NewBase(t)}, nil)
+		c := New(fakeHost{platformtest.NewBase(t)})
 		ctx := t.Context()
 		if _, err := c.createPendingBranch(ctx, db.ConversationBranchSnapshot{
 			ID: "branch", GroupID: "group", MachineID: "origin", SessionID: "logical",
@@ -259,7 +259,7 @@ func TestSegmentBranchFingerprints(t *testing.T) {
 			*platformtest.MemStore
 			ports.LogicalConversationStore
 		}{base.MemStore(), inputStore{conv: conv}})
-		c := New(subtreeHost{conversationReadHost{fakeHost{base}}, items}, nil)
+		c := New(subtreeHost{conversationReadHost{fakeHost{base}}, items})
 		sub, err := c.readNodeSubtree(t.Context(), "origin", "logical", "root", false)
 		if err != nil {
 			t.Fatal(err)

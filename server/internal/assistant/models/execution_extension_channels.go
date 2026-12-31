@@ -147,7 +147,7 @@ func validateExtensionChannelSpec(channelName string, spec assistantwire.Extensi
 		ModelPolicy: spec.ModelPolicy,
 		Quota:       spec.Quota,
 	}
-	if err := checkChannel(checkCfg); err != nil {
+	if err := checkChannel(checkCfg, true); err != nil {
 		return err
 	}
 	for _, da := range spec.DefaultAliases {
@@ -415,7 +415,7 @@ func (s *Component) AdoptExtensionChannel(ctx context.Context, name string, req 
 		}
 	}
 	c.Share, c.Delivery = cmp.Or(c.Share, ShareAll), cmp.Or(c.Delivery, proto.DeliveryOnDemand)
-	if err := checkChannel(c.View(caps)); err != nil {
+	if err := checkChannel(c.View(caps), true); err != nil {
 		return err
 	}
 	if err := checkStoredChannelProxy(c); err != nil {
@@ -689,7 +689,7 @@ func (s *Component) applyExtensionSyncResult(
 	candidate := c.upgradeLegacy(caps)
 	candidate.AliasNames = slices.Clone(candidate.AliasNames)
 	mergeExtensionChannelSpec(&candidate, *desc, spec, false)
-	if verr := checkChannel(candidate.View(caps)); verr != nil {
+	if verr := checkChannel(candidate.View(caps), true); verr != nil {
 		return degrade(proto.ChannelDegradedInvalidSpec, verr.Error())
 	}
 	if verr := checkStoredChannelProxy(candidate); verr != nil {

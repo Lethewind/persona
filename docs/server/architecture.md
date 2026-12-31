@@ -2451,7 +2451,8 @@ stop ([Control-plane evolution](../architecture/control-plane-evolution.md), "Do
 - **The workout uploads** are `assistant/workouts` (#7891): the host side of the phone's report of a finished workout.
   `POST /api/v1/assistant/health/workouts` checks who sends and how much, and hands the report to the claimed Health
   extension without the schedule's lock. The extension checks the report, asks for its one-off task through
-  `host.health.workout.task` (`EnsureClaimedTask`) and keeps its receipt. Before the schedule deletes or prunes such a
+  `host.health.workout.task` (`EnsureClaimedTask`) and keeps its receipt; for an extension before 0.1.22
+  `healthhost/compat_workouts.go` makes the task and names it in the upload. Before the schedule deletes or prunes such a
   task, `KeepReceipt` records the workout in the manager's send ledger (`sent_messages`); when that write fails the
   task stays, and a recorded workout never gets a second task, whatever became of the extension's receipt. The component
   also assembles the strength report's prompt again when the task runs. It holds no state: `s.workouts()` in `health.go`
@@ -3236,6 +3237,12 @@ does not count, so the ratchets measure state, not only files:
   fields form eleven groups. `TestSessionRecordGroups` lets only the file that declares a group write its fields, and
   refuses an exported name that takes or gives a whole record. Tests outside the package make and read records through
   `record/recordtest`, in the stored format.
+
+- **Starting an agent again in its terminal**: `sessionexec/switchflow` owns the one order for a move to another
+  launcher, another CLI or a permission mode no key reaches, and the books of what is under way (`switchflow.Book`,
+  held by the resident process through `resident.Books`). A CLI answers only for itself, through `Source`, `Target`,
+  `Relauncher` and `Restarter`; the root says where a session runs and does what its terminals are asked. When to look
+  again, what may be sent twice and what a failure goes back to change there and nowhere else.
 
 With `CI_BASE_SHA` every count is also held to the merge base. `python3 scripts/ci/lower_baselines.py --only
 node-root,node-globals,node-interface-width,node-interface-escapes` lowers the baselines; nothing raises them.

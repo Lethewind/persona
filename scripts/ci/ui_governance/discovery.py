@@ -14,6 +14,16 @@ CLASSIFICATION = "schema/module-classification.txt"
 # Runtime resolution probes these file extensions in order before any index module.
 SCRIPTS = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs")
 ROOTS = ("web/src/", "apple/", "android/", "harmony/", "desktop/", "browser-extension/")
+# Third-party vendored minified render bundles (e.g. mermaid.min.js, katex.min.js) live under
+# client resource render directories alongside first-party scripts (render.js, preview_pick.js).
+# Keep the exclusion strictly to those render-resource directories and *.min.{js,mjs,cjs} so
+# first-party scripts and application sources under ROOTS remain governed.
+VENDORED_RENDER_BUNDLE = re.compile(
+    r"^(?:android/core/designsystem/src/main/assets/render/"
+    r"|apple/Persona/Resources/Render/"
+    r"|harmony/entry/src/main/resources/rawfile/render/)"
+    r"[^/]+[.]min[.](?:js|mjs|cjs)$"
+)
 TEST = re.compile(r"(?:^|/)(?:__tests__|tests?|androidTest|ohosTest|testdata|fixtures|node_modules|build|e2e|"
                   r"[^/]*Tests)/|(?:[.](?:spec|test)|Tests?)\.[^.]+$", re.I)
 SETTINGS = re.compile(r"^web/src/views/settings(?:-v2)?/|^apple/Persona/Views/Settings/|"
@@ -45,9 +55,16 @@ def system_manifest(path):
     return False
 
 
+def vendored_render_bundle(path):
+    """Third-party minified JS bundles stored in client render resource directories."""
+    return bool(VENDORED_RENDER_BUNDLE.match(path))
+
+
 def production(path):
     if go_ui_host(path):
         return True
+    if vendored_render_bundle(path):
+        return False
     return (path.startswith(ROOTS) and not TEST.search(path) and
             (path.endswith(SCRIPTS + (".swift", ".kt", ".ets", ".html", ".xml")) or
              loom_screen(path) or path == "browser-extension/manifest.json" or system_manifest(path)))

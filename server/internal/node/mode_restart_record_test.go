@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -113,7 +113,7 @@ func TestPickingTheModeItRunsInCancelsAWaitingRestart(t *testing.T) {
 		if e := events()[before]; e.Outcome != proto.ModeRestartDropped || e.Mode != proto.ModeBypass || e.Reason != want.reason {
 			t.Errorf("picking %s while the restart waits reported %+v, want dropped for %s", want.pick, e, want.reason)
 		}
-		if n.switches().restartMode(sidA) != "" {
+		if n.books().Switches().Restarts().Ticket(sidA).Mode() != "" {
 			t.Fatalf("picking %s left the restart waiting", want.pick)
 		}
 	}
@@ -157,17 +157,17 @@ func TestModeRestartOutcomesAreReported(t *testing.T) {
 		if err := pick(t, n, map[string]any{"permission_mode": proto.ModeBypass}); err != nil {
 			t.Fatal(err)
 		}
-		sh := n.switches()
+		sh := n.books().Switches().Restarts()
 		waitFor(t, "the first try settled", func() bool {
-			r := sh.restartTicket(sidA)
+			r := sh.Ticket(sidA)
 			return r.Mode() != "" && !r.Applying()
 		})
-		repick(sh, sidA, time.Now().Add(-claude.ModeRestartMaxAge-time.Minute))
-		n.tryModeRestart(sidA)
+		repick(sh, sidA, time.Now().Add(-switchflow.RestartMaxAge-time.Minute))
+		n.switching().TryRestart(sidA)
 		if e := outcome(t, events, proto.ModeRestartDropped); e.Reason != proto.ModeRestartReasonExpired {
 			t.Errorf("drop reported as %+v", e)
 		}
-		if n.switches().restartMode(sidA) != "" {
+		if n.books().Switches().Restarts().Ticket(sidA).Mode() != "" {
 			t.Error("a pick older than the limit still waits")
 		}
 	})

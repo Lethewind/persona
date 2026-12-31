@@ -33,8 +33,8 @@ func TestManifestLocalizationAndDiagnosticVisibility(t *testing.T) {
 			described++
 		}
 	}
-	if described != 31 || len(m.Contributes.Tools) != 12 {
-		t.Fatalf("expected 31 setting and 12 tool descriptions, got %d and %d", described, len(m.Contributes.Tools))
+	if described != 39 || len(m.Contributes.Tools) != 12 {
+		t.Fatalf("expected 39 setting and 12 tool descriptions, got %d and %d", described, len(m.Contributes.Tools))
 	}
 	for _, lang := range []string{"en", "zh-Hans", "ja"} {
 		raw, err := os.ReadFile(filepath.Join("l10n", lang+".json"))

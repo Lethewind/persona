@@ -157,13 +157,8 @@ type fixture struct {
 	task  schedule.Task
 }
 
-func newFixture(t *testing.T, store *quietStore, row proto.Session) *fixture {
+func newFixtureWith(t *testing.T, store *quietStore, row proto.Session, beforeInit func(*quietStore, *proto.Session)) *fixture {
 	t.Helper()
-	hub := &quietHub{sessions: map[string][]proto.Session{testMachine: {row}}}
-	svc := assistant.New(assistant.Options{
-		Hub: hub, Devices: &quietDevices{hub: hub}, Store: func() assistant.Store { return store }, Modules: []modapi.Module{},
-	})
-	t.Cleanup(svc.Close)
 	if err := store.PutSetting(context.Background(), "assistant", map[string]any{
 		"main": "main-chat", "machine_id": testMachine,
 	}); err != nil {
@@ -174,6 +169,14 @@ func newFixture(t *testing.T, store *quietStore, row proto.Session) *fixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if beforeInit != nil {
+		beforeInit(store, &row)
+	}
+	hub := &quietHub{sessions: map[string][]proto.Session{testMachine: {row}}}
+	svc := assistant.New(assistant.Options{
+		Hub: hub, Devices: &quietDevices{hub: hub}, Store: func() assistant.Store { return store }, Modules: []modapi.Module{},
+	})
+	t.Cleanup(svc.Close)
 	task := schedule.Task{ID: testTask, Title: "CI", Prompt: "Check CI", Repeat: schedule.RepeatInterval,
 		EveryMinutes: 30, Enabled: true, FreshEachRun: true, QuietOK: true,
 		RunMachineID: testMachine, RunSessionID: testSession}
@@ -189,6 +192,10 @@ func newFixture(t *testing.T, store *quietStore, row proto.Session) *fixture {
 		t.Fatalf("initialize schedule: %d %s", rec.Code, rec.Body.String())
 	}
 	return &fixture{svc: svc, hub: hub, store: store, task: task}
+}
+
+func newFixture(t *testing.T, store *quietStore, row proto.Session) *fixture {
+	return newFixtureWith(t, store, row, nil)
 }
 
 func quietRow() proto.Session {
@@ -292,9 +299,7 @@ func TestQuietArchiveSafetyAndReopenIntegration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			row := quietRow()
 			st := newQuietStore()
-			f := newFixture(t, st, row)
-			tc.edit(st, &row)
-			f.hub.set(row)
+			f := newFixtureWith(t, st, row, tc.edit)
 			run := f.recordRun(t, f.task, f.quietRun())
 			changed, err := f.schedule(t).SettleVerifiedQuietRun(run, f.task, "All clear", testMachine, quietRow())
 			if err != nil || changed || f.archived(t) {

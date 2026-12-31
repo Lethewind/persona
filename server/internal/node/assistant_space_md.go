@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/spacedoc/spacedocadapt"
 )
 
@@ -37,7 +38,7 @@ func (n *Node) assistantSpaceMD(_ context.Context, c assistantwire.SpaceMDCall) 
 	if c.Dir == "" || strings.Contains(c.Dir, "..") {
 		return assistantwire.SpaceMD{}, errors.New("bad assistant.space_md params")
 	}
-	dir, err := n.preparedDir(c.Dir)
+	dir, err := assistantguest.PreparedDir(n.dir, n.home, c.Dir)
 	if err != nil {
 		return assistantwire.SpaceMD{}, err
 	}

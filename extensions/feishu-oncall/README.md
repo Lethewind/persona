@@ -73,3 +73,26 @@ The optional owner-mention watcher is off by default. It requires Python 3.11 or
 ## Local verification
 
 From the repository root, run `go -C extensions/feishu-oncall test -race -count=1 ./...` and `bash scripts/extensions/package.sh feishu-oncall`. Tests use synthetic messages, temporary databases and local fake readers. They do not verify live Feishu permissions.
+
+## Checking setup and routing investigations
+
+For responders setting up a test group, start with the bot profile, application ID, allowed groups and test group. The test group controls the check only. Set the allowed groups too. Open **Run diagnostics** next to **Refresh**. It reads the selected group's visibility, membership and one page of message history without retaining the response. It never sends a card, invites a bot, starts an investigation or writes a test archive. Retry failed checks after changing permissions. Reader visibility does not prove access to a data source.
+
+Under **Advanced**, optionally select **one** Linux or macOS computer with Persona Link for evidence. This installs the same extension's reader program there with your user permissions. Use only trusted executables with read-only credentials. Configure absolute reader paths on the selected computer. The main Agent can still answer from existing evidence or delegate analysis. With a selection, both evidence modes use only the scoped diagnostic tool. Ordinary permission mode is incompatible with pinning. The reader receives a source and identifier, never chat history or an executable supplied by a caller.
+
+A pending dispatch waits for that computer and resumes with the same run ID after reconnection. The case page allows a retry, cancellation or an explicit move after selecting another computer. Once dispatched, an interrupted query must be retried on the same computer. The diagnostic RPC enforces the destination. For delegated analysis, the supervisor selects the actual machine in Persona and supplies its ID when binding the session. This checks the reported ID and does not independently attest where an external runtime ran.
+
+## Exporting reviewed rounds
+
+1. Create a dedicated private directory (mode 0700) on the hub machine. Both extensions must already have access, with write access only needed by Feishu On-Call. An isolated sandbox can prevent sharing. Keep the sandbox enabled and leave export off if the directory is unavailable.
+2. Set **Trace handoff directory** to its absolute path and **Groups to export** to the exact test group ID. Set the same case store directory and group ID in Trace Collector. A blank export list disables new exports. The normal group exclusions still apply.
+3. Finish a case round, then check the case page. Each eligible completed or failed run queues one folder under `cases/`. The final rename is atomic. Only the trigger tied to that run, reviewed outcome, tool summaries, timing and case identifiers are eligible. There is no transcript, attachment or raw command output. Treat this private copy as sensitive. The collector performs a second group check and credential redaction before archiving.
+4. Preview and approve the first archive in Trace Collector. The export state tracks local handoff. Only the collector has destination receipts. Pending exports retry after restart. A failed or expired export can be requested again. Local copies expire after 14 days while this directory remains active. When retiring a directory or disabling the extension, remove any remaining private copies under your own retention policy.
+
+## Watching owner membership changes
+
+This optional workflow needs an existing listener bot already in the relevant groups. Subscribe its CLI profile to [users joining a group](https://open.feishu.cn/document/server-docs/group/chat-member/event/added) and grant group member read access. A bot outside the group cannot receive that event. Without a listener, invite the diagnostic bot manually.
+
+- Set the listener profile, your Union ID, exact group IDs and trusted operator Union IDs. Authorize your own default user CLI profile for identity verification, group and bot listing and inviting the diagnostic app. The listener, owner and diagnostic app must see matching identities. The event supplies an operator, which may differ from an original inviter.
+- Start with `observe` and inspect **My group joins** in the existing policy tab. Switch to `confirm` for individual confirmations or explicitly choose `auto` for those groups and operators only. The default is `off`. Existing exclusions, group size limits, external visibility and missing identities take precedence.
+- Invitations recheck the owner and group, check bot presence and verify the result as the bot. A lost acknowledgement permits verification only. No case is created from the invitation. Sending messages and archiving remain separate permissions.

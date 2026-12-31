@@ -530,6 +530,9 @@ func (a *extensionApp) renderHome(_ context.Context, r *ext.UIRequest) (*wire.Vi
 		return &wire.View{Title: uiText(r, "诊断助手 · 告警"), State: ext.EncodeState(s), Sections: sections}, nil
 	}
 	if s.Tab == "policy" {
+		if bot != nil && bot.cfg.watchJoins() {
+			sections = append(sections, bot.joinSection(r))
+		}
 		sections = append(sections, a.renderPolicySections(r)...)
 		return &wire.View{
 			Title:    fmt.Sprintf(uiText(r, "%s · 策略与倾向"), nonEmpty(a.name, uiText(r, "诊断助手"))),
@@ -548,6 +551,11 @@ func (a *extensionApp) renderHome(_ context.Context, r *ext.UIRequest) (*wire.Vi
 	}
 	sections = append(sections, a.renderCasesSection(r, cases, casesErr))
 	sections = append(sections, a.renderOpsSection(r, health))
+	if bot != nil {
+		if checks := bot.checks.section(r); len(checks.Items) > 0 {
+			sections = append(sections, checks)
+		}
+	}
 
 	v := &wire.View{
 		Title:    fmt.Sprintf(uiText(r, "%s · 活跃 %d / 需改码 %d"), nonEmpty(a.name, uiText(r, "诊断助手")), activeCount, codeChangeCount),
@@ -918,6 +926,7 @@ func (a *extensionApp) renderOpsSection(r *ext.UIRequest, health *oncallHealth) 
 		Title:  uiText(r, "刷新状态"),
 		Action: &wire.Action{ID: "refresh"},
 	})
+	items = append(items, wire.Component{Type: wire.ComponentButton, Title: uiText(r, "一键诊断"), Action: &wire.Action{ID: "setup_check"}})
 	return wire.Section{Title: uiText(r, "运行与隔离边界"), Items: items}
 }
 
@@ -973,6 +982,11 @@ func (a *extensionApp) renderCaseDetail(r *ext.UIRequest, s uiState, detail *onc
 		sections = append(sections, wire.Section{Title: uiText(r, "核心结论"), Items: concl})
 	}
 
+	if bot := a.currentBot(); bot != nil {
+		if rounds := bot.roundSection(r, detail); len(rounds.Items) > 0 {
+			sections = append(sections, rounds)
+		}
+	}
 	statusBtns := []wire.Component{}
 	if c.Status != "verified" {
 		statusBtns = append(statusBtns, wire.Component{
@@ -1007,6 +1021,12 @@ func (a *extensionApp) renderCaseDetail(r *ext.UIRequest, s uiState, detail *onc
 		runRows := make([]wire.Component, 0, len(detail.Runs))
 		for _, run := range detail.Runs {
 			tone := wire.ToneNeutral
+			badge := run.Status
+			if bot := a.currentBot(); bot != nil && bot.store != nil {
+				if route, e := bot.store.route(run.ID); e == nil && route.waiting {
+					badge = uiText(r, "等待排障机")
+				}
+			}
 			switch run.Status {
 			case "completed":
 				tone = wire.TonePositive
@@ -1020,7 +1040,7 @@ func (a *extensionApp) renderCaseDetail(r *ext.UIRequest, s uiState, detail *onc
 				Icon:     rowIcon(r, "clock"),
 				Title:    fmt.Sprintf("%s · %s（%.1fs）", fmtTs(run.StartedAt), nonEmpty(run.SenderName, uiText(r, "触发")), float64(run.DurationMs)/1000.0),
 				Subtitle: truncRunes(fmt.Sprintf(uiText(r, "模型：%s ｜ %s"), nonEmpty(run.Model, "-"), nonEmpty(run.Error, run.OutputText)), 150),
-				Badge:    &wire.Badge{Text: run.Status, Tone: tone},
+				Badge:    &wire.Badge{Text: badge, Tone: tone},
 			})
 		}
 		sections = append(sections, wire.Section{Title: fmt.Sprintf(uiText(r, "排查运行记录（%d）"), len(runRows)), Items: runRows})
@@ -1070,6 +1090,15 @@ func (a *extensionApp) handleHomeAction(ctx context.Context, r *ext.UIRequest) (
 		s.Q = strings.TrimSpace(r.Values["q"])
 	case r.Action == "back":
 		s.Open = ""
+	case bot != nil && (r.Action == "setup_check" || r.Action == "setup_retry"):
+		bot.startChecks(r.Action == "setup_retry")
+	case bot != nil && strings.HasPrefix(r.Action, "join:"):
+		bot.processJoin(ctx, strings.TrimPrefix(r.Action, "join:"), true)
+	case bot != nil && s.Open != "" && strings.HasPrefix(r.Action, "round:"):
+		op, id, _ := strings.Cut(strings.TrimPrefix(r.Action, "round:"), ":")
+		if err := bot.controlRound(ctx, s.Open, id, op); err != nil {
+			s.Notice = uiText(r, "操作未完成，请检查当前轮次和配置。")
+		}
 	case r.Action == "refresh":
 		s.Notice = uiText(r, "已刷新诊断助手实时状态。")
 		go a.notifyChanged()

@@ -583,6 +583,8 @@ type ChannelConfig struct {
 	Auth string `json:"auth,omitempty"`
 	// Proxy is the HTTP(S) proxy for the gateway.
 	Proxy string `json:"proxy,omitempty"`
+	// ProxyMasked says Proxy is a host-only projection of a stored credentialed historical proxy.
+	ProxyMasked bool `json:"proxy_masked,omitempty"`
 	// NoProxy is NO_PROXY for the gateway.
 	NoProxy string `json:"no_proxy,omitempty"`
 	// Share is its device scope: "all", "selected" or "none".

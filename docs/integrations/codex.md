@@ -1111,7 +1111,7 @@ New terminal Agent starts have a separate `speed` contract for Codex Fast / Ultr
 
 ## `config.toml` model validation and local defaults (#18753)
 
-When reading `$CODEX_HOME/config.toml`, a manually edited `model` value that fails `proto.ValidModelID` (for example a display name containing spaces) is never passed to `codex -m` and does not overwrite `$CODEX_HOME/config.toml` on read (`server/internal/node/codexconfig.go`):
+When reading `$CODEX_HOME/config.toml`, a manually edited `model` value that fails `proto.ValidModelID` (for example a display name containing spaces) is never passed to `codex -m` and does not overwrite `$CODEX_HOME/config.toml` on read (`server/internal/node/agentexec/codex/codexhome/settings.go`):
 
 - **Catalog matching and fallback**: the node reconciles `$CODEX_HOME/config.toml` against `$CODEX_HOME/models_cache.json`. When `model` fails `proto.ValidModelID`, it resolves `suggested_model` by matching normalized display names (or slugified fallbacks) against discovered slugs, sets `ignored_model`, emits an actionable `warning` (with `warning_target: "agent:codex"`) on `local_default`, and falls back to the catalog's default model rather than passing an invalid model string to the CLI.
 - **Validated settings writes**: `GET /api/v1/machines/{mid}/codex-settings` populates `model` options from the local Codex home catalog (`models_cache.json`), and `PUT /api/v1/machines/{mid}/codex-settings` rejects display names or invalid slugs (suggesting the matching slug when found) before writing `config.toml`.

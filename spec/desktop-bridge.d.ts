@@ -216,6 +216,39 @@ export interface DesktopTerminalLocalFrame {
   data: string;
 }
 
+/** One loopback port tunnel request: an owned machine and the TCP port on it. Never a URL or credential. */
+export interface DesktopPortTunnelRequest {
+  readonly machineId: string;
+  readonly port: number;
+}
+
+/** Why a loopback port tunnel was not opened. No credential, signed URL or target URL is included. */
+export type DesktopPortTunnelError = "invalid" | "denied" | "unavailable" | "limit" | "failed";
+
+/**
+ * Result of opening a loopback port tunnel. `localPort` listens on 127.0.0.1 only. `reused` is false only for the
+ * call that created the listener; older shells omit it, so the web treats an absent value as shared.
+ */
+export type DesktopPortTunnelResult =
+  | { readonly ok: true; readonly localPort: number; readonly reused?: boolean }
+  | { readonly ok: false; readonly reason: DesktopPortTunnelError };
+
+/**
+ * Desktop automatic loopback port tunnel (cross-machine link routing PR3): forwards one 127.0.0.1 ephemeral port to
+ * an owned machine's allowed port through the Hub port stream (`ports/{port}/connect` + `port.dial`). Additive and
+ * optional; older shells omit it and the web falls back to the in-app remote browser preview.
+ */
+export interface DesktopPortTunnel {
+  open(request: DesktopPortTunnelRequest): Promise<DesktopPortTunnelResult>;
+  /** Stops the tunnel for this machine and port; repeated calls have no effect. */
+  close(request: DesktopPortTunnelRequest): Promise<void>;
+  /**
+   * Stops the tunnel only when this open never got shared: no other caller reused it, no active local TCP connection
+   * holds it and no reuse refresh is in flight. Optional so the web keeps working with older shells.
+   */
+  closeIfUnused?(request: DesktopPortTunnelRequest): Promise<void>;
+}
+
 export interface DesktopTerminalLocal {
   /** Reserves a Node socket. Use the nonce and machine ID for the existing Hub terminal authorization. */
   prepare(target: DesktopTerminalLocalTarget): Promise<
@@ -395,6 +428,8 @@ export interface DesktopBridge {
    * renderer falls back automatically to Lane 2A.
    */
   readonly htmlSandbox?: DesktopHtmlSandbox;
+  /** Automatic loopback port tunnel to another owned machine's allowed port. Absent in older shells. */
+  readonly portTunnel?: DesktopPortTunnel;
   /** Read-only terminal output for a local Node. Available on macOS shells that support the bridge. */
   readonly terminalLocal?: DesktopTerminalLocal;
 }

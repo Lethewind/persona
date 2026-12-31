@@ -158,9 +158,15 @@ func (s *Settings) SetPolicy(policy string, watch **bool) {
 }
 
 // SetDefaultMode saves the mode of an older client. With a tier set it is a tier change, and reaching full access that
-// way needs confirmed.
+// way needs confirmed. Without a tier, a legacy autonomous policy already resolves to full access; otherwise a new
+// escalation to full access needs the owner's confirmation. A stored full-access value (an old archive included) can
+// be saved again unchanged, and the mode-only write never derives orchestration or auto-approval fields.
 func (s *Settings) SetDefaultMode(mode string, confirmed bool, watch **bool) error {
 	if s.v.PermissionTier == "" {
+		if dispatchcap.RequiresOwnerConfirmation(dispatchcap.NormalizePermissionTier(mode)) &&
+			!s.Autonomous() && !s.storedModeIsFullAccess() && !confirmed {
+			return ErrConfirmRequired
+		}
 		s.v.DefaultPermissionMode = mode
 		return nil
 	}
@@ -170,6 +176,12 @@ func (s *Settings) SetDefaultMode(mode string, confirmed bool, watch **bool) err
 	}
 	s.SetTier(tier, watch)
 	return nil
+}
+
+// storedModeIsFullAccess reports whether the persisted default mode already represents full access, so re-saving the
+// same legacy value is not a new escalation.
+func (s Settings) storedModeIsFullAccess() bool {
+	return dispatchcap.NormalizePermissionTier(s.v.DefaultPermissionMode) == dispatchcap.TierFullAccess
 }
 
 // Patch applies what a settings request sends; nil is not sent. A tier decides alone. confirmed is the owner's

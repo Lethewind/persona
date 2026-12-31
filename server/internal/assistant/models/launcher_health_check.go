@@ -499,7 +499,7 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 					continue
 				}
 				if len(dropped) > 0 {
-					r.Endpoints = kept
+					r.replaceEndpoints(kept)
 					if len(r.TransientMisses) > 0 {
 						r.TransientMisses = maps.Clone(r.TransientMisses)
 					}

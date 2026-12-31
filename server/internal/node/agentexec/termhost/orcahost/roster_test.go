@@ -276,7 +276,11 @@ type changedLocal struct {
 	told *int
 }
 
-func (l changedLocal) BotsChanged() { *l.told++ }
+func (l changedLocal) BotsChanged(ofBots map[string]proto.BotRef) {
+	if ofBots == nil {
+		*l.told++
+	}
+}
 
 // The manager is told when a row would say something else: another state, another Home Chat session, other words once the
 // bot rests, another chat of its opened or closed. Not for a refresh with nothing new, nor for every line a bot at work writes. A bot that comes to rest has

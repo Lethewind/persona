@@ -32,6 +32,7 @@ export interface RpgRoleStatusBadge {
   awaiting?: boolean;
   finished?: boolean;
   waiting?: boolean;
+  background?: boolean;
   title?: string;
 }
 
@@ -43,6 +44,7 @@ export function RpgRoleIcon({
   decorative = false,
   slot: framed = false,
   orbit = false,
+  orbitBackground = false,
   status,
 }: {
   role: RoleIconId;
@@ -53,6 +55,8 @@ export function RpgRoleIcon({
   /** Wrap in a 20×20 centered slot with optional concentric working orbit and compact corner status badge. */
   slot?: boolean;
   orbit?: boolean;
+  /** Render the concentric orbit as a calm neutral breathing ring for background-only work. */
+  orbitBackground?: boolean;
   status?: RpgRoleStatusBadge;
 }) {
   const roleSlot = normalizeRoleSlot(role);
@@ -85,7 +89,7 @@ export function RpgRoleIcon({
   return (
     <span className="relative inline-flex size-5 shrink-0 items-center justify-center">
       {img}
-      {orbit && <PersonaProgressOrbit shape="tile" size={size <= 18 ? 22 : 24} />}
+      {orbit && <PersonaProgressOrbit shape="tile" size={size <= 18 ? 22 : 24} background={orbitBackground} />}
       {status?.result ? (
         <span className="absolute -bottom-0.5 -right-0.5 flex rounded-full bg-canvas p-px">
           <span data-unseen-result="" role="img" aria-label={resultLabel} title={resultLabel} className="inline-flex shrink-0 text-[var(--status-unread)]">
@@ -94,7 +98,7 @@ export function RpgRoleIcon({
         </span>
       ) : status?.state ? (
         <span className="absolute -bottom-0.5 -right-0.5 flex rounded-full bg-canvas p-px">
-          <StatusMark state={status.state} size="sm" awaiting={status.awaiting} finished={status.finished} waiting={status.waiting} title={status.title} />
+          <StatusMark state={status.state} size="sm" awaiting={status.awaiting} finished={status.finished} waiting={status.waiting} background={status.background} title={status.title} />
         </span>
       ) : null}
     </span>

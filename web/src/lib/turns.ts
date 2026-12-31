@@ -1694,6 +1694,8 @@ export interface ChatLinesOptions {
   /** The model the conversation was last asked to run (Session.requested_model): which model its latest replies were
    *  picked to run on, for their footers (markReplyModels, #26534). */
   asked?: string;
+  /** Other IDs on the current launcher's catalog row for `asked`, never a future pick. */
+  askedAliases?: readonly string[];
   /** The live engine, used only in the latest engine stretch when showing reply model details. */
   replyModelAgent?: string;
   /** The live session's fallback record can corroborate the newest reply if its model matches the fallback target. */
@@ -2260,6 +2262,92 @@ export function foldAPIErrors(lines: ChatLine[]): ChatLine[] {
   return out;
 }
 
+function nonEmptyTurnId(item?: Pick<Item, "turn_id">): string | undefined {
+  const id = item?.turn_id?.trim();
+  return id ? id : undefined;
+}
+
+function segmentTurnId(seg: Segment): string | undefined {
+  for (const it of seg.user?.rawInput ?? []) {
+    const id = nonEmptyTurnId(it);
+    if (id) return id;
+  }
+  return nonEmptyTurnId(seg.answer);
+}
+
+function lineHasTurnId(line: ChatLine, turnId: string): boolean {
+  switch (line.kind) {
+    case "supervision":
+      return line.lines.some((child) => lineHasTurnId(child, turnId));
+    case "segment":
+      return (line.seg.user?.rawInput?.some((it) => nonEmptyTurnId(it) === turnId) ?? false) ||
+        line.seg.steps.some((st) => st.kind === "tool"
+          ? nonEmptyTurnId(st.use) === turnId || nonEmptyTurnId(st.result) === turnId
+          : nonEmptyTurnId(st.item) === turnId) ||
+        nonEmptyTurnId(line.seg.answer) === turnId;
+    case "recaps":
+      return line.items.some((it) => nonEmptyTurnId(it) === turnId);
+    default:
+      return nonEmptyTurnId(line.item) === turnId;
+  }
+}
+
+function isTrailingRefusalNotice(line: ChatLine): line is Extract<ChatLine, { kind: "notice" }> {
+  return line.kind === "notice" && Boolean(line.item.model_refusal);
+}
+
+function sameErrorInfo(existing: APIErrorInfo, incoming: APIErrorInfo): boolean {
+  if (errorSignature(existing) === errorSignature(incoming)) return true;
+  if (existing.code && incoming.code && existing.code === incoming.code) return true;
+  const a = existing.raw.trim().replace(/^api error:\s*/i, "");
+  const b = incoming.raw.trim().replace(/^api error:\s*/i, "");
+  return Boolean(a && b && a === b);
+}
+
+type TrailingTerminal = {
+  line: Extract<ChatLine, { kind: "apiError" }> | Extract<ChatLine, { kind: "notice" }>;
+  /** True when at least one trailing refusal notice lacked an explicit turn_id linking it to `line`. */
+  unlinkedTrailingRefusal: boolean;
+};
+
+function trailingTurnTerminal(lines: readonly ChatLine[]): TrailingTerminal | undefined {
+  if (!lines.length) return undefined;
+  let i = lines.length - 1;
+  const trailingNotices: Extract<ChatLine, { kind: "notice" }>[] = [];
+  while (i >= 0 && isTrailingRefusalNotice(lines[i])) {
+    trailingNotices.push(lines[i] as Extract<ChatLine, { kind: "notice" }>);
+    i--;
+  }
+  if (i < 0) return undefined;
+  const candidate = lines[i];
+  const isError = candidate.kind === "apiError";
+  const isInterrupt = candidate.kind === "notice" && isInterruptNotice(candidate.item);
+  if (!isError && !isInterrupt) return undefined;
+  if (!trailingNotices.length) return { line: candidate, unlinkedTrailingRefusal: false };
+
+  const prev = i > 0 ? lines[i - 1] : undefined;
+  const candTurnId = nonEmptyTurnId(candidate.item) ?? (prev?.kind === "segment" ? segmentTurnId(prev.seg) : undefined);
+  let unlinkedTrailingRefusal = false;
+  for (const notice of trailingNotices) {
+    const noticeTurnId = nonEmptyTurnId(notice.item);
+    if (noticeTurnId) {
+      if (candTurnId && noticeTurnId === candTurnId) continue;
+      // A refusal notice carrying an earlier turn's id arrived late after this turn's terminal line;
+      // it belongs to that earlier turn rather than opening a separate newer request.
+      if (lines.slice(0, i).some((line) => lineHasTurnId(line, noticeTurnId))) continue;
+      return undefined;
+    }
+    unlinkedTrailingRefusal = true;
+  }
+  return { line: candidate, unlinkedTrailingRefusal };
+}
+
+/** The active apiError closing the latest turn, looking past trailing model_refusal notices from the same turn. */
+export function trailingTurnError(lines: readonly ChatLine[]): Extract<ChatLine, { kind: "apiError" }> | undefined {
+  const terminal = trailingTurnTerminal(lines);
+  return terminal?.line.kind === "apiError" ? terminal.line : undefined;
+}
+
 /** Appends a synthetic apiError line from session.turn_error when the transcript lacks a trailing error/interrupt line,
  *  clearing emptyResponse on the preceding segment so a failed turn does not collapse into "No response returned". */
 export function withSessionTurnError(
@@ -2270,7 +2358,8 @@ export function withSessionTurnError(
   const raw = session.turn_error?.trim();
   if (!raw || session.turn_error_kind === "stopped" || session.turn_error_kind === "user_stopped") return lines;
   const last = lines[lines.length - 1];
-  if (last.kind === "apiError" || (last.kind === "notice" && isInterruptNotice(last.item))) return lines;
+  const terminal = trailingTurnTerminal(lines);
+  if (terminal && !terminal.unlinkedTrailingRefusal) return lines;
   if (isSilentFinishTailNoise(raw) && hasCompletedSilentFinishLine(last)) return lines;
   const kind = session.turn_error_kind;
   const code = session.turn_error_code;
@@ -2278,6 +2367,10 @@ export function withSessionTurnError(
     ? { raw, code, transient: false, reason: t("lib-api-errors.context_stalled") }
     : parseAPIError(raw) ?? parseRetryAPIError(raw);
   if (!parsed) return lines;
+  if (terminal?.unlinkedTrailingRefusal) {
+    if (terminal.line.kind === "notice") return lines;
+    if (sameErrorInfo(terminal.line.info, parsed)) return lines;
+  }
   let transient = parsed.transient;
   if (kind === "unrecoverable" || kind === "user" || code === "compaction_sealed" || code === MEDIA_BUDGET_CODE || code === IMAGE_LIMIT_CODE || code === CONTEXT_TOO_LONG_CODE) {
     transient = false;

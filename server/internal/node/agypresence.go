@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -379,11 +380,11 @@ func (n *Node) agyOpenCall(method, id string) (pane string, a host.Agent, held b
 // a token the node can read (agyoutside.go); nothing else may drive it from the companion, so the rest is refused.
 func (n *Node) agyHeldCall(ctx context.Context, method, id, pane string, a host.Agent, params json.RawMessage, msg paneMessage) (any, error) {
 	if method == "session.send" {
-		if isGuest, isRoom, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+		if isGuest, isRoom, _, _, _ := n.guests(nil).Resolve(id, ""); isGuest {
 			if isRoom {
-				return nil, errRoomRecord
+				return nil, assistantguest.ErrRoomRecord
 			}
-			return nil, errGuestAgent
+			return nil, assistantguest.ErrAgent
 		}
 	}
 	if pane != "" && (method == "session.send" || method == "session.interrupt") {

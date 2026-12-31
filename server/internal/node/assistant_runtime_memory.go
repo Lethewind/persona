@@ -79,11 +79,11 @@ func (d w123MemoryDeps) OriginInbox(session string) bool {
 }
 
 func (d w123MemoryDeps) IsVisitor(session string) bool {
-	return d.n.isVisitorSession(session)
+	return d.n.sessionFlags().Visitor(session)
 }
 
 func (d w123MemoryDeps) IsGuest(session string) bool {
-	isGuest, _, _, _, _ := d.n.guestSessionInfo(session, "")
+	isGuest, _, _, _, _ := d.n.guests(nil).Resolve(session, "")
 	return isGuest
 }
 
@@ -137,8 +137,8 @@ func (h memoryHost) Logf(format string, args ...any) {
 func (h memoryHost) OneMemory(cwd string) bool { return nodeassistant.OneMemory(cwd) }
 
 func (h memoryHost) ConversationBlocked(id, cwd string) bool {
-	isGuest, _, _, _, _ := h.n.guestSessionInfo(id, cwd)
-	return isGuest || h.n.assistantOrigin(id) == originInbox || h.n.isVisitorSession(id) ||
+	isGuest, _, _, _, _ := h.n.guests(nil).Resolve(id, cwd)
+	return isGuest || h.n.assistantOrigin(id) == originInbox || h.n.sessionFlags().Visitor(id) ||
 		h.n.localMemoryOff(context.Background(), cwd)
 }
 

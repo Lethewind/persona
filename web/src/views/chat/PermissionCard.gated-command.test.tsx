@@ -130,6 +130,7 @@ describe("gated command permission card", () => {
       ...base,
       tool_name: "Lark",
       outward_write: true,
+      message_preview: { body: "Review script output" },
       tool_input: { command: "python3 review.py lark-cli", description: claim },
       gated_command: { risk: "unknown", script: true, references: ["lark-cli"], line_count: 1 },
     }} />));

@@ -6,8 +6,25 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestUndecidedTaskApprovalKeepsItsInAppEscalation(t *testing.T) {
+	var book Book
+	approval := permission("approval")
+	put(&book, approval)
+	book.RouteAsk(approval, "task", NewLadder("mac", nil, []string{"reviewer"}), start)
+	wake := NewWake(approval.ID, "reviewer", approval.CreatedAt, start, true)
+	now := start.Add(time.Minute)
+	end, move, _ := book.EndWakeUndecided(wake, 2, now, i18n.En)
+	if end != WakeReleased || move.Ix.Delegating || move.Ix.Delegate != nil {
+		t.Fatalf("release = %v, approval = %+v", end, move.Ix)
+	}
+	if escalation, ok := book.EscalationOf(approval.ID, "", now); !ok || !escalation.InApp() {
+		t.Fatal("missing in-app escalation")
+	}
+}
 
 func TestStandaloneHoldPausesWhileReviewerWorking(t *testing.T) {
 	const (
@@ -170,8 +187,8 @@ func TestStandaloneHoldPausesWhileReviewerWorking(t *testing.T) {
 		working := &sessionList{state: map[string]string{"rev": stateWorking}}
 		dead := func(id string) bool { return id == "rev" }
 
-		out := b.AdvanceOverdue(start.Add(time.Minute), holds, working, dead, "unreachable", anyone)
-		if len(out.Shown) != 1 || out.Shown[0].ID != ix.ID {
+		out := b.AdvanceOverdue(start.Add(time.Minute), holds, working, dead, i18n.En, anyone)
+		if len(out.Shown) != 1 || out.Shown[0].ID != ix.ID || out.Shown[0].Delegate == nil || out.Shown[0].Delegate.Reason != i18n.T(i18n.En, "assistant-supervisors.unreachable") {
 			t.Fatalf("dead reviewer not released immediately: Shown = %+v", out.Shown)
 		}
 	})

@@ -417,8 +417,8 @@ it('does not send an extra request when crossing the cold-start window boundary 
 
   const file = join(dir, 'native.log')
   writeFileSync(file, `random port at ${server.address().port} for HTTP\n`)
-  // Cold-start window expires during the first backoff sleep (remaining ~25ms < backoff 200ms).
-  const client = new AgyAcpClient({ nativeColdAuthBackoffMs: [200, 200], nativeColdAuthWindowMs: 30 })
+  // Cold-start window expires during the first backoff sleep (remaining ~55ms < backoff 400ms).
+  const client = new AgyAcpClient({ nativeColdAuthBackoffMs: [400, 400], nativeColdAuthWindowMs: 60 })
   client.ensureStarted = async () => {}
   client.proc = {}
   client.startedAt = Date.now()

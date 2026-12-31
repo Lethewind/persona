@@ -116,27 +116,17 @@ func TestCodexNativeQueueSurvivesUnavailableHomeAndRefresh(t *testing.T) {
 	queued := []string{"Keep queued across reload"}
 	read(queued)
 
-	n.codices.index.mu.Lock()
-	if n.codices.index.probes == nil {
-		n.codices.index.probes = map[string]*codexHomeRun{}
-	}
-	n.codices.index.probes[home] = &codexHomeRun{started: time.Now().Add(-time.Minute), done: make(chan struct{})}
-	n.codices.index.mu.Unlock()
-	t.Cleanup(func() {
-		n.codices.index.mu.Lock()
-		delete(n.codices.index.probes, home)
-		n.codices.index.mu.Unlock()
-	})
+	probeEntered, releaseProbe := blockHomeProbe(n.codices.index, home)
+	<-probeEntered
+	t.Cleanup(releaseProbe)
 	unavailable = true
 	read(queued)
 	read(queued)
 
 	write("DELETE FROM queued_items WHERE id='pending'")
 	read(queued)
-	n.codices.index.mu.Lock()
-	delete(n.codices.index.probes, home)
-	n.codices.index.homes[home].fresh = time.Time{}
-	n.codices.index.mu.Unlock()
+	releaseProbe()
+	n.codices.index.Invalidate(home)
 	unavailable = false
 	read(nil)
 

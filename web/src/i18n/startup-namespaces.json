@@ -99,6 +99,7 @@
   "!sidebar.derived_open",
   "!sidebar.derived_running",
   "!sidebar.disconnect",
+  "!sidebar.disconnect_app",
   "!sidebar.group_by",
   "!sidebar.group_name",
   "!sidebar.include_dispatched",

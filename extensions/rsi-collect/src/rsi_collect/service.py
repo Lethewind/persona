@@ -1,7 +1,11 @@
 """Schedule collection and verify redaction before staging or archiving."""
 
 from datetime import datetime, timedelta, timezone
+from contextlib import closing
 import hashlib
+import os
+import shutil
+import sqlite3
 import json
 from pathlib import Path
 import re
@@ -35,6 +39,7 @@ def validate(config):
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", config["domain"])
             or config["schedule"] not in SCHEDULES
             or type(config["lookback_days"]) is not int or not 1 <= config["lookback_days"] <= 365
+            or type(config.get("oncall_auto", False)) is not bool
             or type(config["enable_larkx"]) is not bool
             or not isinstance(config["chat_ids"], list)
             or not all(isinstance(chat, str) and chat and chat == chat.strip() for chat in config["chat_ids"])):
@@ -53,6 +58,9 @@ def stage(raw, domain):
     clean = scrub(raw)
     clean["chat_id"] = digest(raw["chat_id"])
     clean["event_id"] = digest(raw["event_id"])
+    if raw["source"] == "feishu-oncall":
+        for name in ("case_id", "issue_id", "run_id"):
+            clean[name] = digest(raw[name])
     messages, actions = clean.pop("messages"), clean.pop("actions")
     meta = {**clean, "redaction": RULES_VERSION,
             "message_count": len(messages), "action_count": len(actions)}
@@ -70,6 +78,11 @@ class Service:
     def __init__(self, config, log):
         validate(config)
         self.config = config
+        self.immediate = bool(config.get("oncall_auto") and config["case_store_dir"]
+                              and config["schedule"] != "manual")
+        data = os.environ.get("PERSONA_EXTENSION_DATA")
+        self.receipts = Path(data) / "oncall-receipts.db" if data else None
+        self.destination = digest(encoded([config["target"], config["bucket_uploader"]]))
         self.transport = configured_transport(config["target"], config["bucket_uploader"])
         self.log = log
         self.last_sync = None
@@ -98,12 +111,17 @@ class Service:
         self.stop.set()
 
     def schedule(self):
+        due = next_run(self.config["schedule"], datetime.now(timezone.utc))
         while True:
-            now = datetime.now(timezone.utc)
-            due = next_run(self.config["schedule"], now)
-            if self.stop.wait((due - now).total_seconds()) or self.stop.is_set():
+            delay = max(0, (due - datetime.now(timezone.utc)).total_seconds())
+            if self.stop.wait(min(delay, 60) if self.immediate else delay) or self.stop.is_set():
                 return
             try:
+                now = datetime.now(timezone.utc)
+                if self.immediate and now < due:
+                    self.run(publish=True, rounds_only=True)
+                    continue
+                due = next_run(self.config["schedule"], now)
                 self.run(publish=True)
             except RpcError:
                 self.log("Scheduled archive did not complete. Check the collector settings and destination.")
@@ -120,7 +138,19 @@ class Service:
 
     def preview(self, params):
         self.require(params, PREVIEW)
-        return {"text": encoded(self.run(publish=False))}
+        counts = {"pending": 0, "acknowledged": 0}
+        result = self.run(publish=False, round_counts=counts)
+        if self.config.get("oncall_auto") or any(counts.values()):
+            result["oncall"] = counts
+            argv = getattr(self.transport, "argv", None)
+            result["checks"] = {
+                "source_visible": bool(self.config["case_store_dir"]) and
+                                  Path(self.config["case_store_dir"]).expanduser().is_dir(),
+                "target_configured": bool(self.transport),
+                "uploader_visible": bool(shutil.which(argv[0])) if argv else None,
+                "write_verified": False,
+            }
+        return {"text": encoded(result)}
 
     def describe(self, params):
         self.require(params, ARCHIVE)
@@ -135,7 +165,30 @@ class Service:
         if params.get("name") != name:
             raise RpcError("Unknown collector operation", "unknown_tool")
 
-    def run(self, *, publish):
+    def received(self, key, *, record=False):
+        # Never write into the shared source. Keep successful transport receipts
+        # in private extension data, scoped to the exact destination and content.
+        if not self.receipts:
+            if record:
+                raise ValueError("Missing private data directory")
+            return False
+        if not record and not self.receipts.exists():
+            return False
+        if self.receipts.is_symlink():
+            raise ValueError("Unsafe receipts path")
+        uri = self.receipts.absolute().as_uri() + ("?mode=rwc" if record else "?mode=ro")
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            if record:
+                db.execute("CREATE TABLE IF NOT EXISTS receipts (target TEXT, bundle TEXT,"
+                           "received_at TEXT, PRIMARY KEY(target,bundle))")
+                db.execute("INSERT OR IGNORE INTO receipts VALUES(?,?,?)",
+                           (self.destination, key, datetime.now(timezone.utc).isoformat()))
+                db.commit()
+                return True
+            return db.execute("SELECT 1 FROM receipts WHERE target=? AND bundle=?",
+                              (self.destination, key)).fetchone() is not None
+
+    def run(self, *, publish, rounds_only=False, round_counts=None):
         if publish and not self.ready:
             raise RpcError("Collector is not configured", "not_configured")
         if not self.lock.acquire(blocking=False):
@@ -147,23 +200,38 @@ class Service:
             count = 0
             seen = set()
             if self.config["chat_ids"]:
-                for raw in collect(self.config, since):
+                records = (collect(self.config, since, rounds_only=True) if rounds_only
+                           else collect(self.config, since))
+                for raw in records:
                     if not raw["messages"] and not raw["actions"]:
                         continue
                     key, files = stage(raw, self.config["domain"])
                     if key in seen:
                         continue
+                    round_record = raw["source"] == "feishu-oncall"
+                    if round_record:
+                        acknowledged = self.received(key)
+                        if round_counts is not None:
+                            round_counts["acknowledged" if acknowledged else "pending"] += 1
+                        if acknowledged:
+                            seen.add(key)
+                            continue
                     if publish:
+                        if round_record and (not self.receipts or not self.receipts.parent.is_dir()):
+                            raise ValueError("Missing private data directory")
                         with tempfile.TemporaryDirectory(prefix="rsi-collect-") as tmp:
                             folder = Path(tmp)
                             for name, data in files.items():
                                 (folder / name).write_text(data, encoding="utf-8")
                             self.transport.put(folder, key)
+                        if round_record:
+                            self.received(key, record=True)
                     seen.add(key)
                     count += 1
             if publish:
-                self.last_sync = datetime.now(timezone.utc).isoformat()
-                self.failed = False
+                if not rounds_only or count:
+                    self.last_sync = datetime.now(timezone.utc).isoformat()
+                    self.failed = False
             return {"bundles": count}
         except Exception:
             if publish:

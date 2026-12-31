@@ -293,7 +293,11 @@ func DirPatternMayMatch(dir string, patterns []string) bool {
 		default:
 			_, home = foldersOf(dir)
 			if _, real = foldersOf(p); real != "" {
-				if same, _ := path.Match(path.Base(slashed(real)), path.Base(slashed(home))); !same {
+				pattern, name := path.Base(slashed(real)), path.Base(slashed(home))
+				if WindowsPath(home) && WindowsPath(real) {
+					pattern, name = strings.ToLower(pattern), strings.ToLower(name)
+				}
+				if same, _ := path.Match(pattern, name); !same {
 					home, real = "", ""
 				}
 			}

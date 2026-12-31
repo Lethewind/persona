@@ -195,7 +195,7 @@ export function NewMainDialog({ open, onClose, session, scopeKey, onNavigate, de
         </>
       }
     >
-      {retry && <p role="alert" className="text-danger">{retry.error}</p>}
+      {retry && <p role="alert" className="text-red">{retry.error}</p>}
       <p className="text-[13px] leading-relaxed text-ink-2">{t("assistant-assistantchat.new_main_body", { title: archivedMainTitle() })}</p>
       <div className="mt-3 flex items-start gap-3 rounded-control bg-inset px-3 py-2.5 shadow-hairline">
         <div className="min-w-0 flex-1">

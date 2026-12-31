@@ -6,15 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"strings"
+	"testing"
+	"time"
 )
 
 func TestAskEscalateUnattendedCard(t *testing.T) {
@@ -157,7 +156,7 @@ func testAskEscalateDropsDeferredReviewerRetry(t *testing.T, legacy bool) {
 		t.Fatal(err)
 	}
 	active := activatePair(t, database)
-	if err := s.drainLogicalInput(ctx, database, active); !errors.Is(err, errStandalonePermissionStale) {
+	if err := s.logicalHistory().DrainLogicalInput(ctx, database, active); !errors.Is(err, errStandalonePermissionStale) {
 		t.Fatalf("deferred retry dispatch = %v, want stale card", err)
 	}
 	if got := f.noticesTo("target-chat"); len(got) != 0 {

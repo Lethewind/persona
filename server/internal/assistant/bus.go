@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
+	"github.com/nwverse/persona/server/internal/assistant/sessionspatch"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
@@ -131,7 +132,8 @@ type BusHub struct {
 	// events lost on it: the line does not wait for it again (eventsLost). takeEvents' own.
 	lossWaited uint64
 
-	events  *eventQueue   // the hub's events, taken in the order they came (bus_events.go)
+	events  *eventQueue // the hub's events, taken in the order they came (bus_events.go)
+	lists   sessionspatch.Publisher
 	conns   atomic.Uint64 // the connections whose hello was answered: the current one's number (busEvent.conn)
 	pending atomic.Int64  // events received and not yet taken
 	// taking, when set, sees each event as it is taken out of the line, before it is handled (tests).
@@ -311,7 +313,7 @@ func NewBusHub(o BusOptions) *BusHub {
 	capabilities = append(capabilities, assistantwire.CapabilityIntegrationsProjection, assistantwire.CapabilityCatalogV1, assistantwire.CapabilityFeedTail,
 		assistantwire.CapabilityNavigationTabs, assistantwire.CapabilityTodoListNotes,
 		assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles, assistantwire.CapabilityModelOverrideWrites,
-		assistantwire.CapabilityModelSwitchAll, devicewire.CapabilityTerminalOutput, assistantwire.CapabilityFeatureChannels, assistantwire.CapabilityAgentForks, assistantwire.CapabilityAssistantAsideImages, assistantwire.CapabilityDecisionReplyImages)
+		assistantwire.CapabilityModelSwitchAll, devicewire.CapabilityTerminalOutput, assistantwire.CapabilityFeatureChannels, assistantwire.CapabilityChannelProxyPreserve, assistantwire.CapabilityAgentForks, assistantwire.CapabilityAssistantAsideImages, assistantwire.CapabilityDecisionReplyImages)
 	b.status = bus.NewManagerStatusReporter(b.client, func() ([]string, []string) {
 		svc := b.service()
 		caps := withRecording(withPools(slices.Clone(capabilities), svc), svc)
@@ -833,10 +835,7 @@ func (b *BusHub) serveCtx() context.Context {
 }
 
 func (b *BusHub) Tell(event string, params any) error {
-	if err := b.opts.SideEffectGate.TryPassOp("bus.tell:"+event, ""); err != nil {
-		return err
-	}
-	return b.client.Notify(event, params)
+	return b.lists.Tell(b.client, b.helloNow, b.opts.SideEffectGate, event, params)
 }
 
 func (b *BusHub) Broadcast(ctx context.Context, m Broadcast) {

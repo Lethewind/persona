@@ -1074,8 +1074,9 @@ type Params struct {
 	// Views owns the immutable snapshot's pool and standing slots. Nil selects
 	// the process default used by CLI and offline audits; service reads must
 	// supply their published view set. Wire-invisible (json:"-").
-	Views       *ViewSet `json:"-"`
-	PrePoolDiag [3]int64 `json:"-"` // [preMS, preEvReads, preMSReads]
+	Views        *ViewSet          `json:"-"`
+	PrePoolDiag  [3]int64          `json:"-"` // [preMS, preEvReads, preMSReads]
+	SpaceDomains map[string]string `json:"-"` // Hub-resolved space -> domain overrides; nil/absent keys preserve older-Hub fallback
 }
 
 // Result is one page (wire.MemoryEntriesResult).
@@ -2254,6 +2255,7 @@ type pageRenderCtx struct {
 	recallTier1Done bool
 	recallTier1     bool
 	typeRenames     map[entry.Facet]map[string]string
+	spaceDomains    map[string]string
 }
 
 func newPageRenderCtx(base *poolBase) pageRenderCtx {
@@ -2636,7 +2638,11 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 		if originSpace != "" {
 			add(SpaceSubjectPrefix + originSpace)
 		}
-		if strings.EqualFold(strings.TrimSpace(e.Domain), entry.Life) || isPersonalLifeSpace(originSpace) {
+		var spaceDomains map[string]string
+		if renderCtx != nil {
+			spaceDomains = renderCtx.spaceDomains
+		}
+		if strings.EqualFold(strings.TrimSpace(e.Domain), entry.Life) || isLifeSpace(originSpace, spaceDomains) {
 			add("life")
 			add("生活")
 			add("个人")
@@ -2650,7 +2656,7 @@ func subjectsWithCtxOpts(st *store.State, e *entry.Entry, allowRecallEnrichment 
 				add("关于我")
 			}
 		}
-		if tr := entryTrackTag(e, originSpace, len(projectScopeTags) > 0); tr != "" {
+		if tr := entryTrackTagWithSpaces(e, originSpace, len(projectScopeTags) > 0, spaceDomains); tr != "" {
 			trackTags = append(trackTags, tr)
 		}
 	}
@@ -2994,7 +3000,7 @@ func StandingEntriesWithContext(ctx context.Context, st *store.State, sum *profi
 		}
 	}
 
-	var renderCtx pageRenderCtx
+	renderCtx := pageRenderCtx{spaceDomains: p.SpaceDomains}
 	out := make([]Entry, 0, len(standingItems))
 	for _, it := range standingItems {
 		ent := entryOfWithCtx(st, it, &renderCtx)
@@ -3092,7 +3098,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			}
 		}
 	}
-	base, view, built, err := pagePoolViewCtxWithQuarantine(ctx, st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts, selfCardSurfaceActive || p.SkipUnifiedMeta, p.ActiveSources, p.ExitQuarantine, p.InvalidationReason, p.PrePoolDiag, p.Views)
+	base, view, built, err := pagePoolViewCtxWithQuarantine(ctx, st, sum, extras, room, hub, asOfDay, p.ExtrasGen, from != nil, profile, effectiveUnified, nonMainVerified, p.UnifiedLineSession, p.ClaimsSource, wireBacking, wireAppKey, poolWireOpts, selfCardSurfaceActive || p.SkipUnifiedMeta, p.ActiveSources, p.ExitQuarantine, p.InvalidationReason, p.PrePoolDiag, p.SpaceDomains, p.Views)
 	if err != nil {
 		return Result{}, Counts{}, err
 	}
@@ -3165,6 +3171,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 		}
 	}
 	renderCtx := newPageRenderCtx(base)
+	renderCtx.spaceDomains = p.SpaceDomains
 	var pageReadCache *exitline.ClaimsReadCache
 	ensurePageReadCache := func() *exitline.ClaimsReadCache {
 		if pageReadCache == nil {
@@ -3213,7 +3220,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 			ent = stripInferredProjectScopesIfUniversalWhere(st, item{e: ci.e, forceActive: ci.flags&compactActive != 0}, ent, &renderCtx)
 		}
 		if emitContract2Meta {
-			ent = enrichContract2WireEntry(st, ent, ci.e, ci.last(), ci.sourceRef)
+			ent = enrichContract2WireEntryWithSpaces(st, ent, ci.e, ci.last(), ci.sourceRef, p.SpaceDomains)
 		}
 		if p.HasSceneParams() && !matchesSceneParams(ent, p) {
 			return Entry{}, false
@@ -3300,7 +3307,7 @@ func pageWithCtx(ctx context.Context, st *store.State, sum *profile.Summary, ext
 				ent = stripInferredProjectScopesIfUniversalWhere(st, it, ent, &renderCtx)
 			}
 			if emitContract2Meta {
-				ent = enrichContract2WireEntry(st, ent, it.e, it.last, it.sourceRef)
+				ent = enrichContract2WireEntryWithSpaces(st, ent, it.e, it.last, it.sourceRef, p.SpaceDomains)
 			}
 			if hasScene && !matchesSceneParams(ent, p) {
 				continue
@@ -3586,6 +3593,7 @@ type poolBaseKey struct {
 	applicabilityProfile bool
 	nucleus4KProfile     bool
 	recallTier1          bool
+	spaceDomainsKey      string
 }
 
 // poolBase holds the sorted, immutable non-standing compactItem slice shared across resident budgets.
@@ -3633,9 +3641,14 @@ type poolFastKey struct {
 	wireBacking     bool
 	wireAppKey      string
 	recallTier1     bool
+	spaceDomainsKey string
 }
 
 func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extrasGen uint64, hub bool, asOfDay, profile string, nonMainVerified bool, unifiedKey string, wireBacking bool, wireAppKey string) poolFastKey {
+	return makePoolFastKeyWithSpaces(st, sum, extras, extrasGen, hub, asOfDay, profile, nonMainVerified, unifiedKey, wireBacking, wireAppKey, "")
+}
+
+func makePoolFastKeyWithSpaces(st *store.State, sum *profile.Summary, extras []Extra, extrasGen uint64, hub bool, asOfDay, profile string, nonMainVerified bool, unifiedKey string, wireBacking bool, wireAppKey, spaceDomainsKey string) poolFastKey {
 	var ep *Extra
 	if len(extras) > 0 {
 		ep = unsafe.SliceData(extras)
@@ -3660,6 +3673,7 @@ func makePoolFastKey(st *store.State, sum *profile.Summary, extras []Extra, extr
 		wireBacking:     wireBacking,
 		wireAppKey:      wireAppKey,
 		recallTier1:     ledger.RecallTier1Enabled(),
+		spaceDomainsKey: spaceDomainsKey,
 	}
 }
 
@@ -4051,10 +4065,10 @@ func pagePoolView(st *store.State, sum *profile.Summary, extras []Extra, room in
 }
 
 func pagePoolViewCtx(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool, activeSources map[string]bool) (*poolBase, *poolRoomView, bool, error) {
-	return pagePoolViewCtxWithQuarantine(ctx, st, sum, extras, room, hub, asOfDay, extrasGen, continuation, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireAppKey, wireOpts, skipUnifiedMeta, activeSources, nil, "", [3]int64{})
+	return pagePoolViewCtxWithQuarantine(ctx, st, sum, extras, room, hub, asOfDay, extrasGen, continuation, profile, unifiedLine, nonMainVerified, session, claimsSrc, wireBacking, wireAppKey, wireOpts, skipUnifiedMeta, activeSources, nil, "", [3]int64{}, nil)
 }
 
-func pagePoolViewCtxWithQuarantine(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool, activeSources map[string]bool, q *entry.ExitQuarantine, invReason string, preDiag [3]int64, viewSets ...*ViewSet) (*poolBase, *poolRoomView, bool, error) {
+func pagePoolViewCtxWithQuarantine(ctx context.Context, st *store.State, sum *profile.Summary, extras []Extra, room int, hub bool, asOfDay string, extrasGen uint64, continuation bool, profile string, unifiedLine bool, nonMainVerified bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, wireAppKey string, wireOpts *WireFoldOptions, skipUnifiedMeta bool, activeSources map[string]bool, q *entry.ExitQuarantine, invReason string, preDiag [3]int64, spaceDomains map[string]string, viewSets ...*ViewSet) (*poolBase, *poolRoomView, bool, error) {
 	viewSet := &defaultViewSet
 	if len(viewSets) > 0 && viewSets[0] != nil {
 		viewSet = viewSets[0]
@@ -4068,6 +4082,7 @@ func pagePoolViewCtxWithQuarantine(ctx context.Context, st *store.State, sum *pr
 	profile = NormalizeStandingProfile(profile)
 	unifiedKey := unifiedAndClaimsCacheKey(unifiedLine, session, claimsSrc)
 	activeSrcKey := activeSourcesFingerprint(activeSources)
+	spaceDomKey := SpaceDomainsFingerprint(spaceDomains)
 	qKey := q.Fingerprint()
 	wantUnifiedMeta := unifiedLine && !skipUnifiedMeta
 	// For large immutable snapshots (> 64 entries):
@@ -4079,7 +4094,7 @@ func pagePoolViewCtxWithQuarantine(ctx context.Context, st *store.State, sum *pr
 	useFast := recordFast && (extrasGen != 0 || continuation)
 	var fkey poolFastKey
 	if recordFast {
-		fkey = makePoolFastKey(st, sum, extras, extrasGen, hub, asOfDay, profile, nonMainVerified, unifiedKey, wireBacking, wireAppKey)
+		fkey = makePoolFastKeyWithSpaces(st, sum, extras, extrasGen, hub, asOfDay, profile, nonMainVerified, unifiedKey, wireBacking, wireAppKey, spaceDomKey)
 	}
 	if useFast {
 		pagePoolCache.mu.RLock()
@@ -4108,6 +4123,7 @@ func pagePoolViewCtxWithQuarantine(ctx context.Context, st *store.State, sum *pr
 	bkey.wireBacking = wireBacking
 	bkey.applicabilityProfile = profile == StandingProfileApplicability
 	bkey.nucleus4KProfile = profile == StandingProfileNucleus4K
+	bkey.spaceDomainsKey = spaceDomKey
 	if hub {
 		bkey.hub, bkey.hubMost = true, hubPoolMost
 	}
@@ -4202,7 +4218,7 @@ func pagePoolViewCtxWithQuarantine(ctx context.Context, st *store.State, sum *pr
 				pagePoolCache.mu.RUnlock()
 
 				poolBaseBuilds.Add(1)
-				b := buildPoolBase(st, sum, extras, hub, asOfDay, profile, unifiedLine, session, bgEffSrc, wireBacking)
+				b := buildPoolBaseWithSpaces(st, sum, extras, hub, asOfDay, profile, unifiedLine, session, bgEffSrc, wireBacking, spaceDomains)
 				b.key = bkey
 				return b
 			})
@@ -4296,6 +4312,10 @@ func pagePoolViewCtxWithQuarantine(ctx context.Context, st *store.State, sum *pr
 // With hub set, non-active items are counted in withheldCurated/withheldExtra and omitted from items; any item
 // later promoted into a room's standing set is surfaced by buildPoolRoomView and adjusts Withheld accordingly.
 func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bool, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool) *poolBase {
+	return buildPoolBaseWithSpaces(st, sum, extras, hub, asOfDay, profile, unifiedLine, session, claimsSrc, wireBacking, nil)
+}
+
+func buildPoolBaseWithSpaces(st *store.State, sum *profile.Summary, extras []Extra, hub bool, asOfDay, profile string, unifiedLine bool, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, spaceDomains map[string]string) *poolBase {
 	views := collectV05Views(extras)
 	tombstones := collectRejectedLineages(extras)
 	recallTier1On := ledger.RecallTier1Enabled()
@@ -4461,7 +4481,7 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 		addSynthetic(item{x: &e, standing: false, rank: e.Rank, last: x.Last, backingIDs: x.Evidence})
 	}
 	reconciledLedger := reconcileLedgerItemsForTombstones(views.ledger, tombstones)
-	for _, it := range ledgerPoolItemsWithUnified(st, reconciledLedger, nil, seenIDs, unifiedLine, recallUOpts, asOfDay, session, effSrc, wireBacking, isUnifiedProfile) {
+	for _, it := range ledgerPoolItemsWithUnifiedSpaces(st, reconciledLedger, nil, seenIDs, unifiedLine, recallUOpts, asOfDay, session, effSrc, wireBacking, isUnifiedProfile, spaceDomains) {
 		if isNucleus4K && it.x != nil && it.statusInState(st) == "active" {
 			isHard := strings.HasPrefix(strings.TrimSpace(it.x.Text), HardTag)
 			it.rank = nucleus4KDemotedRankForSynthetic(it.rank, isHard, true)
@@ -4479,7 +4499,7 @@ func buildPoolBase(st *store.State, sum *profile.Summary, extras []Extra, hub bo
 			}
 		}
 	}
-	for _, it := range portraitPoolItemsWithAuditOpts(st, views.portrait, nil, seenIDs, unifiedLine, recallUOpts, asOfDay, session, effSrc, wireBacking, nil, isNucleus4K) {
+	for _, it := range portraitPoolItemsWithAuditOpts(st, views.portrait, nil, seenIDs, unifiedLine, recallUOpts, asOfDay, session, effSrc, wireBacking, nil, isNucleus4K, spaceDomains) {
 		addSynthetic(it)
 	}
 	for _, it := range personPortraitPoolItems(st, views.people, seenIDs) {
@@ -5458,11 +5478,15 @@ func isWorkPersonaType(typ string) bool {
 }
 
 func entryTrackTag(e *entry.Entry, originSpace string, hasProjectScope bool) string {
+	return entryTrackTagWithSpaces(e, originSpace, hasProjectScope, nil)
+}
+
+func entryTrackTagWithSpaces(e *entry.Entry, originSpace string, hasProjectScope bool, spaceDomains map[string]string) string {
 	if e == nil {
 		return ""
 	}
 	dom := strings.ToLower(strings.TrimSpace(e.Domain))
-	if dom == entry.Life || isPersonalLifeSpace(originSpace) {
+	if dom == entry.Life || isLifeSpace(originSpace, spaceDomains) {
 		return TrackLife
 	}
 	if e.Facet == entry.Persona && dom != entry.Work && !isWorkPersonaType(e.Type) && !hasProjectScope {
@@ -5773,17 +5797,21 @@ func AttachDerivedAliases(st *store.State, items []entry.PersonPortraitExport) [
 // ledgerPoolItems converts v0.5 ResidentLedgerItems into memory.entries items, honoring standing winners,
 // guardrail exemption, ops-runbook recall rank, and sensitive scene gating.
 func ledgerPoolItems(st *store.State, items []entry.ResidentLedgerItem, stand map[string]standing, seenIDs map[string]bool) []item {
-	return ledgerPoolItemsWithUnified(st, items, stand, seenIDs, false, exitline.Options{}, "", nil, nil, false, false)
+	return ledgerPoolItemsWithUnifiedSpaces(st, items, stand, seenIDs, false, exitline.Options{}, "", nil, nil, false, false, nil)
 }
 
 func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerItem, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options, asOfDay string, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, enrichAppSubjects bool) []item {
+	return ledgerPoolItemsWithUnifiedSpaces(st, items, stand, seenIDs, unifiedLine, uOpts, asOfDay, session, claimsSrc, wireBacking, enrichAppSubjects, nil)
+}
+
+func ledgerPoolItemsWithUnifiedSpaces(st *store.State, items []entry.ResidentLedgerItem, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options, asOfDay string, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, enrichAppSubjects bool, spaceDomains map[string]string) []item {
 	if len(items) == 0 {
 		return nil
 	}
 	effSrc := memsrcClaimsSource(st, claimsSrc)
 	recallTier1On := ledger.RecallTier1Enabled()
 	resolvedAsOf, _ := resolveAsOf(asOfDay)
-	var ledgerRenderCtx pageRenderCtx
+	ledgerRenderCtx := pageRenderCtx{spaceDomains: spaceDomains}
 	getProjIndex := func() *projectSlugIndex {
 		if st == nil {
 			return nil
@@ -5964,7 +5992,7 @@ func ledgerPoolItemsWithUnified(st *store.State, items []entry.ResidentLedgerIte
 				ledgerSpaceTrack = append(ledgerSpaceTrack, SpaceSubjectPrefix+sp)
 			}
 			switch {
-			case isPersonalLifeSpace(space):
+			case isLifeSpace(space, spaceDomains):
 				ledgerSpaceTrack = append(ledgerSpaceTrack, "life", "生活", TrackLife)
 			case ops || len(projectScopeTags) > 0 || facet == string(entry.Tools) || facet == string(entry.Workflow) || facet == string(entry.World):
 				ledgerSpaceTrack = append(ledgerSpaceTrack, TrackWork)
@@ -6641,10 +6669,10 @@ func portraitPoolItemsWithClaims(st *store.State, views []*entry.PortraitExportV
 }
 
 func portraitPoolItemsWithAudit(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options, asOfDay string, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, synthAudit *exitline.SynthesisFilterAudit) []item {
-	return portraitPoolItemsWithAuditOpts(st, views, stand, seenIDs, unifiedLine, uOpts, asOfDay, session, claimsSrc, wireBacking, synthAudit, false)
+	return portraitPoolItemsWithAuditOpts(st, views, stand, seenIDs, unifiedLine, uOpts, asOfDay, session, claimsSrc, wireBacking, synthAudit, false, nil)
 }
 
-func portraitPoolItemsWithAuditOpts(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options, asOfDay string, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, synthAudit *exitline.SynthesisFilterAudit, emitIndividualRecall bool) []item {
+func portraitPoolItemsWithAuditOpts(st *store.State, views []*entry.PortraitExportView, stand map[string]standing, seenIDs map[string]bool, unifiedLine bool, uOpts exitline.Options, asOfDay string, session *settle.SessionFacts, claimsSrc *exitline.ClaimsSource, wireBacking bool, synthAudit *exitline.SynthesisFilterAudit, emitIndividualRecall bool, spaceDomains map[string]string) []item {
 	if len(views) == 0 {
 		return nil
 	}
@@ -6932,7 +6960,7 @@ func portraitPoolItemsWithAuditOpts(st *store.State, views []*entry.PortraitExpo
 			sensRecallExtras = append(sensRecallExtras, meta.recallExtras...)
 			if sp := validSpace(cl.OriginSpace); sp != "" {
 				sensRecallExtras = append(sensRecallExtras, SpaceSubjectPrefix+sp)
-				if isPersonalLifeSpace(sp) {
+				if isLifeSpace(sp, spaceDomains) {
 					sensRecallExtras = append(sensRecallExtras, TrackLife)
 				}
 			}

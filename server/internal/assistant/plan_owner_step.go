@@ -51,9 +51,7 @@ func (s *Service) planAwaitsOwnerStart(ctx context.Context, p *TaskPlan) bool {
 // The owner's own kinds of step a planned task can declare (PlanTask.OwnerStep): what keeps a plan waiting for the
 // owner's Start when its supervisor releases it. Kinds 4, 3 and 5 of the six the owner decides (card_layers.go).
 const (
-	ownerStepMoney        = "money"
-	ownerStepOutward      = "outward"
-	ownerStepIrreversible = "irreversible"
+	ownerStepMoney, ownerStepOutward, ownerStepIrreversible = "money", "outward", "irreversible"
 )
 
 func validOwnerStep(step string) bool { return gates.ValidOwnerStep(step) }

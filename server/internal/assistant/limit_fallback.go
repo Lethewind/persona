@@ -267,7 +267,7 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 	if fb.FailedTurnAt.IsZero() || fb.ReturnRepeats > 0 {
 		fb.RestoreAt = leaderdown.ReturnAt(fb.RestoreAt, now, fb.ReturnRepeats)
 	}
-	role, err := s.logicalRoleRequired(ctx, machine, sid)
+	role, err := s.logicalHistory().LogicalRoleRequired(ctx, machine, sid)
 	if err != nil {
 		return
 	}

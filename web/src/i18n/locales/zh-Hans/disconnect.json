@@ -1,9 +1,12 @@
 {
   "failed_title": "未能撤销此浏览器的访问权限",
   "failed_body": "Persona 服务器未能撤销此浏览器 token。强行退出后该 token 仍有效，需在「设置 › 高级 › 设备」中手动撤销。",
+  "failed_title_app": "未能撤销当前应用的访问权限",
+  "failed_body_app": "Persona 服务器未能撤销当前应用的 token。强行退出后该 token 仍有效，需在「设置 › 高级 › 设备」中手动撤销。",
   "sign_out_anyway": "仍然退出",
   "retry": "重试",
   "nothing_title": "没有可撤销的 token",
   "nothing_body": "当前浏览器没有独立的待撤销 token，退出登录仅清除本浏览器登录状态。",
+  "nothing_body_app": "当前应用没有独立的待撤销 token，退出登录仅清除本应用登录状态。",
   "sign_out": "退出登录"
 }

@@ -24,12 +24,14 @@ func ResolveStop(cause proto.StopCause, retire, closeTerminal, automatic bool) (
 }
 
 // StopPaneCheckOutcome classifies a post-saveStopCause live pane re-verification.
-type StopPaneCheckOutcome int
+type StopPaneCheckOutcome struct {
+	v int
+}
 
-const (
-	StopPaneConfirmed StopPaneCheckOutcome = iota
-	StopPaneGone
-	StopPaneChanged
+var (
+	StopPaneConfirmed = StopPaneCheckOutcome{v: 0}
+	StopPaneGone      = StopPaneCheckOutcome{v: 1}
+	StopPaneChanged   = StopPaneCheckOutcome{v: 2}
 )
 
 // ClassifyStopPaneRecheck evaluates whether session id still owns expectedPane after a blocking

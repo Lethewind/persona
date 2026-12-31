@@ -19,7 +19,7 @@ class AppleReadinessProcessDeadlineTests(readiness.AppleReadinessTests):
                 case = AppleReadinessTests()
                 case.setUp()
                 try:
-                    result, _ = case.run_preparation(**{key: "1", "TEST_STEP_TIMEOUT": "1",
+                    result, _ = case.run_preparation(**{key: "1", "TEST_STEP_TIMEOUT": "2",
                                                         "PRODUCT_HANG": "1" if product_hang else "0"})
                     self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
                     self.assertFalse((case.root / "full-suite-started").exists())

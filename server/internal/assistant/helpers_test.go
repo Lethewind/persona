@@ -108,7 +108,7 @@ func (b *inboxBook) inboxAgentPrompt(it *record.InboxItem, owner string, kbc *pr
 // larkDefault is lark.account: the Feishu account lark_messages reads unless the prompt names another.
 // loc: the user's time zone, which the chain's times are read in.
 func (b *inboxBook) inboxAgentPromptFor(it *record.InboxItem, owner string, kbc *prompts.KBContext, linked *prompts.InboxTask, larkDefault int, loc *time.Location) string {
-	a := b.inboxAgentFor(it, owner, linked, larkDefault, loc)
+	a := b.sorter.AgentFor(it, owner, linked, larkDefault, loc, answerLanguage(string(b.UserLang())))
 	a.KB = kbc
 	return prompts.RenderInboxAgent(a)
 }

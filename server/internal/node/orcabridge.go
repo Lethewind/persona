@@ -171,7 +171,7 @@ func (local orcaBridgeLocal) Flush()                               { local.Book.
 func (local orcaBridgeLocal) ForgetChat(orcaID string)             { local.Book.Forget(orcaID) }
 func (local orcaBridgeLocal) PublishChats(chats map[string]string) { local.runtime.setOrcaChats(chats) }
 func (local orcaBridgeLocal) PublishBotHomes(h *orcahost.BotHomes) { local.runtime.setOrcaBotHomes(h) }
-func (local orcaBridgeLocal) BotsChanged()                         { local.runtime.tellOrcaBots() }
+func (l orcaBridgeLocal) BotsChanged(c map[string]proto.BotRef)    { l.OfBots(c, l.runtime.tellOrcaBots) }
 func (local orcaBridgeLocal) Watched(id string) bool {
 	_, ok := local.runtime.reg.watches.Load().Watched(id)
 	return ok

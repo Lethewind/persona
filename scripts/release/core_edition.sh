@@ -86,14 +86,28 @@ pack)
   done
   rm -f "$out/bin"/*.gz "$out/bin/latest.json"
   gzip_level="${PERSONA_CORE_GZIP_LEVEL:--9}"
-  gz_pids=()
-  for bin in "$out/bin"/*; do
-    gzip -n "$gzip_level" -c "$bin" > "$bin.gz" &
-    gz_pids+=($!)
-  done
-  for pid in "${gz_pids[@]}"; do
-    wait "$pid"
-  done
+  # Level 0 / -0 writes RFC 1952 stored-deflate .gz streams (disposable loopback CI harness only; default stays -9).
+  if [ "$gzip_level" = "0" ] || [ "$gzip_level" = "-0" ]; then
+    python3 - "$out/bin" <<'PY'
+import concurrent.futures, gzip, pathlib, shutil, sys
+bins = sorted(p for p in pathlib.Path(sys.argv[1]).iterdir() if p.is_file() and not p.name.endswith((".gz", ".json")))
+def pack_one(src):
+    with open(src, "rb") as fin, open(str(src) + ".gz", "wb") as raw:
+        with gzip.GzipFile(filename="", mode="wb", compresslevel=0, mtime=0, fileobj=raw) as fout:
+            shutil.copyfileobj(fin, fout, 1 << 20)
+with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(bins))) as pool:
+    list(pool.map(pack_one, bins))
+PY
+  else
+    gz_pids=()
+    for bin in "$out/bin"/*; do
+      gzip -n "$gzip_level" -c "$bin" > "$bin.gz" &
+      gz_pids+=($!)
+    done
+    for pid in "${gz_pids[@]}"; do
+      wait "$pid"
+    done
+  fi
   notes=""
   if [ -n "${PERSONA_RELEASE_PLAN:-}" ]; then
     notes="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("changelog",""))' "$PERSONA_RELEASE_PLAN")"

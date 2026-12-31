@@ -7,8 +7,8 @@ import { t } from "../i18n";
 import type { TodoWait, TodoWaitKind } from "./todo-wait-wire";
 import type { StatusMarkState } from "./types";
 
-/** An agent's state (StatusMarkState), Waiting, Waiting in the background (#6045), Awaiting reply (#5096), Just finished (an agent's turn or a to-do, #9751), Paused (a bot, #41197), and the states only a task or a summary has: Done, Interrupted, Follow-up, Not started, Didn't start. A task whose agent waits to be brought back (#3274) is named by what it waits on (waitName). */
-export type StateName = StatusMarkState | "waiting" | "bg_waiting" | "awaits_reply" | "just_finished" | "paused" | "done" | "interrupted" | "follow_up" | "not_started" | "queued" | "failed";
+/** An agent's state (StatusMarkState), Waiting, Waiting in the background (#6045), Working in the background, Awaiting reply (#5096), Just finished (an agent's turn or a to-do, #9751), Paused (a bot, #41197), and the states only a task or a summary has: Done, Interrupted, Follow-up, Not started, Didn't start. A task whose agent waits to be brought back (#3274) is named by what it waits on (waitName). */
+export type StateName = StatusMarkState | "waiting" | "bg_waiting" | "background" | "awaits_reply" | "just_finished" | "paused" | "done" | "interrupted" | "follow_up" | "not_started" | "queued" | "failed";
 
 export function stateName(s: StateName): string {
   return t(`lib-state-labels.${s}`);

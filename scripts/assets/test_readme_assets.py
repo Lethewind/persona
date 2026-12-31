@@ -133,6 +133,17 @@ class ReadmeAssetsTests(unittest.TestCase):
         self.assertEqual({c.args[1] for c in hero.call_args_list}, {"light", "dark"})
         self.assertEqual({c.args[3] for c in hero.call_args_list}, {"", ".zh-CN"})
 
+    def test_default_output_directory_is_outside_docs(self):
+        out = Path(assets.OUT).resolve()
+        docs = (Path(assets.ROOT) / "docs").resolve()
+        self.assertNotIn(docs, (out, *out.parents))
+
+    @patch.object(assets, "cmd_svg")
+    @patch.object(assets.sys, "argv", ["make_readme_assets.py", "svg", "--out", "/tmp/custom-readme-out"])
+    def test_svg_accepts_explicit_out_dir(self, svg):
+        assets.main()
+        svg.assert_called_once_with(out_dir="/tmp/custom-readme-out")
+
 
 if __name__ == "__main__":
     unittest.main()

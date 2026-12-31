@@ -123,19 +123,19 @@ func TestAssistantLauncherProfileProbeAgesOut(t *testing.T) {
 		nodeassistant.DefaultProfileProbeCache().AgeEntry(nodeassistant.ProfileProbeKey(n.home, "work", nil), by)
 	}
 	ctx := context.Background()
-	if got, err := n.assistantLauncherProfile(ctx, "work"); err == nil || got != "" {
+	if got, err := n.profiles().Launcher(ctx, "work"); err == nil || got != "" {
 		t.Fatalf("undefined launcher: profile %q, error %v", got, err)
 	}
 	define(first)
-	if got, err := n.assistantLauncherProfile(ctx, "work"); err != nil || got != first {
+	if got, err := n.profiles().Launcher(ctx, "work"); err != nil || got != first {
 		t.Fatalf("failed probe was cached: profile %q, want %q, error %v", got, first, err)
 	}
 	define(second)
-	if got, err := n.assistantLauncherProfile(ctx, "work"); err != nil || got != first {
+	if got, err := n.profiles().Launcher(ctx, "work"); err != nil || got != first {
 		t.Fatalf("a probe younger than profileProbeFresh was taken again for an unwatched file: %q", got)
 	}
 	age(nodeassistant.ProfileProbeFresh)
-	if got, err := n.assistantLauncherProfile(ctx, "work"); err != nil || got != second {
+	if got, err := n.profiles().Launcher(ctx, "work"); err != nil || got != second {
 		t.Fatalf("a probe older than profileProbeFresh was reused: %q, want %q", got, second)
 	}
 }

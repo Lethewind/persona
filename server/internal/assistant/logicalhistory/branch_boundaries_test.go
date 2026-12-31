@@ -116,7 +116,7 @@ func TestReadBackFromSeqBoundaryAndFirstSeq(t *testing.T) {
 
 	t.Run("preserves boundary item and seq 1 with exclusive from_seq", func(t *testing.T) {
 		devs := &pagedTranscriptDevices{items: items, pageSize: 2, emitFromSeq: true}
-		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs}, nil)
+		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs})
 		got, _, whole := c.readBack(t.Context(), "server", "chat", nil, false, func([]proto.Item, bool) bool {
 			return false
 		})
@@ -134,7 +134,7 @@ func TestReadBackFromSeqBoundaryAndFirstSeq(t *testing.T) {
 
 	t.Run("preserves seq 1 when from_seq equals 1 with has_more true", func(t *testing.T) {
 		devs := &pagedTranscriptDevices{items: items[:3], pageSize: 2, emitFromSeq: true}
-		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs}, nil)
+		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs})
 		got, _, whole := c.readBack(t.Context(), "server", "chat", nil, false, func([]proto.Item, bool) bool {
 			return false
 		})
@@ -157,7 +157,7 @@ func TestReadBackFromSeqBoundaryAndFirstSeq(t *testing.T) {
 			emitFromSeq:  true,
 			emptyPageGap: map[int]int{0: 2},
 		}
-		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs}, nil)
+		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs})
 		got, _, whole := c.readBack(t.Context(), "server", "chat", nil, false, func([]proto.Item, bool) bool {
 			return false
 		})
@@ -176,7 +176,7 @@ func TestReadActiveItemsForBranchMetaFromSeqBoundary(t *testing.T) {
 		{ID: "a2#0", Seq: 4, TS: base.Add(3 * time.Minute), Role: "assistant", Kind: proto.KindText, Text: "reply 2"},
 	}
 	devs := &pagedTranscriptDevices{items: items, pageSize: 2, emitFromSeq: true}
-	c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs}, nil)
+	c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs})
 	got, whole := c.readActiveItemsForBranchMeta(t.Context(), "server", "chat", nil, map[proto.LineUUID]bool{"a1": true, "u1": true}, "")
 	if !whole {
 		t.Fatalf("expected whole=true after reading to start, got false (calls=%v)", devs.beforeSeqCalls)
@@ -195,7 +195,7 @@ func TestOverlayBranchesRootAnchorRequiresConversationStart(t *testing.T) {
 
 	setup := func(t *testing.T) *Component {
 		t.Helper()
-		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{}}, nil)
+		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{}})
 		if _, err := c.SnapshotBranch(ctx, db.ConversationBranchSnapshot{
 			ID: "br_root", GroupID: "bg_root", MachineID: "server", SessionID: "chat",
 			AnchorItemID: "", ReplacedItemID: "u1_old#0", Kind: proto.BranchKindRewind,
@@ -352,7 +352,7 @@ func TestOverlayBranchesSuppressesVisibleNodeRewindOnStalePage(t *testing.T) {
 			Manual:         true,
 			CreatedAt:      time.Date(2026, 2, 1, 10, 1, 0, 0, time.UTC),
 		}}}
-		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, node}, nil)
+		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, node})
 		if _, err := c.SnapshotBranch(ctx, db.ConversationBranchSnapshot{
 			ID: "br_v1", GroupID: "bg_edit", MachineID: "server", SessionID: "chat",
 			AnchorItemID: "a0#0", ReplacedItemID: "u1#0", Kind: proto.BranchKindRewind,
@@ -397,7 +397,7 @@ func TestOverlayBranchesSuppressesVisibleNodeRewindOnStalePage(t *testing.T) {
 			ItemCount:  2,
 			Manual:     true,
 		}}}
-		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, node}, nil)
+		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, node})
 		if _, err := c.SnapshotBranch(ctx, db.ConversationBranchSnapshot{
 			ID: "br_v1", GroupID: "bg_edit", MachineID: "server", SessionID: "chat",
 			AnchorItemID: "a0#0", ReplacedItemID: "u1#0", Kind: proto.BranchKindRewind,
@@ -445,7 +445,7 @@ func TestOverlayBranchesSuppressesVisibleNodeRewindOnStalePage(t *testing.T) {
 				CreatedAt:      base.Add(time.Minute),
 			}},
 		}
-		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs}, nil)
+		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs})
 		hubBranches := []db.ConversationBranch{{
 			ID: "br_v1", GroupID: "bg_edit", MachineID: "server", SessionID: "chat",
 			AnchorItemID: "a0#0", ReplacedItemID: "u1#0", VersionIndex: 1,
@@ -481,7 +481,7 @@ func TestOverlayBranchesSuppressesVisibleNodeRewindOnStalePage(t *testing.T) {
 			ItemCount: 2,
 			Manual:    true,
 		}}}
-		c := New(logicalSegmentBranchHost{fakeHost: fakeHost{base}, conv: conv, devs: node}, nil)
+		c := New(logicalSegmentBranchHost{fakeHost: fakeHost{base}, conv: conv, devs: node})
 		if _, err := c.SnapshotBranch(ctx, db.ConversationBranchSnapshot{
 			ID: "br_seg2", GroupID: "bg_seg2", MachineID: "first", SessionID: "chat",
 			AnchorItemID: "fa1#0", ReplacedItemID: proto.ItemID(proto.SegmentItemID("seg2", "su1#0")),
@@ -523,7 +523,7 @@ func TestReadBranchGroupsForPayloadPartialTailDoesNotMisbindRootAnchor(t *testin
 			{RootUUID: "u3_old", AnchorUUID: "a2", SupersededUUID: "u3", Preview: "old third", ItemCount: 1, Manual: true},
 		},
 	}
-	c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs}, nil)
+	c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs})
 	hubBranches := []db.ConversationBranch{
 		{
 			ID: "br_root", GroupID: "bg_root", MachineID: "server", SessionID: "chat",
@@ -540,7 +540,7 @@ func TestReadBranchGroupsForPayloadPartialTailDoesNotMisbindRootAnchor(t *testin
 
 func TestOverlayBranchesStalePageDoesNotSelfBindMultiRewindGroup(t *testing.T) {
 	ctx := t.Context()
-	c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{}}, nil)
+	c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{}})
 	for _, snap := range []db.ConversationBranchSnapshot{
 		{
 			ID: "br_v1", GroupID: "bg_edit", MachineID: "server", SessionID: "chat",
@@ -593,7 +593,7 @@ func TestBranchJSONHelpersRejectNullPayload(t *testing.T) {
 
 	base := platformtest.NewBase(t)
 	base.SetStore(&waitingPreviewStore{MemStore: base.MemStore(), waiting: 2})
-	c := New(branchHost{fakeHost{base}, &branchNode{}}, nil)
+	c := New(branchHost{fakeHost{base}, &branchNode{}})
 
 	if got := c.PublicRewindPreview(ctx, assistantwire.DeviceSessionRewindPreview, "server", "chat", logwire.Segment{}, nullJSON); string(got) != "null" {
 		t.Fatalf("PublicRewindPreview(null) = %s, want null", got)
@@ -615,7 +615,7 @@ func TestBranchJSONHelpersRejectNullPayload(t *testing.T) {
 }
 
 func TestNoteSendEditGroupPrunesExpiredAndCapsSize(t *testing.T) {
-	c := New(fakeHost{platformtest.NewBase(t)}, nil)
+	c := New(fakeHost{platformtest.NewBase(t)})
 
 	// Seed expired entries that are never read again.
 	c.branches.mu.Lock()
@@ -673,7 +673,7 @@ func TestRapidReadBackPagingCompleteAndMonotonic(t *testing.T) {
 			}
 		}
 		devs := &pagedTranscriptDevices{items: items, pageSize: pageSize, emitFromSeq: emitFromSeq}
-		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs}, nil)
+		c := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs})
 		got, _, whole := c.readBack(t.Context(), "server", "chat", nil, false, func([]proto.Item, bool) bool {
 			return false
 		})
@@ -702,7 +702,7 @@ func TestRapidReadBackPagingCompleteAndMonotonic(t *testing.T) {
 func TestRapidOverlayRootAnchorInvariants(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		ctx := t.Context()
-		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{}}, nil)
+		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{}})
 		if _, err := c.SnapshotBranch(ctx, db.ConversationBranchSnapshot{
 			ID: "br_root", GroupID: "bg_root", MachineID: "server", SessionID: "chat",
 			AnchorItemID: "", ReplacedItemID: "u1_old#0", Kind: proto.BranchKindRewind,
@@ -844,7 +844,7 @@ func TestRapidMixedHubNodeReplacementSuppression(t *testing.T) {
 		wantSuppressed := hubReplaced[candLine] || visibleNodeReplaced[candLine]
 
 		// Verify OverlayBranches.
-		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{points: nodePoints}}, nil)
+		c := New(branchHost{fakeHost{platformtest.NewBase(t)}, &branchNode{points: nodePoints}})
 		for _, snap := range hubSnaps {
 			if _, err := c.SnapshotBranch(ctx, snap); err != nil {
 				rt.Fatal(err)
@@ -882,7 +882,7 @@ func TestRapidMixedHubNodeReplacementSuppression(t *testing.T) {
 			},
 			branches: nodePoints,
 		}
-		cp := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs}, nil)
+		cp := New(pagedBranchHost{fakeHost{platformtest.NewBase(t)}, devs})
 		var payloadHub []db.ConversationBranch
 		for i, snap := range hubSnaps {
 			payloadHub = append(payloadHub, db.ConversationBranch{

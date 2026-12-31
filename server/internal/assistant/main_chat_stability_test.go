@@ -6,16 +6,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type durableLogicalMemStore struct {
@@ -248,7 +249,7 @@ func TestBeginLogicalSwitchRefusesUnhealthyTargetLauncher(t *testing.T) {
 	f.mu.Unlock()
 	f.setSessions("server", proto.Session{SessionID: "switch-chat", MachineID: "server", Assistant: true, Status: proto.StatusIdle, Rev: 1})
 	f.answerNode("assistant.segment.check", func(_ string, _ json.RawMessage) (any, error) {
-		return segmentTarget{Registered: true, Engine: "codex", SupervisionPolicy: true, Prepare: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: "codex", SupervisionPolicy: true, Prepare: true}, nil
 	})
 
 	now := time.Now().UTC()
@@ -274,7 +275,7 @@ func TestBeginLogicalSwitchRefusesUnhealthyTargetLauncher(t *testing.T) {
 	}
 	s.models().HealthState().Mu.Unlock()
 
-	_, err := s.beginLogicalSwitch(t.Context(), "server", "switch-chat", logicalSwitchRequest{
+	_, err := s.logicalHistory().Begin(t.Context(), "server", "switch-chat", convswitch.LogicalSwitchRequest{
 		MachineID:     "server",
 		Launcher:      "broken-codex",
 		OperationID:   "op-unhealthy-1",

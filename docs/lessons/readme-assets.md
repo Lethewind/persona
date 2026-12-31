@@ -4,7 +4,7 @@
 
 - Lead with what the person can do and how their work moves forward. A database name, transport acronym or process command belongs in linked technical docs, not the primary product diagram. Keep the overview aligned with real capabilities; do not turn a marketing picture into a second architecture specification.
 - Agent runtimes and session engines are different categories: label them (the badges say `agent` and `engine`). Preserve public product spellings such as `Claude Code`, `Codex`, `herdr`, `Orca`, `DSH`, `pi` and `opencode`; the product pitch spells it "SuperAgent" (the maintainer's choice, #6252).
-- Generate both language variants from one source. A committed SVG that looks correct today can revert on regeneration if only the artwork was edited. Test generated equality, labels, links and icon contrast, and inspect both language and appearance previews.
+- Keep `docs/` free of committed images and videos (`scripts/test/test_no_committed_screenshots.py`). Generate demo recordings and optional artwork outside `docs/` with `scripts/assets/make_readme_assets.py` (for example to update `site/public/img/` via `scripts/assets/make_site_assets.py --recording-dir <dir> recording`), and keep `README.md` / `README.zh-CN.md` equivalent using plain Markdown links and text instead of committed SVGs or WebPs.
 - A local demo is not a live integration. Verify release-mode routes and bundled samples, not only DEBUG screenshot flags; describe simulated replies and unsent actions honestly. Screenshots with one UI language must not be presented as if they were localized into another.
 
 ## Restraint reads better than more boxes (README redo after #6189 / #6230)

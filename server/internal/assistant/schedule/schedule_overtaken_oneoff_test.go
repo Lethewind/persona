@@ -273,6 +273,87 @@ func TestOneOffRunOvertakenAfterItsError(t *testing.T) {
 	}
 }
 
+// overtakenFlaggedError ends a turn on an error only the item's own flag tells: turnAPIError does not know the wording.
+const overtakenFlaggedError = "The provider closed the stream."
+
+func overtakenFlagged(turn []proto.Item) []proto.Item {
+	for i := range turn {
+		if turn[i].Role == "assistant" && turn[i].Kind == proto.KindText {
+			turn[i].IsError = true
+		}
+	}
+	return turn
+}
+
+// overtakenWorked puts a finished tool call before the reply of turn.
+func overtakenWorked(turn []proto.Item) []proto.Item {
+	at := turn[0].TS.Add(time.Second)
+	return slices.Insert(turn, 1,
+		proto.Item{ID: turn[0].ID + "/call", Seq: turn[0].Seq, Role: "assistant", Kind: proto.KindToolUse, ToolName: "Bash", ToolUseID: turn[0].ID, TS: at},
+		proto.Item{ID: turn[0].ID + "/result", Seq: turn[0].Seq, Role: "user", Kind: proto.KindToolResult, ToolUseID: turn[0].ID, Text: "ok", TS: at})
+}
+
+// An error the runtime only flags is no more a result for an overtaken run than for one that is still the latest turn,
+// whatever the run did before it. It is not recorded as done or relayed, by the watch or by the checks after it.
+func TestOneOffRunOvertakenAfterAFlaggedError(t *testing.T) {
+	flagged := func(start time.Time) []proto.Item {
+		return overtakenFlagged(overtakenOwnTurn(start, overtakenFlaggedError))
+	}
+	for _, tc := range []struct {
+		name string
+		own  func(time.Time) []proto.Item
+	}{
+		{"only the error", flagged},
+		{"after a tool call", func(start time.Time) []proto.Item { return overtakenWorked(flagged(start)) }},
+		{"after an answer that was cut off", func(start time.Time) []proto.Item {
+			items := flagged(start)
+			return slices.Insert(items, 1, proto.Item{ID: "1@a#1", Seq: 1, Role: "assistant", Kind: proto.KindText, Text: "Checking", TS: start})
+		}},
+		{"continued after a model error", func(start time.Time) []proto.Item {
+			own := overtakenWorked(overtakenTurnItems(1, &proto.MessageSource{Kind: proto.SourceFollowup, ScheduleRunID: overtakenRunID},
+				"Check the build", overtakenError, start, start.Add(5*time.Second)))
+			return slices.Concat(own, overtakenFlagged(continuedAttempt(3, start.Add(10*time.Second), overtakenFlaggedError)))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			eachTimestampPrecision(t, func(t *testing.T, whole bool) {
+				var host *continuedHost
+				var again ScheduleRun
+				res := overtakenWatch{whole: whole, after: overtakenIdle, own: tc.own,
+					wrap:  func(h *transientTestHost) Host { host = newContinuedHost(h); return host },
+					later: func(start time.Time) []proto.Item { return overtakenSupervision(7, start, "Noted.") },
+					settled: func(c *Component, run ScheduleRun, _ Task) {
+						c.ReconcileRun(context.Background(), run.MachineID, run.SessionID)
+						c.ReconcileMachineRuns(context.Background(), run.MachineID)
+						again = c.sched.Runs[0]
+					},
+				}.follow(t)
+				res.check(t, assistantwire.ScheduleUnconfirmed, RunOK, 0)
+				if again.Phase != assistantwire.ScheduleUnconfirmed {
+					t.Errorf("a later check recorded %s", again.Phase)
+				}
+				if _, _, kept, _ := host.snapshot(); len(kept) != 0 {
+					t.Errorf("relayed %+v", kept)
+				}
+				if res.took > 2*time.Minute {
+					t.Errorf("settled %s after the run started", res.took)
+				}
+			})
+		})
+	}
+}
+
+// The live watch is the reference: the same flagged reply, with nothing after it, ends the same way.
+func TestOneOffRunEndsOnAFlaggedError(t *testing.T) {
+	res := overtakenWatch{whole: true, play: func(s *overtakenStage) {
+		turn := overtakenFlagged(overtakenOwnTurn(s.start, overtakenFlaggedError))
+		s.show(continuedWorking, turn[0])
+		advance(32 * time.Second)
+		s.show(overtakenIdle, turn[1:]...)
+	}}.follow(t)
+	res.check(t, assistantwire.ScheduleUnconfirmed, RunOK, 0)
+}
+
 // overtakenPagedHost serves history one turn per page, as a node does when the later turns fill its page.
 type overtakenPagedHost struct{ *transientTestHost }
 

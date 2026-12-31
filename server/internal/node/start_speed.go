@@ -111,7 +111,7 @@ func (n *Node) checkCodexStartSpeed(ctx context.Context, launcher, model, tier s
 	catalog, err := n.launcherModels(ctx, launcher, "codex", false)
 	selected := model
 	if selected == "" {
-		selected = n.launcherDefaultModel(launcher)
+		selected = switchSessions{n}.LauncherModel(launcher)
 	}
 	if err == nil && codexmodels.AdvertisesTier(catalog, selected, tier) {
 		return nil

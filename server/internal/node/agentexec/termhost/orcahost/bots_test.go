@@ -372,7 +372,7 @@ func TestWhichOpenChatsAreNobodys(t *testing.T) {
 	for i, step := range []struct {
 		seen map[string]bool
 		told int
-	}{{map[string]bool{"p1": false}, 0}, {map[string]bool{"p1": true, "p2": false}, 1}, {map[string]bool{"p1": true}, 1}, {nil, 1}, {map[string]bool{"p1": true, "p2": true}, 2}} {
+	}{{map[string]bool{"p1": false}, 0}, {map[string]bool{"p1": true, "p2": false}, 1}, {map[string]bool{"p1": true}, 1}, {nil, 1}, {map[string]bool{"p1": true, "p2": true}, 2}, {map[string]bool{"p1": false}, 3}, {map[string]bool{"p1": false}, 3}} {
 		if b.tellNobodys(step.seen); local.told != step.told {
 			t.Errorf("step %d: the manager is told %d times, want %d", i, local.told, step.told)
 		}

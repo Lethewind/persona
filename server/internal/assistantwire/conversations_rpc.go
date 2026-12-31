@@ -47,8 +47,9 @@ type AssistantConversation struct {
 	Archived bool   `json:"archived,omitempty"`
 	// Space is the non-main space slug; empty for main and direction-leader conversations.
 	Space string `json:"space,omitempty"`
-	// SpaceDomain is the explicitly configured memory domain of Space (or "health" for built-in health);
-	// empty when Space has no explicit domain, for main/direction-leader rows, or on older hubs.
+	// SpaceDomain is the Hub-resolved memory domain of Space ("work", "life", "health", or "general"):
+	// explicit space/kind domain when set, "health" for built-in health, and "work" for other named spaces;
+	// empty for main/direction-leader rows or on older hubs.
 	SpaceDomain string `json:"space_domain,omitempty"`
 	// Project is the bound KB project slug of a direction leader.
 	Project string `json:"project,omitempty"`

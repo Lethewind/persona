@@ -1,6 +1,9 @@
 package node
 
 import (
+	"path/filepath"
+	"strings"
+
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
 )
@@ -30,4 +33,19 @@ func powerShellQuote(s string) string { return hostproc.PowerShellQuote(s) }
 
 func powerShellStartLine(bash, path, anchor string) string {
 	return hostproc.PowerShellStartLine(bash, path, anchor)
+}
+
+// cdThen keeps the root-owned PowerShell/OS shell quoting.
+func cdThen(dir, cmd string, shells ...string) string {
+	if powerShellPane(shells...) {
+		return "Set-Location -LiteralPath " + powerShellQuote(dir) + "; " + cmd
+	}
+	sep := " && "
+	for _, sh := range shells {
+		switch strings.TrimPrefix(filepath.Base(sh), "-") {
+		case "nu", "elvish":
+			sep = "; "
+		}
+	}
+	return "cd " + shellQuote(dir) + sep + cmd
 }

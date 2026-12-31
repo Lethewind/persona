@@ -430,7 +430,7 @@ func TestRuntimeTranscriptWrittenLater(t *testing.T) {
 	list := map[string]any{"sessions": []map[string]any{{"session_id": "paseo-a5", "transcript": sdkSession, "status": "working"}}}
 	_ = host.peer.Notify("runtime.sessions", list)
 	waitFor(t, "listed", func() bool { _, ok := listed(t, n)["paseo-a5"]; return ok })
-	if n.runtimes.transcriptOf("paseo-a5") != "" {
+	if n.runtimes.TranscriptOf("paseo-a5") != "" {
 		t.Fatal("a transcript not written yet counts")
 	}
 	runtimeSessionCall(t, hub, "session.watch", map[string]any{"session_id": "paseo-a5", "since_seq": 0})
@@ -441,7 +441,7 @@ func TestRuntimeTranscriptWrittenLater(t *testing.T) {
 	}
 	path := sdkTranscript(t, n, sdkSession, "written now")
 	_ = host.peer.Notify("runtime.sessions", list)
-	waitFor(t, "moved to the transcript", func() bool { return n.runtimes.transcriptOf("paseo-a5") == sdkSession })
+	waitFor(t, "moved to the transcript", func() bool { return n.runtimes.TranscriptOf("paseo-a5") == sdkSession })
 	waitFor(t, "the runtime told to stream only", func() bool {
 		for _, raw := range host.got("session.watch") {
 			if strings.Contains(string(raw), `"transcript":true`) {
@@ -473,7 +473,7 @@ func TestRuntimeTranscriptEcho(t *testing.T) {
 	host := dialRuntime(t, n, paseoHello())
 	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{
 		"session_id": "paseo-a6", "transcript": sdkSession, "agent": "claude", "status": "idle"}}})
-	waitFor(t, "listed", func() bool { return n.runtimes.transcriptOf("paseo-a6") == sdkSession })
+	waitFor(t, "listed", func() bool { return n.runtimes.TranscriptOf("paseo-a6") == sdkSession })
 	runtimeSessionCall(t, hub, "session.watch", map[string]any{"session_id": "paseo-a6", "since_seq": 3})
 	if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": "paseo-a6", "text": "run the tests please", "client_msg_id": "cm-echo"}); err != nil {
 		t.Fatal(err)
@@ -553,7 +553,7 @@ func TestRuntimeTranscriptEchoAcrossTheMove(t *testing.T) {
 		assistantLine("a1", now, "running them"), userLine("u2", now, "and then deploy"))
 	row["transcript"] = sdkSession
 	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{row}})
-	waitFor(t, "moved to the transcript", func() bool { return n.runtimes.transcriptOf("paseo-a7") == sdkSession })
+	waitFor(t, "moved to the transcript", func() bool { return n.runtimes.TranscriptOf("paseo-a7") == sdkSession })
 	if got := pageTags(t, n, "paseo-a7"); got["run the tests please"] != "cm-tied" || got["and then deploy"] != "cm-late" {
 		t.Fatalf("the transcript's lines carry %v", got)
 	}

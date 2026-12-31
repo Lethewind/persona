@@ -418,8 +418,8 @@ func (m *botChatMeta) botHome(w Worktree) bool {
 	return w.BotHome || known
 }
 
-// tellNobodys has the manager ask again whose chats the sessions are that it does not know of (proto.MethodSessionsBots), when a chat was
-// seen to be no bot's that was not before. The book has it by now.
+// tellNobodys asks the manager to recheck ownership when the book gains or withdraws
+// an ownerless answer. A chat missing from this refresh says nothing.
 func (b *Bridge) tellNobodys(nobodys map[string]bool) {
 	news := false
 	b.told.mu.Lock()
@@ -427,12 +427,12 @@ func (b *Bridge) tellNobodys(nobodys map[string]bool) {
 		b.told.nobodys = map[string]bool{}
 	}
 	for session, is := range nobodys {
-		news = news || is && !b.told.nobodys[session]
+		news = news || is != b.told.nobodys[session]
 		b.told.nobodys[session] = is
 	}
 	b.told.mu.Unlock()
 	if news {
-		b.local.BotsChanged()
+		b.local.BotsChanged(nil)
 	}
 }
 
@@ -493,7 +493,7 @@ func (b *Bridge) tellBots(chats []orcaChat, orcaOf map[string]string) {
 		}
 	}
 	if moved || !maps.EqualFunc(before, now, func(a, b proto.OrcaBot) bool { return reflect.DeepEqual(a, b) }) {
-		b.local.BotsChanged()
+		b.local.BotsChanged(nil)
 	}
 }
 
@@ -512,6 +512,6 @@ func (b *Bridge) tellItems(bots []proto.OrcaBot, waiting map[string]bool) {
 	b.told.list = said.String()
 	b.told.mu.Unlock()
 	if changed {
-		b.local.BotsChanged()
+		b.local.BotsChanged(nil)
 	}
 }

@@ -493,7 +493,7 @@ func (o terminalTurn) Interrupt(ctx context.Context, b agentexec.Binding, req ag
 			return agentexec.InterruptRequested, nil
 		}
 	}
-	if err := n.switchingRefusal(id); err != nil { // as keys says it, before the turn's state
+	if err := n.switching().Refusal(id); err != nil { // as keys says it, before the turn's state
 		return 0, err
 	}
 	// Resolve once, then judge the agent on that actual route. paneFor may discover a host agent or an outside

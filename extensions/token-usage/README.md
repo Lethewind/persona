@@ -184,6 +184,12 @@ name for ties. The per-side limit `n` defaults to 5 and accepts 1–20. `other_g
 account for the rest. `unchanged` includes groups with a flat selected metric whose other counts may
 still have changed. Add all three deltas to recover the overall change for every counter.
 
+When the limit splits a tie, that side reports `omitted_ties`, the number of additional
+groups with the same `metric_delta` as its last row. These groups are already included in
+`other_groups` and `other_delta`. For example, increases of 10, 10 and 2 requests and
+increases of 10, 6 and 6 both leave 12 requests outside a one-row list. Only the first
+list reports `omitted_ties: 1`. With a longer list the tie may be below first place.
+
 A model with 300 more tokens and another with 300 fewer produce a net change of zero. The report keeps
 both rows and avoids dividing their changes by that net. `previous_only` and `recent_only` describe
 where records were seen. They cannot establish that a model was introduced or retired.

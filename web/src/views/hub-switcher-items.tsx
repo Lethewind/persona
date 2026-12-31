@@ -43,7 +43,8 @@ export function useGroupedHubItems(
         hint: undefined,
         icon: undefined,
         divider: false,
-        lead: <AssistantAvatar id={assistant.id} name={assistant.name} isDefault={assistant.isDefault} remote size={28} status={assistant.tone} ring="ring-surface" />,
+        // the status is the line under the name (detail), the row's count its one mark: no dot on the 28 px face
+        lead: <AssistantAvatar id={assistant.id} name={assistant.name} isDefault={assistant.isDefault} remote size={28} />,
         dim: !assistant.online && !assistant.installing,
         tag: assistant.isDefault && several ? t("settings-managers.default") : undefined,
         badge: assistant.badge,

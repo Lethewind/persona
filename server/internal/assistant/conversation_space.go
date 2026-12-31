@@ -3,17 +3,16 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"maps"
-	"slices"
-	"sync"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistant/spacework/spaceretain"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"maps"
+	"slices"
+	"sync"
+	"time"
 )
 
 // spaceOf/runSpace are the state-independent space helpers in spacework, kept as root aliases for the call sites.
@@ -195,7 +194,7 @@ func (s *Service) adoptSpaceConversations(ctx context.Context, store any, rows [
 	launcher := s.settings(ctx).Launcher
 	spaceretain.Adopt(ctx, store, rows, func() string { return randomHex(16) }, func(machine, session string) (string, string) {
 		if row, known := s.historySession(ctx, machine, session); known {
-			if agent := sessionEngineAgent(row); models.AssistantKind(agent) != "" {
+			if agent := proto.SessionEngineAgent(row); models.AssistantKind(agent) != "" {
 				return proto.AssistantExecutionIdentity(agent, row.SourceKind, row.SourceInstanceID, row.Launcher), row.Launcher
 			}
 		}

@@ -8,8 +8,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// ModelProbe tests a single configured model through its launcher. It may block.
+type ModelProbe func(ctx context.Context, launcher, model string) bool
+
 // WatchMarks asks every minute until ctx is done whether configured models are back (ProbeMarks).
-func (o *Owner) WatchMarks(ctx context.Context, d MarkRecords) {
+func (o *Owner) WatchMarks(ctx context.Context, d MarkRecords, probe ModelProbe) {
 	t := time.NewTicker(ModelRecoveryProbeEvery)
 	defer t.Stop()
 	for {
@@ -17,14 +20,14 @@ func (o *Owner) WatchMarks(ctx context.Context, d MarkRecords) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			o.ProbeMarks(ctx, d)
+			o.ProbeMarks(ctx, d, probe)
 		}
 	}
 }
 
 // ProbeMarks asks for each protected conversation on a fallback whether its configured model answers, and notes in the
 // mark that it does. The switch itself happens on the next message.
-func (o *Owner) ProbeMarks(ctx context.Context, d MarkRecords) {
+func (o *Owner) ProbeMarks(ctx context.Context, d MarkRecords, probe ModelProbe) {
 	sessions := d.ModelSessions()
 	launchers := make(map[string]string, len(sessions))
 	persisted := make(map[string]*proto.ModelRecovery, len(sessions))
@@ -39,7 +42,7 @@ func (o *Owner) ProbeMarks(ctx context.Context, d MarkRecords) {
 			return
 		}
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		ok := d.ModelAnswers(cctx, want.Launcher(), want.ProbeFrom())
+		ok := probe(cctx, want.Launcher(), want.ProbeFrom())
 		cancel()
 		if !ok {
 			continue

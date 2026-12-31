@@ -33,7 +33,8 @@ import { acceptanceRecheckText } from "../../assistant/acceptance-recheck";
 import { useCachedDirectionNames } from "../../../lib/direction-names";
 import type { InboxItem } from "../../../lib/inbox";
 import type { Interaction, Session } from "../../../lib/types";
-import { Button, cx, IconButton, Loading, pillClass, toast } from "../../../ui/atoms";
+import { Button, cx, IconButton, Loading, pillClass, toast, useNow } from "../../../ui/atoms";
+import { CodingAgentAvatar } from "../../../ui/CodingAgentAvatar";
 import { askConfirm } from "../../../ui/confirm";
 import { ACCEPT_ALL_MIN, acceptAllItems, acceptVerifications } from "../../../lib/accept-verifications";
 import { sameManager, useShownManager } from "../../../lib/manager-choice";
@@ -41,6 +42,7 @@ import { errorText } from "../../../lib/api";
 import { Icon } from "../../../ui/icons";
 import { StatusMark } from "../../../ui/StatusMark";
 import { cardLine } from "../../chat/dock";
+import { ProgressAgentMetaLine, useProgressAgentIdentity } from "../../assistant/ProgressAgentMeta";
 import { TaskActivityDetail } from "../../assistant/TaskActivityDetail";
 import { useTaskLookup, type AssistantTray } from "../../assistant/Tasks";
 import { AssistantReviewRow, FinishedTasks, heldCards, isDecision, NeedsYouBody, openWaitingSession, ParkedTasks, ProgressTaskRow, waitingSessionTitle, waitsLabel, WrapUpTasks } from "../../assistant/TaskRows";
@@ -307,21 +309,42 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
 /** An Agent that belongs to no task, working: one row of In progress that opens its page. */
 function RunningAgentRow({ session, activity }: { session: Session; activity?: BackgroundWork }) {
   const rpgIcons = useRpgRoleIcons();
+  const machines = useStore((s) => s.machines);
+  const shown = useShownManager();
+  const manager = session.manager ?? shown;
+  useNow(60_000, true);
+  const identity = useProgressAgentIdentity({
+    session,
+    machineId: session.machine_id,
+    rolesEnabled: false,
+    manager,
+    machines,
+    hasAgent: true,
+  });
+  const title = sessionTitle(session);
   const detail = backgroundWorkLine(activity) ?? session.activity?.trim();
   return (
-    <button type="button" data-running-agent={`${session.machine_id}/${session.session_id}`} onClick={() => openAgent(session.machine_id, session.session_id)} className="flex w-full min-w-0 items-center gap-3 rounded-control px-2.5 py-2.5 text-left hover:bg-hover">
+    <button type="button" data-running-agent={`${session.machine_id}/${session.session_id}`} onClick={() => openAgent(session.machine_id, session.session_id)} className="flex w-full min-w-0 items-center gap-3 rounded-control px-3 py-2.5 text-left hover:bg-hover">
       {rpgIcons ? (
-        <span className="relative inline-flex shrink-0" data-rpg-avatar-badge="">
+        <span className="relative flex size-7 shrink-0 items-center justify-center" data-rpg-avatar-badge="">
           <rpgIcons.RpgRoleIcon role={rpgIcons.sessionRpgRole(session)} size={20} />
           <span className="absolute -bottom-0.5 -right-0.5 flex rounded-full bg-surface p-[1px] ring-1 ring-surface">
             <StatusMark state="working" size="sm" />
           </span>
         </span>
       ) : (
-        <span className="flex w-4 shrink-0 justify-center"><StatusMark state="working" /></span>
+        <span className="relative flex size-7 shrink-0 items-center justify-center">
+          <CodingAgentAvatar session={identity.avatarSession} size={28} ring="surface" status={{ state: "working" }} machine={identity.machine} decorative />
+        </span>
       )}
       <div className="min-w-0 flex-1">
-        <div className="truncate text-sm font-semibold">{sessionTitle(session)}</div>
+        <div className="truncate text-sm font-semibold" title={title}>{title}</div>
+        <ProgressAgentMetaLine
+          binding={identity.binding}
+          deviceName={identity.deviceName}
+          deviceOffline={identity.deviceOffline}
+          timeText={identity.timeText}
+        />
         {detail && <TaskActivityDetail activity={activity} detail={detail} />}
       </div>
       <span className="max-w-[40%] shrink-0 truncate text-right text-xs text-ink-2">{stateName("working")}</span>

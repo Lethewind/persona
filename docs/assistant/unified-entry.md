@@ -170,11 +170,11 @@ rule below. Native clients keep their existing two-entry presentation until they
   decision is answerable in the supervising conversation's tray and in the main tray, where a direction's decision is
   grouped under its supervisor. A quiet task's decision can appear there while the global To-dos badge still skips it.
 - **A card passed up from another conversation is in the main chat too (web, Android).** A card a direction's lead or
-  another Persona conversation raised, or an Agent folded under one, keeps that session when its reviewer passes it up
-  with `ask_escalate`. By its session alone it would be listed only there, while the main chat was told "The user is
-  asked now". So the main chat lists it with its own cards, counts it and answers it in place. The rule is the
+  another Persona conversation raised, or an Agent folded under one, keeps its session when passed up. This includes
+  `ask_escalate`, internal questions left undecided when the review hold ends or after two turns, and owner decisions
+  requested during background work. The main chat lists, counts and answers the card in place. The rule is the
   hand-over: the card is no longer `delegating` and carries the `delegate` words. One still held by its reviewer is
-  nobody's row, and a question asked of the owner directly in that conversation stays there. So does a card whose
+  nobody's row, and a question asked in a turn the owner started in that conversation stays there. So does a card whose
   asking session is muted, by itself or with its space, or hidden, by an Agent-folder rule or by hand: the main chat
   neither lists nor counts it, as `persona_cards` leaves it out. The session that asked decides, never the one it
   folds under. The asking conversation keeps the card, and the Agents tab never lists it. On the web the sidebar

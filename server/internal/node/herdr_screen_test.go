@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 	"github.com/nwverse/persona/server/internal/testkit"
@@ -247,7 +247,7 @@ func TestHerdrModesRefusals(t *testing.T) {
 		claudeAgent(sidA, proto.StatusWorking, "w1:p1", "w1:t1", "w1", "/tmp/e", ""),
 		claudeAgent(sidB, proto.StatusBlocked, "w1:p2", "w1:t2", "w1", "/tmp/e", ""))
 	for _, id := range []string{sidA, sidB} {
-		if err := setModes(t, n, id, "", "low"); err != nil || n.switches().EffortChange(id).Target() != "low" {
+		if err := setModes(t, n, id, "", "low"); err != nil || n.books().Picks().EffortChange(id).Target() != "low" {
 			t.Fatalf("standalone effort did not queue: %v", err)
 		}
 		reply, err := request(t, n, "session.modes", map[string]any{"session_id": id, "effort": "high", "queue_effort": true})
@@ -265,7 +265,7 @@ func TestHerdrModesRefusals(t *testing.T) {
 		t.Fatalf("touched terminal: %v", got)
 	}
 	for _, id := range []string{sidA, sidB} {
-		if got := n.switches().EffortChange(id).Target(); got != "high" {
+		if got := n.books().Picks().EffortChange(id).Target(); got != "high" {
 			t.Errorf("%s: pending effort %q", id, got)
 		}
 	}
@@ -485,7 +485,7 @@ func TestTerminalEffortRechecksCLICatalogBeforeTyping(t *testing.T) {
 	if err := n.terminalEdits().ApplyQueuedModelLocked(t.Context(), sidA); rpcCode(err) != "bad_request" || len(f.typed()) != 0 {
 		t.Fatalf("unexpected application: %v, typed=%v", err, f.typed())
 	}
-	if q := n.queuedModelOf(sidA); q == nil || q.Error == "" {
+	if q := n.switching().QueuedModel(sidA); q == nil || q.Error == "" {
 		t.Fatal("missing failed model pick")
 	}
 }
@@ -531,8 +531,8 @@ func TestTerminalPermissionReplacesOrCancelsBypass(t *testing.T) {
 			t.Fatalf("pick %q left pending=%q bypass=%v", mode, pending, row.BypassPending)
 		}
 	}
-	n.tryModeRestart(sidA)
-	if len(drove(f)) > 0 || n.switches().restartMode(sidA) != "" {
+	n.switching().TryRestart(sidA)
+	if len(drove(f)) > 0 || n.books().Switches().Restarts().Ticket(sidA).Mode() != "" {
 		t.Fatal("a cancelled grant ran")
 	}
 }
@@ -605,10 +605,10 @@ func TestTerminalRestartNeverQuitsOverDraftOrApproval(t *testing.T) {
 			knownProcess(t, n, 4101)
 			plain := screenFixture(t, fixture+".txt")
 			f.setScreens("w1:p1", plain, plain)
-			n.switches().setRestart(sidA, proto.ModeBypass, time.Now(), claude.NewLiveProc(4101, "linux:4101", "", 0, nil))
-			n.tryModeRestart(sidA)
-			if n.switches().restartMode(sidA) != proto.ModeBypass || len(drove(f)) != 0 {
-				t.Fatalf("did not wait: pending=%q keys=%v", n.switches().restartMode(sidA), drove(f))
+			n.books().Switches().Restarts().Set(sidA, proto.ModeBypass, time.Now(), switchflow.NewProcess(4101, "linux:4101", "", 0))
+			n.switching().TryRestart(sidA)
+			if n.books().Switches().Restarts().Ticket(sidA).Mode() != proto.ModeBypass || len(drove(f)) != 0 {
+				t.Fatalf("did not wait: pending=%q keys=%v", n.books().Switches().Restarts().Ticket(sidA).Mode(), drove(f))
 			}
 		})
 	}
@@ -653,11 +653,11 @@ func TestTerminalRestartResumesWithMergedPicks(t *testing.T) {
 	})
 	comesUpWhen(f, "w1:p1", func(string) bool { return true })
 	f.reply("session.snapshot", snapshot(nil, nil, []any{claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, "")}, nil))
-	sh := n.switches()
+	sh := n.books().Switches().Restarts()
 	waitFor(t, "restart with merged picks", func() bool {
 		repick(sh, sidA, time.Now())
-		n.tryModeRestart(sidA)
-		return sh.restartMode(sidA) == ""
+		n.switching().TryRestart(sidA)
+		return sh.Ticket(sidA).Mode() == ""
 	})
 	typed := restartTyped(f)
 	for _, want := range []string{"--resume " + sidA, "--model opus", "--effort high", "--permission-mode " + proto.ModeBypass} {

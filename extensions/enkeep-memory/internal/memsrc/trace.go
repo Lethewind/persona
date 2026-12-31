@@ -1616,9 +1616,10 @@ func compileStandingWithOptions(st *store.State, extras []Extra, room int, wantT
 			if pending {
 				hc.Pending = true
 				hc.PersonalDetail = isPersonalDetailEntry(st, e)
-				hc.Subjects = subjectsWithCtx(st, e, false, nil)
-				hc.Domain = deriveWireDomain(e, Entry{Subjects: hc.Subjects})
-				if isPersonalLifeSpace(e.OriginSpace) {
+				rc := pageRenderCtx{spaceDomains: effOpts.SpaceDomains}
+				hc.Subjects = subjectsWithCtx(st, e, false, &rc)
+				hc.Domain = deriveWireDomainWithSpaces(e, Entry{OriginSpace: e.OriginSpace, Subjects: hc.Subjects}, effOpts.SpaceDomains)
+				if isLifeSpace(e.OriginSpace, effOpts.SpaceDomains) && hc.Domain != WireDomainHealth {
 					hc.Domain = WireDomainLife
 				}
 			}

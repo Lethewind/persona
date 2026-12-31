@@ -144,7 +144,7 @@ export function NewSegmentDialog({ open, session, blocked, onClose }: {
           );
         })}
       </div>
-      {(error || (blocked && !busy)) && <p role="alert" className="mt-3 text-sm text-danger">{error || t("assistant-assistantchat.segment_busy")}</p>}
+      {(error || (blocked && !busy)) && <p role="alert" className="mt-3 text-sm text-red">{error || t("assistant-assistantchat.segment_busy")}</p>}
     </Dialog>
   );
 }

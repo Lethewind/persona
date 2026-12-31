@@ -61,8 +61,10 @@ func (c *Component) ObserveFleetSessionTurn(ctx context.Context, machine string,
 		}
 		return
 	}
+	// A newly reported start can reset the review baseline even when the stopped reply is unchanged.
+	discoveredStart := previous.startedAt.IsZero() && !outcome.startedAt.IsZero()
 	if previous.launcher == sess.Launcher && !previous.updatedAt.IsZero() && sess.UpdatedAt.After(previous.updatedAt) &&
-		(previous.status == proto.StatusWorking || previous.lastText != sess.LastText) {
+		(previous.status == proto.StatusWorking || previous.lastText != sess.LastText || discoveredStart) {
 		c.recoverTerminalReviews(ctx, machine, []proto.Session{sess}, map[string]SessionTurnOutcome{sess.SessionID: previous}, false)
 	}
 	errText, _ := LatestTurnError(sess)

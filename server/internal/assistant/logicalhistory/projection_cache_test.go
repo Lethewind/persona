@@ -3,18 +3,17 @@ package logicalhistory
 import (
 	"context"
 	"fmt"
-	"slices"
-	"sync"
-	"sync/atomic"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/proto"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 type projCacheDevices struct {
@@ -122,15 +121,16 @@ func (s *projCacheStore) LogicalConversations(context.Context) ([]db.LogicalConv
 	return slices.Clone(s.rows), nil
 }
 
-type projCacheWritePort struct {
-	WritePort
+type projCacheServices struct {
+	DeviceServices
+	HistoryFeedServices
 	devs ports.Devices
 }
 
-func (w *projCacheWritePort) PhysicalSameMachine(a, b string) bool { return a == b }
-func (w *projCacheWritePort) PhysicalAliases(m string) []string    { return []string{m} }
-func (w *projCacheWritePort) DeviceLayer() ports.Devices           { return w.devs }
-func (w *projCacheWritePort) ForgetSearchRefusals()                {}
+func (w *projCacheServices) PhysicalSameMachine(a, b string) bool { return a == b }
+func (w *projCacheServices) PhysicalAliases(m string) []string    { return []string{m} }
+func (w *projCacheServices) DeviceLayer() ports.Devices           { return w.devs }
+func (w *projCacheServices) ForgetSearchRefusals()                {}
 
 func newProjCacheFixture(tb testing.TB, versioned bool, sessionCount int) (*LogicalDevices, *Component, *projCacheDevices, *projCacheStore) {
 	tb.Helper()
@@ -173,8 +173,8 @@ func newProjCacheFixture(tb testing.TB, versioned bool, sessionCount int) (*Logi
 		Status:    proto.StatusIdle,
 		State:     proto.StateIdle,
 	}}, true)
-	wp := &projCacheWritePort{devs: devs}
-	c := New(fakeHost{base}, wp)
+	wp := &projCacheServices{devs: devs}
+	c := New(fakeHost{base}, WithDeviceServices(wp), WithHistoryFeedServices(wp))
 	ld := NewLogicalDevices(devs, c)
 	wp.devs = ld
 	return ld, c, devs, st

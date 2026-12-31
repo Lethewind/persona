@@ -1170,8 +1170,9 @@ body {
 .dark { --project-other: #4bbfcc; }
 /* The user's own messages: iOS Agents' pale blue (apple/Shared/Design/Styles/Glass.swift, ColorSpec.blue, #2672);
    a message relayed from another conversation and a tool's inline detail keep the neutral gray. */
-@theme inline { --color-user-bubble: var(--user-bubble); --color-neutral-bubble: var(--neutral-bubble); --color-status-waiting: var(--status-waiting); }
+@theme inline { --color-user-bubble: var(--user-bubble); --color-neutral-bubble: var(--neutral-bubble); --color-status-waiting: var(--status-waiting); --color-status-working: var(--status-working); }
 @keyframes breathe{0%,to{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.82)}}
+@keyframes bg-pulse{0%,to{opacity:.95}50%{opacity:.42}}
 @keyframes slide-up{0%{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
 /* a Feishu message a Pin jumped to: lit, then gone */
 @keyframes pin-flash{0%,35%{opacity:.9}to{opacity:0}}
@@ -1887,15 +1888,22 @@ select:not([multiple], [size], .appearance-none) {
 .status-mark[data-shape="wait"] { --mark-clock-size: var(--mark-clock); display: inline-flex; width: var(--mark-clock-size); height: var(--mark-clock-size); margin: calc((var(--mark-size) - var(--mark-clock-size)) / 2); color: var(--mark-color); border-radius: 0; }
 .status-mark[data-shape="wait"][data-size="sm"] { --mark-clock-size: var(--mark-clock-sm); }
 .status-mark[data-shape="wait"] > svg { width: 100%; height: 100%; }
+.status-mark[data-shape="bg"] { --mark-clock-size: var(--mark-clock); display: inline-flex; width: var(--mark-clock-size); height: var(--mark-clock-size); margin: calc((var(--mark-size) - var(--mark-clock-size)) / 2); color: var(--mark-color); border-radius: 0; animation: bg-pulse 2.4s ease-in-out infinite; }
+.status-mark[data-shape="bg"][data-size="sm"] { --mark-clock-size: var(--mark-clock-sm); }
+.status-mark[data-shape="bg"] > svg { width: 100%; height: 100%; }
 .status-mark[data-shape="arc"] { width: var(--mark-spin-size); height: var(--mark-spin-size); margin: calc((var(--mark-size) - var(--mark-spin-size)) / 2); color: var(--status-arc); border-radius: 0; will-change: transform; --busy-cycles: 100; animation: spin-long calc(var(--mark-spin-dur) * 100) linear infinite; }
-.status-mark.sidebar-persona-orbit[data-shape="arc"] {
-  --mark-color: var(--orange);
+.status-mark.sidebar-persona-orbit[data-shape="arc"],
+.status-mark.sidebar-persona-orbit[data-shape="bg"] {
   --mark-spin-size: var(--sidebar-persona-orbit);
   position: absolute;
   inset: calc((100% - var(--sidebar-persona-orbit)) / 2);
+  width: var(--mark-spin-size);
+  height: var(--mark-spin-size);
   margin: 0;
   pointer-events: none;
 }
+.status-mark.sidebar-persona-orbit[data-shape="arc"] { --mark-color: var(--orange); }
+.status-mark.sidebar-persona-orbit[data-shape="bg"] { color: var(--mark-color); border-radius: 9999px; }
 .status-mark.sidebar-persona-orbit[data-orbit-shape="tile"] {
   --mark-spin-size: var(--sidebar-tile-orbit, 24px);
   inset: calc((100% - var(--mark-spin-size)) / 2);
@@ -1906,6 +1914,13 @@ select:not([multiple], [size], .appearance-none) {
   animation: none;
   mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
+}
+.status-mark.sidebar-persona-orbit[data-orbit-shape="tile"][data-shape="bg"] {
+  padding: 0;
+  overflow: visible;
+  mask: none;
+  box-shadow: inset 0 0 0 1.5px var(--mark-color);
+  animation: bg-pulse 2.4s ease-in-out infinite;
 }
 .sidebar-tile-orbit-track {
   position: absolute;

@@ -598,3 +598,57 @@ func TestInvokeRefusedWhileRegistrantInitializingThenDelivered(t *testing.T) {
 		t.Fatalf("registrant calls = %d, want 1 after ready", sender.calls.Load())
 	}
 }
+
+// TestCallerLivenessIsBoundToItsOwnRegistration verifies a live same-path registration for owner B does not rescue
+// owner A after A's contribution was switched off: A is not delivered, while B is.
+func TestCallerLivenessIsBoundToItsOwnRegistration(t *testing.T) {
+	m := startManager(t)
+	ownerA := startFakeExtension(t, "owner-a", `{
+      "manifest_version": 1, "id": "owner-a", "name": "A", "version": "1.0.0",
+      "engines": {"extension_protocol": 1},
+      "runtime": {"command": {"linux-amd64": "bin/x"}, "http": true},
+      "activation_events": ["on_startup"],
+      "contributes": {"api": [{"id": "ownerapi-a", "prefix": "ownerapi-a"}]},
+      "exports": {"extension_points": [{"id": "sender", "version": 2, "invoke_http": true}]}
+    }`)
+	ownerB := startFakeExtension(t, "owner-b", `{
+      "manifest_version": 1, "id": "owner-b", "name": "B", "version": "1.0.0",
+      "engines": {"extension_protocol": 1},
+      "runtime": {"command": {"linux-amd64": "bin/x"}, "http": true},
+      "activation_events": ["on_startup"],
+      "contributes": {"api": [{"id": "ownerapi-b", "prefix": "ownerapi-b"}]},
+      "exports": {"extension_points": [{"id": "sender", "version": 2, "invoke_http": true}]}
+    }`)
+	sender := startFakeExtension(t, "sender", `{
+      "manifest_version": 1, "id": "sender", "name": "Sender", "version": "1.0.0",
+      "engines": {"extension_protocol": 1},
+      "runtime": {"command": {"linux-amd64": "bin/x"}, "http": true},
+      "activation_events": ["on_startup"],
+      "contributes": {
+        "owner-a.sender": [{"id": "a", "invoke_path": "/outbound/send"}],
+        "owner-b.sender": [{"id": "b", "invoke_path": "/outbound/send"}]
+      }
+    }`)
+	installRemote(t, m, ownerA)
+	installRemote(t, m, ownerB)
+	installRemote(t, m, sender)
+	waitReady(t, m, "sender")
+	switchContribution(t, m, "sender", "owner-a.sender", "a", false)
+
+	path := "/api/v1/extensions/sender/outbound/send"
+	before := sender.calls.Load()
+	code, out := asCaller(t, m, "extension", "owner-a", "POST", path, `{}`)
+	if code != http.StatusConflict || out["code"] != "extension_not_called" {
+		t.Fatalf("A code=%d body=%v, want 409 extension_not_called", code, out)
+	}
+	if sender.calls.Load() != before {
+		t.Fatalf("registrant received A's call: %d -> %d", before, sender.calls.Load())
+	}
+	code, out = waitInvokeDelivered(t, m, "extension", "owner-b", path, `{}`)
+	if code != http.StatusOK || out["ok"] != true {
+		t.Fatalf("B code=%d body=%v, want 200", code, out)
+	}
+	if sender.calls.Load() != before+1 {
+		t.Fatalf("registrant calls = %d, want %d", sender.calls.Load(), before+1)
+	}
+}

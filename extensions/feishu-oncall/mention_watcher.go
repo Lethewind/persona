@@ -938,6 +938,7 @@ type groupChatInspection struct {
 }
 
 type feishuBridge interface {
+	verifiedOwner(context.Context, string) bool
 	GetChatInfo(ctx context.Context, chatID string) (*feishuChatInfo, error)
 	ListChatBots(ctx context.Context, chatID string) ([]feishuChatBot, error)
 	ListChatMessages(ctx context.Context, chatID string, pageSize int) ([]feishuChatMessage, error)

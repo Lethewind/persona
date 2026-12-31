@@ -20,6 +20,8 @@
   "agents-highlights.view_all_agents",
   "agents-unread.agent_introduced_unread_",
   "agents-unread.background_unread_",
+  "approval-action.message_preview_missing",
+  "approval-action.message_preview_truncated",
   "approval-impact.review",
   "assistant-assistantchat.main_rotated",
   "assistant-assistantchat.open_rotated_main",

@@ -29,12 +29,9 @@ const OpaqueLookupMax = 1024
 // node-side meter package.
 const OpaqueWindow = 14 * 24 * time.Hour
 
-// OpaqueEntry is one cached opaque-id lookup. A nil Paths is a cached miss;
-// otherwise Paths are the matches to revalidate on every call. Fields stay
-// unexported: the node root aliases this type for its historical map field and
-// reaches the decision through Lookup, so the library adds no exported record
-// shape.
-type OpaqueEntry struct {
+// opaqueEntry is one cached opaque-id lookup. A nil paths is a cached miss;
+// otherwise paths are the matches to revalidate on every call.
+type opaqueEntry struct {
 	homes string
 	home  string
 	stamp []int64
@@ -105,12 +102,11 @@ func WithOpaqueTTL(ttl time.Duration) OpaqueOption {
 // and the node restarted. This is a read lookup, not inventory: a hit must not
 // register the source, which would advertise old or archived conversations.
 //
-// The cache map is shared with the node root's historical oldCache field via a
-// type alias; mu serializes map access exactly as the node mutex did. All
-// fields are unexported so the package adds no exported record shape.
+// The hit/miss ledger is private to the lookup, serialized by its own mutex,
+// and bounded by directory stamps, a one-minute TTL and OpaqueLookupMax entries.
 type OpaqueLookup struct {
-	cache    map[string]OpaqueEntry
-	mu       sync.Locker
+	mu       sync.Mutex
+	cache    map[string]opaqueEntry
 	ttl      time.Duration
 	max      int
 	now      func() time.Time
@@ -123,12 +119,10 @@ type OpaqueLookup struct {
 	threadID OpaqueThreadID
 }
 
-// NewOpaqueLookup builds a resolver over the shared cache map. A nil cache is
-// initialized on first write; a nil locker makes the resolver single-goroutine.
-func NewOpaqueLookup(cache map[string]OpaqueEntry, mu sync.Locker, opts ...OpaqueOption) *OpaqueLookup {
+// NewOpaqueLookup builds a resolver with its own private mutex and ledger.
+func NewOpaqueLookup(opts ...OpaqueOption) *OpaqueLookup {
 	l := &OpaqueLookup{
-		cache: cache,
-		mu:    mu,
+		cache: map[string]opaqueEntry{},
 		ttl:   OpaqueLookupTTL,
 		max:   OpaqueLookupMax,
 		now:   time.Now,
@@ -154,18 +148,6 @@ func (l *OpaqueLookup) clock() time.Time {
 func (l *OpaqueLookup) log(format string, args ...any) {
 	if l.logf != nil {
 		l.logf(format, args...)
-	}
-}
-
-func (l *OpaqueLookup) lock() {
-	if l.mu != nil {
-		l.mu.Lock()
-	}
-}
-
-func (l *OpaqueLookup) unlock() {
-	if l.mu != nil {
-		l.mu.Unlock()
 	}
 }
 
@@ -337,9 +319,9 @@ func (l *OpaqueLookup) Cached(id, key string, stamp []int64, legacy string) (str
 }
 
 func (l *OpaqueLookup) cached(id, key string, stamp []int64, legacy string) (string, bool) {
-	l.lock()
+	l.mu.Lock()
 	m, ok := l.cache[id]
-	l.unlock()
+	l.mu.Unlock()
 	if !ok || m.homes != key || !slices.Equal(m.stamp, stamp) {
 		return "", false
 	}
@@ -362,15 +344,12 @@ func (l *OpaqueLookup) cached(id, key string, stamp []int64, legacy string) (str
 }
 
 func (l *OpaqueLookup) remember(id, key, home string, paths []string, stamp []int64) {
-	l.lock()
-	defer l.unlock()
-	if l.cache == nil {
-		l.cache = map[string]OpaqueEntry{}
-	}
-	if l.max > 0 && len(l.cache) >= l.max {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.cache) >= l.max {
 		clear(l.cache)
 	}
-	l.cache[id] = OpaqueEntry{
+	l.cache[id] = opaqueEntry{
 		homes: key,
 		home:  home,
 		paths: slices.Clone(paths),

@@ -130,10 +130,13 @@ func TestKeyCommandFailureWithABackgroundProcessIsAnError(t *testing.T) {
 		"echo k; exit 3": "rt: key_command: exit status 3",
 		"true":           "rt: key_command printed nothing",
 	} {
-		p, pidFile := backgroundKeyCommand(t, holdingOutput, then)
-		if _, err := credentialWithin(t, p); err == nil || !strings.Contains(err.Error(), want) {
-			t.Errorf("%s: credential error = %v; want %q", then, err, want)
-		}
-		waitBackgroundGone(t, pidFile)
+		t.Run(then, func(t *testing.T) {
+			t.Parallel()
+			p, pidFile := backgroundKeyCommand(t, holdingOutput, then)
+			if _, err := credentialWithin(t, p); err == nil || !strings.Contains(err.Error(), want) {
+				t.Errorf("credential error = %v; want %q", err, want)
+			}
+			waitBackgroundGone(t, pidFile)
+		})
 	}
 }

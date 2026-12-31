@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -103,6 +104,11 @@ func (f *inputFixture) want(got, want string) {
 	}
 }
 
+// inBubble runs a subtest on fake time, which passes the waits for a pane or a journal lock that stays.
+func inBubble(fn func(*testing.T)) func(*testing.T) {
+	return func(t *testing.T) { synctest.Test(t, fn) }
+}
+
 func TestTUIAcceptedInputOutlivesTheProcess(t *testing.T) {
 	f := newInputFixture(t)
 	f.queue(f.accept("typed"), false)
@@ -148,12 +154,14 @@ func TestTUIAcceptedInputGoesInOnce(t *testing.T) {
 }
 
 func TestTUIUnsettledPaneLeavesWaitingInputUnconfirmed(t *testing.T) {
-	f := newInputFixture(t)
-	f.queue(f.accept("typed"), false)
-	waiting := f.accept("waiting")
-	f.want(f.recover(false), "unconfirmed typed, unconfirmed waiting")
-	// It was never typed, so the process that has it on stdin may still take it.
-	f.queue(waiting, false)
+	synctest.Test(t, func(t *testing.T) {
+		f := newInputFixture(t)
+		f.queue(f.accept("typed"), false)
+		waiting := f.accept("waiting")
+		f.want(f.recover(false), "unconfirmed typed, unconfirmed waiting")
+		// It was never typed, so the process that has it on stdin may still take it.
+		f.queue(waiting, false)
+	})
 }
 
 func TestTUIStopKeepsItsTime(t *testing.T) {
@@ -190,7 +198,7 @@ func TestTUIReadWinsOverStopAndUnconfirmed(t *testing.T) {
 		}
 		f.want(f.recover(true), "read one")
 	})
-	t.Run("read by the old process after it was settled", func(t *testing.T) {
+	t.Run("read by the old process after it was settled", inBubble(func(t *testing.T) {
 		f := newInputFixture(t)
 		f.queue(f.accept("one"), false)
 		f.want(f.recover(false), "unconfirmed one")
@@ -205,7 +213,7 @@ func TestTUIReadWinsOverStopAndUnconfirmed(t *testing.T) {
 		}
 		_ = j.Close()
 		f.want(f.recover(true), "read one")
-	})
+	}))
 }
 
 func TestTUIOlderInputsDoNotFollowNewerOnes(t *testing.T) {
@@ -216,7 +224,7 @@ func TestTUIOlderInputsDoNotFollowNewerOnes(t *testing.T) {
 		f.read("newer")
 		f.want(f.recover(true), "read newer, unconfirmed older")
 	})
-	t.Run("a process started without the journal", func(t *testing.T) {
+	t.Run("a process started without the journal", inBubble(func(t *testing.T) {
 		f := newInputFixture(t)
 		f.queue(f.accept("typed"), false)
 		f.accept("waiting")
@@ -228,7 +236,7 @@ func TestTUIOlderInputsDoNotFollowNewerOnes(t *testing.T) {
 		_ = held.Close()
 		f.accept("newer")
 		f.want(f.recover(true), "replay newer, unconfirmed typed, unconfirmed waiting")
-	})
+	}))
 }
 
 func TestReadInputMarkWhitespaceAndParseError(t *testing.T) {

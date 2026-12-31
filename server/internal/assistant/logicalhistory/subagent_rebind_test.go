@@ -3,12 +3,11 @@ package logicalhistory
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestSubagentWatchClonesParamsPayload(t *testing.T) {
@@ -32,12 +31,12 @@ func TestSubagentWatchClonesParamsPayload(t *testing.T) {
 	}
 }
 
-type hookSubagentWritePort struct {
-	*subagentWritePort
+type hookSubagentServices struct {
+	*subagentServices
 	onWatch func(sessionID string)
 }
 
-func (w *hookSubagentWritePort) PhysicalCall(ctx context.Context, basis PhysicalBasis, epoch int64, lease *HeldLease, machine, method string, params any) (json.RawMessage, error) {
+func (w *hookSubagentServices) PhysicalCall(ctx context.Context, basis PhysicalBasis, epoch int64, lease *HeldLease, machine, method string, params any) (json.RawMessage, error) {
 	if method == "session.watch" && w.onWatch != nil {
 		if p, ok := params.(map[string]any); ok {
 			if id, _ := p["session_id"].(string); id != "" {
@@ -45,13 +44,13 @@ func (w *hookSubagentWritePort) PhysicalCall(ctx context.Context, basis Physical
 			}
 		}
 	}
-	return w.subagentWritePort.PhysicalCall(ctx, basis, epoch, lease, machine, method, params)
+	return w.subagentServices.PhysicalCall(ctx, basis, epoch, lease, machine, method, params)
 }
 
 func TestRebindSubagentsReleasesWatchOnConcurrentUnwatch(t *testing.T) {
 	c, _, baseW, conv := subagentFixture(t)
-	hw := &hookSubagentWritePort{subagentWritePort: baseW}
-	c.w = hw
+	hw := &hookSubagentServices{subagentServices: baseW}
+	c.devices, c.historyFeed = hw, hw
 	ctx := t.Context()
 
 	if _, _, err := c.SubagentCall(ctx, nil, "m", "session.watch", "first@new", json.RawMessage(`{"session_id":"first@new"}`)); err != nil {

@@ -64,6 +64,8 @@ class Plugin:
             raise RpcError("initialize first", "not_initialized")
         if method == "ping":
             return {}
+        if method == "drain":
+            return self.connector.drain(params)
         for namespace, methods in ((NAMESPACE, self.connector.methods), (CHANNEL_NAMESPACE, self.connector.channel_methods)):
             if not method.startswith(namespace):
                 continue

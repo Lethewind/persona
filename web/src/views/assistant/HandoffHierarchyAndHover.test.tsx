@@ -21,7 +21,8 @@ import type { Session } from "../../lib/types";
 import { avatarParts } from "../../ui/CodingAgentAvatar";
 import { RoleActivityContent } from "../chat/CollaborationHeader";
 import { HANDOFF_HOVER_DWELL_MS } from "./Handoff";
-import { HandoffCard } from "./HandoffGroup";
+import { HandoffCard, planHandoffs } from "./HandoffGroup";
+import type { TaskPlan } from "../../lib/feed";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -245,5 +246,87 @@ describe("HandoffHoverCard parity, covered retry copy, and typography", () => {
 
     const roleChip = preview.querySelector<HTMLElement>("[data-handoff-hover-role]")!;
     expect(roleChip.classList.contains("text-label")).toBe(true);
+  });
+
+  it("displays reroute origin badge and hover reason when a plan task moved machines", async () => {
+    const previous = currentLanguage();
+    try {
+      await initI18n("en");
+      const plan: TaskPlan = {
+        id: "plan-reroute",
+        conversation: "conv-1",
+        state: "started",
+        created_at: at,
+        tasks: [{
+          title: "Run Linux integration suite",
+          prompt: "Run checks",
+          machine: "linux-backup",
+          cwd: "/home/dev/repo",
+          todo_id: "todo-reroute",
+          reroute: {
+            from_machine: "Linux Devbox",
+            to_machine: "Linux Backup",
+            reason: "Moved from Linux Devbox to Linux Backup: load exceeded limit",
+          },
+        }],
+      };
+      const reroutedSession: Session = { ...baseSession, machine_id: "linux-backup", session_id: "sess-rr" };
+      Object.assign(getState(), {
+        assistant: { manager: BUILTIN_MANAGER, conversations: [], collaboration_roles: false },
+        machines: [
+          { id: "linux-devbox", name: "Linux Devbox", online: true },
+          { id: "linux-backup", name: "Linux Backup", online: true },
+        ],
+        todos: [{
+          id: "todo-reroute",
+          title: "Run Linux integration suite",
+          origin: "conv-1",
+          plan_id: plan.id,
+          created_at: at,
+          updated_at: at,
+          agents: [{ machine_id: "linux-backup", session_id: "sess-rr", linked_at: at, agent: "claude" }],
+        }],
+      });
+      await act(async () => { applyCompleteSessions([reroutedSession]); });
+
+      const handoffs = planHandoffs(plan, { [plan.id]: plan }, getState(), at);
+      expect(handoffs).toHaveLength(1);
+      expect(handoffs[0]!.rerouteFrom).toBe("Linux Devbox");
+      expect(handoffs[0]!.rerouteTo).toBe("Linux Backup");
+
+      act(() => root.render(<HandoffCard handoff={handoffs[0]!} />));
+      const card = host.querySelector<HTMLElement>("[data-handoff-card]")!;
+      const device = card.querySelector<HTMLElement>("[data-handoff-device]")!;
+      expect(device.getAttribute("data-handoff-device-rerouted")).toBe("true");
+      expect(device.textContent).toContain("Linux Backup");
+      expect(device.querySelector("[data-handoff-reroute]")?.textContent).toBe("Moved from Linux Devbox");
+      expect(device.getAttribute("title")).toContain("Moved from Linux Devbox to Linux Backup");
+
+      const preview = await openHover(card);
+      const hoverReroute = preview.querySelector<HTMLElement>("[data-handoff-hover-reroute]")!;
+      expect(hoverReroute).not.toBeNull();
+      expect(hoverReroute.textContent).toContain("Moved from Linux Devbox to Linux Backup");
+    } finally {
+      await initI18n(previous);
+    }
+  });
+
+  it("omits reroute indicator when from_machine matches to_machine", async () => {
+    Object.assign(getState(), {
+      assistant: { manager: BUILTIN_MANAGER, conversations: [], collaboration_roles: false },
+      machines: [{ id: baseSession.machine_id, name: "Example Box", online: true }],
+    });
+    await act(async () => { applyCompleteSessions([baseSession]); });
+
+    act(() => root.render(
+      <HandoffCard handoff={{
+        key: "same-machine", title: "Normal task", wake: "created",
+        mid: baseSession.machine_id, sid: baseSession.session_id,
+        rerouteFrom: "Example Box", rerouteTo: "Example Box",
+      }} />,
+    ));
+    const device = host.querySelector<HTMLElement>("[data-handoff-device]")!;
+    expect(device.getAttribute("data-handoff-device-rerouted")).toBeNull();
+    expect(device.querySelector("[data-handoff-reroute]")).toBeNull();
   });
 });

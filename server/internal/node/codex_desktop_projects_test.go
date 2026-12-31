@@ -111,14 +111,11 @@ func TestCodexAppStateFindsNativeProjectsWhenSQLiteBecomesAvailable(t *testing.T
 		"app-server-project-id-by-legacy-project-id-by-host": map[string]any{"local:" + home: map[string]string{"legacy": "native"}},
 	})
 	projectSQL(t, home, nativeProjectSchema+`INSERT INTO projects VALUES ('native', 'Current name', 0);`)
-	previousDirs, previousPath := codexSQLiteFallbackDirs, os.Getenv("PATH")
-	codexSQLiteFallbackDirs = func() []string { return nil }
-	t.Cleanup(func() { codexSQLiteFallbackDirs = previousDirs })
+	previousPath := os.Getenv("PATH")
 	t.Setenv("PATH", t.TempDir())
 	if first := loadCodexAppState(home); first == nil || first.projects["legacy"].Name() != "Old name" {
 		t.Fatalf("legacy state without SQLite = %+v", first)
 	}
-	codexSQLiteFallbackDirs = previousDirs
 	t.Setenv("PATH", previousPath)
 	expireProjectCatalog(home)
 	if recovered := loadCodexAppState(home); recovered == nil || recovered.projects["legacy"].Name() != "Current name" {

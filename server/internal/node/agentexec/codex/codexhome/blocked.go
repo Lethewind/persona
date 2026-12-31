@@ -1,10 +1,17 @@
 package codexhome
 
-import "github.com/nwverse/persona/server/internal/proto"
+import (
+	"github.com/nwverse/persona/server/internal/localpath"
+	"github.com/nwverse/persona/server/internal/proto"
+)
 
-// HomeBlocker decides whether a Codex home matches the node's blocked-directory
-// patterns (#24650). The node owns home canonicalization (including its list-pass
-// cache) and the real home path; the decision itself is node-free.
+// BlockedCanonical applies patterns when the caller already resolved def and
+// canon. canonicalize maps the raw path for the default-home exemption.
+func BlockedCanonical(nodeHome, raw, canon, def, legacy string, patterns []string, canonicalize func(string) string) bool {
+	return NewHomeBlocker(nodeHome, func() string { return localpath.RealHome(nodeHome) }, canonicalize).
+		Blocked(raw, canon, def, legacy, patterns)
+}
+
 type HomeBlocker struct {
 	home         string
 	realHome     func() string

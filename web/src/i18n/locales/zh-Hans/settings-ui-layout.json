@@ -878,8 +878,6 @@
   "item_tasks_board_find_desc": "在任务面板中按关键词筛选任务。",
   "item_tasks_direction_okr": "方向 OKR 与效果归因看板",
   "item_tasks_direction_okr_desc": "在具体方向概览中展示本期目标、趋势图、三态归因拆解与主管主动引导建议。",
-  "item_tasks_direction_okr_collection": "手动 OKR 采集操作",
-  "item_tasks_direction_okr_collection_desc": "显示采集状态，并可从该方向的专用计划请求一次最新测量。",
   "item_tasks_delete": "删除任务",
   "item_tasks_delete_desc": "确认后永久删除当前任务。",
   "item_tasks_done_check": "完成核验",

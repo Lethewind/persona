@@ -219,7 +219,7 @@ extension APIClient {
             return SessionListPage(sessions: try await personalAgentSessions(), remove: [], hasMore: nil, nextCursor: nil, revision: nil, total: nil)
         }
         let blocks = (bots ?? Self.bots) as? BotBlocks
-        let asked = blocks?.ask()
+        let asked = blocks?.ask(page: cursor, of: .rows(group))
         var parameters = query.parameters
         if let limit { parameters["limit"] = String(limit) }
         if let cursor { parameters["cursor"] = cursor }
@@ -233,7 +233,7 @@ extension APIClient {
         let page = try await Task.detached(priority: .userInitiated) {
             try JSON.decoder.decode(SessionListPage<PersonalAgentSession>.self, from: response)
         }.value
-        if let blocks, let asked { blocks.hear(page.sessions.map { BotWord($0, group: group) }, group: group, asked: asked) }
+        if let blocks, let asked { blocks.hear(rows: page.sessions.map { BotWord($0, group: group) }, next: page.nextCursor, group: group, asked: asked) }
         return page
     }
 
@@ -248,8 +248,13 @@ extension APIClient {
         return row
     }
 
+    /// Every row at once: what a view reads that searches, pins, groups, sorts or filters them itself, and what Siri lists.
     func personalAgentSessions() async throws -> [PersonalAgentSession] {
-        try await get("/api/v1/agents/sessions", as: AgentSessions.self).sessions
+        let blocks = (bots ?? Self.bots) as? BotBlocks
+        let asked = blocks?.ask()
+        let rows = try await get("/api/v1/agents/sessions", as: AgentSessions.self).sessions
+        if let blocks, let asked { blocks.hear(rows.map { BotWord($0, group: group) }, group: group, asked: asked) }
+        return rows
     }
 
     func personalAgentMessages(_ id: String, cursor: String? = nil, limit: Int = 30) async throws -> PersonalAgentPage {

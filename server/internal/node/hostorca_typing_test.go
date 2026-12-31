@@ -162,6 +162,7 @@ func TestOrcaLauncherSwitchRestartsInTheSameTerminal(t *testing.T) {
 			if ctrlC++; ctrlC == 2 { // claude quits to its shell
 				_ = os.Remove(filepath.Join(home, ".claude", "sessions", "4242.json"))
 				procs.set("tab1:leaf1")
+				staleScan(n.hosts.Get(host.Orca).(*orcaHost))
 				o.SetProcess("term_1", orcarttest.ShellAtRest(orcaShellPID))
 				o.SetScreen("term_1", "% ")
 			}
@@ -173,6 +174,7 @@ func TestOrcaLauncherSwitchRestartsInTheSameTerminal(t *testing.T) {
 			}
 			writeClaudePID(t, home, newPID, sidA)
 			procs.set("tab1:leaf1", orca.NewProc(newPID, "claude", "", time.Time{}, ""))
+			staleScan(n.hosts.Get(host.Orca).(*orcaHost))
 			o.SetProcess("term_1", orcarttest.Running("claude", orcaShellPID))
 			o.SetScreen("term_1", orcaClaudeScreen(orcaManualFooter))
 		}

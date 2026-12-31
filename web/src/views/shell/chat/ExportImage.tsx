@@ -50,6 +50,7 @@ import {
   type ShareRemovedTextOp,
 } from "../../chat/share-image-dom";
 import { checkImageClipboardAvailability, copyExportedImage } from "../../chat/share-image-clipboard";
+import { FixedTextScale } from "../../../ui/text-scale-factor";
 import {
   clampShareWidth,
   clearSavedRedactTerms,
@@ -1309,11 +1310,13 @@ export function ExportImage({ open = true, source, onClose }: ExportImageProps) 
       className={cx("pointer-events-none fixed top-0", sheetDarkClass)}
       style={{ left: -10000, width: metrics.contentWidth, visibility: "hidden", "--text-scale": 1 } as React.CSSProperties}
     >
-      <ViewMarkdownRenderer.Provider value={ViewMarkdown}>
-        <div ref={sourceRef} style={{ display: "flex", flexDirection: "column", gap: GAP }}>
-          {blocks}
-        </div>
-      </ViewMarkdownRenderer.Provider>
+      <FixedTextScale>
+        <ViewMarkdownRenderer.Provider value={ViewMarkdown}>
+          <div ref={sourceRef} style={{ display: "flex", flexDirection: "column", gap: GAP }}>
+            {blocks}
+          </div>
+        </ViewMarkdownRenderer.Provider>
+      </FixedTextScale>
     </div>
   ) : null;
 
@@ -1576,6 +1579,7 @@ export function ExportImage({ open = true, source, onClose }: ExportImageProps) 
                           "--text-scale": 1,
                         } as React.CSSProperties}
                       >
+                        <FixedTextScale>
                         <div
                           ref={cardRef}
                           className="share-export-card"
@@ -1635,6 +1639,7 @@ export function ExportImage({ open = true, source, onClose }: ExportImageProps) 
                             page={pageTagText}
                           />
                         )}
+                        </FixedTextScale>
                       </div>
                     </div>
 

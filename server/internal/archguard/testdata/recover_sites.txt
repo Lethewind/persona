@@ -6,6 +6,7 @@
 # Paths are relative to server/; the reason follows the path on the same line.
 cmd/password-wasm/main.go the browser's password worker answers a failed OPAQUE step with its JSON error instead of ending the WASM program
 extensions/cache-monitor/program.go fetchSnapshot runs each coalesced hub usage fetch on a background goroutine past the extension host per-request recovery boundary, so a panic in the fetch goroutine is recovered to detach the flight and return a redacted error instead of crashing the process
+internal/node/agentexec/termhost/herdr/installer.go Installer.run executes a caller-supplied InstallJob on a background goroutine past the request recovery boundary; recovering a panic records the failure, clears current, and closes attempt.done so waiters never deadlock and later installs can retry
 internal/node/agentexec/terminal_arbitrator.go the terminal scan runs read-only family and plugin detectors as untrusted code in its own goroutines; a panic in one detector is recorded as that detector's diagnostic so one family cannot fail the scan or the sibling detectors
 internal/agents/avatar.go the SVG rasterizer panics on some malformed images, and an avatar that cannot be drawn is an error
 internal/assistant/approvaldurable/send_facts.go the bounded async send-fact subscriber worker isolates panics in caller-supplied subscriber callbacks so one misbehaving observer cannot crash the worker or starve sibling observers
@@ -21,6 +22,7 @@ internal/assistant/models/profile_trial.go a model-routing trial logs its panic,
 internal/assistant/modruntime/routes.go register turns ServeMux's panic on a conflicting module route into the error that leaves the module out
 internal/assistant/outboundcomposeadapt/component.go detached shadow and async outbound compose goroutines log any panic with stack and fall back to publishing the baseline draft so outbound composition can never crash the assistant or drop an approval card
 internal/assistant/placement/fanout.go EvaluateCandidates isolates a panicking candidate probe goroutine across bounded workers so one machine probe failure fails closed (false) without crashing the server process or starving sibling candidates
+internal/assistant/todo/roundread/collect.go Collect runs caller-supplied item functions on bounded worker goroutines and recovers any worker panic solely to abort sibling dispatch and re-panic the value on the caller goroutine after active workers drain
 internal/domainkit/defect/defect.go defect.Catch, the one recover() a site in catch_sites.txt defers
 internal/extension/sourcevalidate/child.go the disposable validator child refuses a source whose parse panics, answering only its fixed verdict
 internal/extmgr/extension_build.go the build checks' reporter stops a check by panicking with its own type, which run turns into an error; any other panic goes on
@@ -34,3 +36,4 @@ internal/node/machineops/local/preview_thumb.go SVG thumbnail drawer panics on s
 internal/outboundhook/dispatch.go a Provider is untrusted hook code the seam does not own; the Prepare and Observe workers recover its panics, log only the cached provider id plus a bounded type classification and fail open so one provider cannot stop the send path or its siblings (issue #34534)
 internal/rpc/rpc.go a caller-provided writer or line hook can panic in a worker, so the waiting caller receives the panic or the transport owner receives the detached failure
 internal/node/codexqueue/cache.go the existing asynchronous queue reader isolates one wire callback per attempt so failure marks the projection unverified and preserves a later invalidation
+internal/node/transcriptindex/flights.go FlightGroup.Do runs a caller-supplied read function on a shared background goroutine; recovering a panic evicts the flight, turns it into an error, and closes f.done so coalesced waiters never deadlock

@@ -282,13 +282,20 @@ export function DraftCard({ it, onEdit, onSend }: { it: InboxItem; onEdit: () =>
   const kept = useUnsentReply(key);
   const dropped = useDroppedChanges(key);
   // the four lines may cut it: "Show all" shows the rest in place, so it is read before "Send" (#4742)
-  const [open, setOpen] = useState(false);
+  // A folded draft needs its full body seen before one-tap Send. Both states are keyed by the draft identity and
+  // text, so a new draft or a regenerated body starts folded and unseen on its first render.
   const text = kept ?? draft ?? "";
+  const draftBodyKey = `${key}\0${text}`;
+  const [seenBodyKey, setSeenBodyKey] = useState<string | null>(null);
+  const [expandedBodyKey, setOpen] = useState<string | null>(null);
+  const open = expandedBodyKey === draftBodyKey;
+  const fullBodySeen = seenBodyKey === draftBodyKey;
   const { ref: textRef, cut: long } = useClamped<HTMLParagraphElement>(open, "y", text);
   if (!draft) return null;
   const changes = keptChanges(it, dropped);
   // as sent: a failed send keeps the text trimmed, and the AI's own draft with a trailing newline is not an edit
   const edited = (kept !== undefined && kept.trim() !== draft.trim()) || dropped.length > 0;
+  const needsFullDraftReview = long && !fullBodySeen;
   return (
     <div className="rounded-[10px] bg-inset p-3 shadow-hairline">
       <p className="flex items-center text-submeta font-medium text-accent-ink">
@@ -304,7 +311,8 @@ export function DraftCard({ it, onEdit, onSend }: { it: InboxItem; onEdit: () =>
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            setOpen((o) => !o);
+            setOpen(open ? null : draftBodyKey);
+            if (!open) setSeenBodyKey(draftBodyKey);
           }}
           aria-expanded={open}
           className="-ml-1 mt-0.5 rounded-[6px] px-1 text-label font-medium whitespace-nowrap text-ink-3 transition-colors hover:bg-hover-2 hover:text-ink-2"
@@ -318,12 +326,15 @@ export function DraftCard({ it, onEdit, onSend }: { it: InboxItem; onEdit: () =>
           <span className="truncate">{docChangeLine(c, it.doc)}</span>
         </p>
       ))}
+      {needsFullDraftReview && (
+        <p data-draft-read-before-send="" className="mt-1.5 text-right text-submeta text-ink-3">{t("inbox-inboxparts.draft_read_before_send")}</p>
+      )}
       <div className="mt-2.5 flex justify-end gap-2" data-ui-protected="true">
         {/* opens the draft reply editor before sending */}
         <Button tone="secondary" onClick={onEdit}>{t("inbox-inboxparts.edit")}</Button>
         {!readOnly &&
           // host-protected draft reply send path (core/inbox.reply-delivery)
-          <Button tone="accent" icon="send" busy={sending} disabled={!text.trim() && !changes.length} onClick={() => { if (!readOnly) onSend(text.trim(), changes); }} title={t("inbox-inboxparts.send_draft")}>{t("inbox-inboxparts.send")}</Button>}
+          <Button tone="accent" icon="send" busy={sending} disabled={needsFullDraftReview || (!text.trim() && !changes.length)} onClick={() => { if (!readOnly && !needsFullDraftReview) onSend(text.trim(), changes); }} title={needsFullDraftReview ? t("inbox-inboxparts.draft_read_before_send") : t("inbox-inboxparts.send_draft")}>{t("inbox-inboxparts.send")}</Button>}
       </div>
     </div>
   );

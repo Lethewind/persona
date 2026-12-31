@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -131,6 +132,11 @@ func (e *ClaimedHealthCompatExt) acceptWorkout(w http.ResponseWriter, r *http.Re
 
 func NewClaimedHealthCompatExt(ensure EnsureWorkoutTask) *ClaimedHealthCompatExt {
 	return &ClaimedHealthCompatExt{workouts: map[string]bool{}, ensureTask: ensure}
+}
+
+// ExtensionDataSnapshot is a release that asks the host for a workout's task itself, as acceptWorkout does.
+func (*ClaimedHealthCompatExt) ExtensionDataSnapshot(context.Context, string, string, bool) (*extwire.ExtensionDataSnapshot, error) {
+	return &extwire.ExtensionDataSnapshot{Version: "0.1.22"}, nil
 }
 
 func (e *ClaimedHealthCompatExt) ServeInternalHTTP(w http.ResponseWriter, r *http.Request, _, path string, _ http.Header) error {

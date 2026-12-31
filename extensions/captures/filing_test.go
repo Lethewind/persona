@@ -108,8 +108,10 @@ func TestASortedCaptureBecomesOneDocument(t *testing.T) {
 	}
 	row := storedCapture(t, store, "operation-file-once")
 	doc := kb.only(t)
+	// The package has no trusted space-default source in production: an empty model category answer for a hinted
+	// space stays sensitive until the Manager composes verified defaults.
 	if doc.ID != wire.KBDocID("captures-"+string(row.ID)) || doc.Title != "Buy oat milk" || !doc.At.Equal(row.CreatedAt) ||
-		doc.Sensitive || doc.Category != "" {
+		!doc.Sensitive || doc.Category != "" {
 		t.Fatalf("document = %+v", doc)
 	}
 	if want := "remember oat milk\n\nthe *blue* carton\n\nhttps://example.com/milk\n\nSpace: home"; doc.Body != want {
@@ -130,7 +132,7 @@ func TestASortedCaptureBecomesOneDocument(t *testing.T) {
 		t.Fatalf("filed index = %+v, %v; want the row as it is now", indexed, err)
 	}
 	brief, err := service.Brief(t.Context(), testCurrentTime.Add(-briefWindow))
-	if err != nil || brief.Waiting != 0 || len(brief.Entries) != 1 || brief.Entries[0].Title != "Buy oat milk" {
+	if err != nil || brief.Waiting != 0 || brief.Sensitive != 1 || len(brief.Entries) != 0 {
 		t.Fatalf("brief = %+v, %v", brief, err)
 	}
 }
@@ -389,4 +391,185 @@ func scopedCapture(t *testing.T, store *hubRecordStore, operation OperationID) C
 		t.Fatalf("read %s: found=%v err=%v", operation, found, err)
 	}
 	return row
+}
+
+func sortedImportedCapture(id, op string, autoFile *bool, fileAttempts int) Capture {
+	return Capture{
+		ID: CaptureID(id), ClientOperationID: OperationID(op),
+		CreatedAt: legacyBaseTime, UpdatedAt: legacyBaseTime.Add(time.Hour),
+		Source: SourceWeb, Kind: KindText, Text: "imported manual note",
+		Status: StatusSorted, FileAttempts: fileAttempts,
+		Classification: Classification{Tagged: true, Title: "Imported", AutoFile: autoFile},
+	}
+}
+
+func TestImportedAutoFileIntentGatesFiling(t *testing.T) {
+	tests := []struct {
+		name         string
+		autoFile     *bool
+		fileAttempts int
+		wantFiles    int
+	}{
+		{"builtin manual explicit false stays sorted", boolPointer(false), 0, 0},
+		{"market old missing value keeps current filing rule", nil, 0, 1},
+		{"explicit true continues filing", boolPointer(true), 0, 1},
+		{"carried attempts at cap are not retried", boolPointer(true), maxFileAttempts, 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			kb := newMemoryKB()
+			hub := newMemoryRecordHub()
+			options := []Option{WithFiler(&kbFiler{kb: kb, locale: "en"})}
+			service, store := newRecordService(t, hub, options...)
+			capture := sortedImportedCapture("cap_auto_"+test.name, "op-auto-"+test.name, test.autoFile, test.fileAttempts)
+			if _, _, err := store.Insert(t.Context(), testScope, capture); err != nil {
+				t.Fatal(err)
+			}
+			filed, err := service.FilePending(t.Context(), sortBatchMost)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filed != test.wantFiles || kb.count() != test.wantFiles {
+				t.Fatalf("filed=%d kb=%d want %d", filed, kb.count(), test.wantFiles)
+			}
+			row := storedCapture(t, store, string(capture.ClientOperationID))
+			if test.wantFiles == 0 {
+				if row.Status != StatusSorted {
+					t.Fatalf("manual row moved to %s", row.Status)
+				}
+			} else if row.Status != StatusFiled {
+				t.Fatalf("row status=%s, want filed", row.Status)
+			}
+		})
+	}
+}
+
+func TestImportedSensitiveTagsSurviveFirstClassification(t *testing.T) {
+	unknown := spaceDefaultsFunc(func(context.Context, string) ([]string, bool, error) {
+		return nil, false, nil
+	})
+	health := Category{Name: "health"}
+	removed := Category{Name: "finance", RemovedByUser: true}
+	for _, test := range []struct {
+		name      string
+		hint      string
+		defaults  SpaceDefaultCategories
+		imported  Category
+		modelTags string
+		visible   []Category
+	}{
+		{"retained tag", "", nil, health, `[]`, []Category{health}},
+		{"removed tag without a defaults source", "work", nil, removed, `["finance"]`, nil},
+		{"removed tag with unknown defaults", "work", unknown, removed, `["finance"]`, nil},
+		{"another tag survives removal", "work", unknown, removed, `["finance","health"]`, []Category{health}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			note := legacyTestRow("cap_private", "client-private-001", "new", legacyBaseTime)
+			note.Text, note.SpaceHint = "private note", test.hint
+			result, err := ConvertLegacyPage(legacyPageJSON(t, legacyPage{
+				Captures: []legacyCaptureRow{note},
+				Categories: []legacyCategoryRow{{
+					Ref: note.ID, Category: catPtr(test.imported.Name), RemovedByUser: test.imported.RemovedByUser,
+				}},
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Apply the converter's actual pending and active indexes along with the record and receipt.
+			var ops []wire.RecordOperation
+			for _, op := range result.Ops {
+				ops = append(ops, wire.RecordOperation{
+					Op: "put", Collection: op.Collection, Key: op.Key, ExpectedRevision: "0",
+					SortKeyB64: &op.SortKeyB64, DataB64: &op.DataB64,
+				})
+			}
+
+			kb, client := newMemoryKB(), &captureNotifyClient{}
+			info := stubRuntimeInfo{info: wire.HubInfo{Locale: "en", Capabilities: []string{capabilityNotifyOccurrences}}}
+			model := &scriptedModel{answer: `{"action":"keep","title":"Private title","deep":false,"categories":` + test.modelTags + `}`}
+			service, store := newRecordService(t, newMemoryRecordHub(), WithClassifier(newModelClassifier(model)),
+				WithSpaceDefaultCategories(test.defaults), WithFiler(&kbFiler{kb: kb, locale: "en"}),
+				WithNotifier(&hubNotifier{hub: info, client: client}))
+			if err := store.commit(ctx, nil, ops); err != nil {
+				t.Fatal(err)
+			}
+			if active, err := service.Active(ctx); err != nil || active.Sensitive != 1 || len(active.Entries) != 0 {
+				t.Errorf("imported note exposed before classification: %+v, %v", active, err)
+			}
+			if sorted, err := service.ClassifyPending(ctx, 1); err != nil || sorted.Classified != 1 {
+				t.Fatalf("first classification = %+v, %v", sorted, err)
+			}
+			row := storedCapture(t, store, note.ClientID)
+			if !row.Sensitive() || row.Classification.Tagged != (len(test.visible) > 0) ||
+				!slices.Equal(row.VisibleCategories(), test.visible) || !slices.Contains(row.Classification.Categories, test.imported) {
+				t.Errorf("classification = %+v, want sensitive with visible tags %v and original tag retained", row.Classification, test.visible)
+			}
+			if filed, err := service.FilePending(ctx, 1); err != nil || filed != 1 {
+				t.Fatalf("filed = %d, %v", filed, err)
+			}
+			wantCategory := ""
+			if len(test.visible) == 1 {
+				wantCategory = test.visible[0].Name
+			}
+			if doc := kb.only(t); !doc.Sensitive || doc.Title != "Private title" || doc.Category != wantCategory {
+				t.Errorf("private document = %+v", doc)
+			}
+			if sent, err := service.DeliverNotices(ctx, 1); err != nil || sent != 1 {
+				t.Fatalf("notices = %d, %v", sent, err)
+			}
+			words := wordsFor("en")
+			if len(client.reqs) != 1 || client.reqs[0].Title != words.text("title") ||
+				client.reqs[0].Body != words.count("notice_filed_private", 1) {
+				t.Errorf("want one count-only notification, got %+v", client.reqs)
+			}
+			brief, err := service.Brief(ctx, testCurrentTime.Add(-briefWindow))
+			if err != nil || brief.Sensitive != 1 || len(brief.Entries) != 0 ||
+				!slices.Equal(BriefLines(brief, "en"), []string{words.count("brief_count", 1)}) {
+				t.Errorf("want a count-only brief, got %+v, %v", brief, err)
+			}
+		})
+	}
+}
+
+func TestSpaceDefaultsUnknownKeepsSensitiveAfterClassification(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		known    bool
+		defaults []string
+		visible  []Category
+	}{
+		{"unknown", false, nil, nil},
+		{"confirmed empty", true, nil, nil},
+		{"confirmed category", true, []string{"finance"}, []Category{{Name: "finance"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			row := testRecordCapture("cap_space", "client-space-001", legacyBaseTime)
+			row.SpaceHint = "work"
+			store := newFixtureStore()
+			store.put(testScope, row)
+			defaults := spaceDefaultsFunc(func(_ context.Context, slug string) ([]string, bool, error) {
+				if slug != row.SpaceHint {
+					t.Fatalf("unexpected space %q", slug)
+				}
+				return test.defaults, test.known, nil
+			})
+			service := newTestService(t, store, WithClassifier(newModelClassifier(&scriptedModel{answer: plainAnswer})),
+				WithSpaceDefaultCategories(defaults))
+			if _, err := service.ClassifyPending(t.Context(), 1); err != nil {
+				t.Fatal(err)
+			}
+			got, ok := store.get(testScope, row.ID)
+			if !ok || got.Classification.Tagged != test.known || !slices.Equal(got.VisibleCategories(), test.visible) ||
+				got.Sensitive() != (!test.known || len(test.visible) > 0) {
+				t.Fatalf("unexpected classification: %+v", got.Classification)
+			}
+		})
+	}
+}
+
+type spaceDefaultsFunc func(context.Context, string) ([]string, bool, error)
+
+func (f spaceDefaultsFunc) DefaultCategories(ctx context.Context, slug string) ([]string, bool, error) {
+	return f(ctx, slug)
 }

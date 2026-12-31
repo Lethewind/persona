@@ -2,21 +2,20 @@ package logicalhistory
 
 import (
 	"encoding/json"
-	"strings"
-	"testing"
-
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"strings"
+	"testing"
 )
 
-type captureNodeEventWritePort struct {
-	sessionsWakeWritePort
+type captureNodeEventServices struct {
+	sessionsWakeServices
 	forwarded []json.RawMessage
 }
 
-func (w *captureNodeEventWritePort) NodeEvent(_, _ string, raw json.RawMessage) bool {
+func (w *captureNodeEventServices) NodeEvent(_, _ string, raw json.RawMessage) bool {
 	w.forwarded = append(w.forwarded, append(json.RawMessage(nil), raw...))
 	return true
 }
@@ -55,8 +54,8 @@ func TestLogicalHistoryStripsMemoryInjectionsInTurnOriginAndNodeEvent(t *testing
 	// 2. NodeEvent("session.items") strips memory_injections (including turn_origin & unicode escapes)
 	// before forwarding to assistant nodeEvent / followedItems and before emitting to Hub.
 	base := platformtest.NewBase(t)
-	wp := &captureNodeEventWritePort{}
-	comp := New(fakeHost{base}, wp)
+	wp := &captureNodeEventServices{}
+	comp := New(fakeHost{base}, WithDeviceServices(wp), WithHistoryFeedServices(wp))
 	raw := json.RawMessage(`{"session_id":"s1","items":[{"id":"u1#0","seq":1,"role":"user","kind":"text","text":"followed turn","\u006demory_injections":[{"summary":"leaked push","source":"local_kb"}]}],"turn_origin":{"complete":true,"opening":{"id":"u1#0","seq":1,"role":"user","kind":"text","text":"followed turn","memory_injections":[{"summary":"leaked origin","source":"extension"}]}}}`)
 	comp.NodeEvent("box-a", "session.items", raw)
 	if len(wp.forwarded) != 1 {

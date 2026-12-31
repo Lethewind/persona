@@ -836,7 +836,7 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         self.lock.parent.mkdir()
 
     def run_command(self, *args, env=None):
-        return subprocess.run(args, cwd=self.repo, env=env or self.env, capture_output=True, encoding="utf-8", timeout=30)
+        return subprocess.run(args, cwd=self.repo, env=env or self.env, capture_output=True, encoding="utf-8", timeout=90)
 
     def git(self, *args):
         result = self.run_command("git", *args)

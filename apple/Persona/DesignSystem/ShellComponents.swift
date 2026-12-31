@@ -1055,14 +1055,21 @@ extension EnvironmentValues {
     }
 }
 
+/// One Dynamic Type step above `base ?? size`, matching `View.shellScaled()`.
+enum ShellScale {
+    nonisolated static func steppedTypeSize(for size: DynamicTypeSize, base: DynamicTypeSize? = nil) -> DynamicTypeSize {
+        let all = DynamicTypeSize.allCases
+        let i = all.firstIndex(of: base ?? size) ?? 0
+        return all[min(i + 1, all.count - 1)]
+    }
+}
+
 private struct ShellScaled: ViewModifier {
     @Environment(\.dynamicTypeSize) private var size
     @Environment(\.shellBaseTypeSize) private var base
 
     func body(content: Content) -> some View {
-        let all = DynamicTypeSize.allCases
-        let i = all.firstIndex(of: base ?? size) ?? 0
-        content.dynamicTypeSize(all[min(i + 1, all.count - 1)])
+        content.dynamicTypeSize(ShellScale.steppedTypeSize(for: size, base: base))
     }
 }
 

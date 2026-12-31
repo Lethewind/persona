@@ -126,20 +126,20 @@ func Classify(ctx context.Context, reg *extension.Registry, role, caller, method
 	}
 	isExtension := role == "extension" && caller != ""
 	if len(matched) > 0 {
-		ownerPaths := []string{}
+		var ownerEndpoints []endpoint
 		for _, e := range matched {
 			if e.owner == caller {
-				ownerPaths = append(ownerPaths, e.path)
+				ownerEndpoints = append(ownerEndpoints, e)
 			}
 		}
-		if !isExtension || len(ownerPaths) == 0 {
+		if !isExtension || len(ownerEndpoints) == 0 {
 			return Closed
 		}
 		if method != http.MethodPost || hasQuery {
 			return Attempt
 		}
-		verbatim := slices.Contains(ownerPaths, tg.rawRest)
-		if !verbatim || !liveExact(ctx, reg, tg.id, ownerPaths, tg.rawRest) {
+		verbatim := slices.ContainsFunc(ownerEndpoints, func(e endpoint) bool { return e.path == tg.rawRest })
+		if !verbatim || !liveExact(ctx, reg, tg.id, ownerEndpoints, tg.rawRest) {
 			return Attempt
 		}
 		return Allow
@@ -151,9 +151,9 @@ func Classify(ctx context.Context, reg *extension.Registry, role, caller, method
 	return None
 }
 
-func liveExact(ctx context.Context, reg *extension.Registry, target string, ownerPaths []string, rawRest string) bool {
-	for _, e := range closure(reg, target) {
-		if e.path != rawRest || !slices.Contains(ownerPaths, e.path) {
+func liveExact(ctx context.Context, reg *extension.Registry, target string, ownerEndpoints []endpoint, rawRest string) bool {
+	for _, e := range ownerEndpoints {
+		if e.path != rawRest {
 			continue
 		}
 		if liveFor(ctx, reg, target, e) {
@@ -168,6 +168,14 @@ func underPath(canonical, registered string) bool {
 }
 
 func liveFor(ctx context.Context, reg *extension.Registry, target string, e endpoint) bool {
+	owner := reg.Snapshot(e.owner)
+	if owner == nil || owner.Full == nil {
+		return false
+	}
+	point := owner.Full.Exported(e.point)
+	if point == nil || !point.InvokeHTTP {
+		return false
+	}
 	for _, c := range reg.ContributionsToContext(ctx, e.owner)[e.point] {
 		if c.Extension != target {
 			continue

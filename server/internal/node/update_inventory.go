@@ -9,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/machineops/doctor"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -43,7 +44,7 @@ func (o inventoryOwners) SubagentDir(id, launcher string) (dir string, byCodex b
 	if _, codex := o.n.codexSource(id); codex || launcherAgentType(launcher) == "codex" {
 		return "", true
 	}
-	return o.n.subagentDir(id), false
+	return subagentlife.Directory(o.n.transcriptPath(id)), false
 }
 
 func (o inventoryOwners) Assistants() ([]doctor.InventoryAssistant, string) {

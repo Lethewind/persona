@@ -22271,15 +22271,13 @@
           "released": {
             "count_rule": "none",
             "order": [
-              "module/task-workspace/direction-okr",
-              "module/task-workspace/direction-okr-collection"
+              "module/task-workspace/direction-okr"
             ]
           },
           "recommended": {
             "count_rule": "none",
             "order": [
-              "module/task-workspace/direction-okr",
-              "module/task-workspace/direction-okr-collection"
+              "module/task-workspace/direction-okr"
             ]
           }
         },
@@ -22287,15 +22285,13 @@
           "released": {
             "count_rule": "none",
             "order": [
-              "module/task-workspace/direction-okr",
-              "module/task-workspace/direction-okr-collection"
+              "module/task-workspace/direction-okr"
             ]
           },
           "recommended": {
             "count_rule": "none",
             "order": [
-              "module/task-workspace/direction-okr",
-              "module/task-workspace/direction-okr-collection"
+              "module/task-workspace/direction-okr"
             ]
           }
         }
@@ -22318,27 +22314,6 @@
               },
               "recommended": {
                 "visibility": "pinned"
-              }
-            }
-          }
-        },
-        {
-          "id": "module/task-workspace/direction-okr-collection",
-          "scopes": {
-            "web:compact": {
-              "released": {
-                "visibility": "hidden"
-              },
-              "recommended": {
-                "visibility": "hidden"
-              }
-            },
-            "web:regular": {
-              "released": {
-                "visibility": "hidden"
-              },
-              "recommended": {
-                "visibility": "hidden"
               }
             }
           }

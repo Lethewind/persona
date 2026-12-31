@@ -80,7 +80,7 @@ func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (strin
 	}
 
 	cfg, _ := s.settingsLastGood(ctx)
-	rows, _, err := s.readTaskListProjection(ctx, cfg)
+	rows, _, err := s.readTaskListProjection(ctx, cfg, false)
 	if err != nil {
 		return "", err
 	}

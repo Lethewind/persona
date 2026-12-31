@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, errorText, isAbort, onCredentialChange } from "../../lib/api";
+import { isDesktopApp } from "../../lib/desktop-runtime";
 import { Button, Spinner, toast } from "../../ui/atoms";
 import { languageSelectOptions } from "./LanguageRow";
 import { Row, RowFailed } from "./SettingsParts";
@@ -70,7 +71,9 @@ export function AccountLanguageRow() {
   const choose = (locale: string) => void save(locale, false);
 
   const label = t("language.account_label");
-  const hint = typeof state === "object" && "locale" in state && !state.configured ? t("language.account_unset_hint") : t("language.account_hint");
+  const hint = typeof state === "object" && "locale" in state && !state.configured
+    ? t("language.account_unset_hint")
+    : t(isDesktopApp() ? "language.account_hint_app" : "language.account_hint");
   if (typeof state === "object" && "error" in state) {
     return (
       <div data-settings-row="account-language">

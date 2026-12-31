@@ -125,9 +125,9 @@ var startOptOuts = map[string]string{
 	"startReviewConversation":   "the weekly review meeting's call conversation: the owner talks to it on the call they booked, and the call and the review's meeting record follow it (extensions.go)",
 	"deliverExternalWatchWake":  "an external watch rule's own wake conversation: hits are claimed by the watch store (OriginTask / watch ID) and its turns report through notify_user; the rule's stored creator mark carries non-owner provenance for tool-created rules (and a private-DM visitor root when stored directly) (inbox_external_watch.go)",
 	// Found once the start paths were scanned for in every package rather than four named ones.
-	"Fork":                                "a checkpoint fork's candidate: the owner forks a turn from the app or with workspace_fork in a Main or Direction conversation, and adopts or discards it (checkpointfork)",
-	"StartReplacement":                    "the owner's direction handoff in the app opens the direction's replacement conversation, which leads the direction from then on (convpins/handoff.go)",
-	"assistant/ownerwords/progress.begin": "the owner's progress run's own conversation: the run serves its tools and ends it, and its card shows what it found (ownerwords/progress)",
+	"Fork":             "a checkpoint fork's candidate: the owner forks a turn from the app or with workspace_fork in a Main or Direction conversation, and adopts or discards it (checkpointfork)",
+	"StartReplacement": "the owner's direction handoff in the app opens the direction's replacement conversation, which leads the direction from then on (convpins/handoff.go)",
+	"begin":            "the owner's progress run's own conversation: the run serves its tools and ends it, and its card shows what it found (ownerwords/progress)",
 	// The hub's own routes, which call the node themselves (internal/hub).
 	"startSession":       "the apps' POST /api/v1/sessions: the user started the Agent by hand (an extension's or a scoped token's start has its origin recorded by the manager)",
 	"busReplayHeldStart": "a start the owner made in the app while its computer was away, played again once it is back: the user's own Agent",

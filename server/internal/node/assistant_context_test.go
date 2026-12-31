@@ -4,7 +4,9 @@ package node
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"reflect"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const snapA = `**这是主对话**：示例用户平时都在这里找你，接着之前聊过的事往下做。
@@ -285,5 +288,24 @@ func TestSupervisionDecisionCodexReceipts(t *testing.T) {
 	n.codexNotified(c, "turn/completed", json.RawMessage(`{"turn":{"id":"second","status":"interrupted"}}`))
 	if got, _ := p.SupervisionInput(text, true, func() {}); got != text {
 		t.Fatalf("reused history after interruption: %s", got)
+	}
+}
+
+func fakeRuntimePeer(t *testing.T, onCall func(method string, params json.RawMessage) (any, error)) (*rpc.Peer, func()) {
+	t.Helper()
+	aR, bW := io.Pipe()
+	bR, aW := io.Pipe()
+	client := rpc.New("node", aW)
+	server := rpc.New("runtime", bW)
+	server.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+		return onCall(method, params)
+	}
+	go func() { _ = client.Serve(context.Background(), aR) }()
+	go func() { _ = server.Serve(context.Background(), bR) }()
+	return client, func() {
+		_ = aW.Close()
+		_ = bW.Close()
+		_ = aR.Close()
+		_ = bR.Close()
 	}
 }

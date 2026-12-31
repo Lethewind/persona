@@ -357,4 +357,42 @@ class AgentMarkTest {
         rule.onAllNodesWithContentDescription("Quantum Agent", useUnmergedTree = true).assertCountEquals(1)
         rule.onAllNodesWithContentDescription("Nebula CLI", useUnmergedTree = true).assertCountEquals(1)
     }
+
+    @Test fun jAgentAvatarRendersBrandMarkStatusBadgeAndPreservesStatusTag() {
+        val claude = session(agent = "claude", host = "herdr").agentMark!!
+        val unknown = AgentMarkSpec(null, "Custom Bot", null)
+        rule.setContent {
+            PersonaTheme(darkTheme = false, reduceMotion = true) {
+                Column {
+                    JAgentAvatar(
+                        spec = claude,
+                        status = Status.Working,
+                        modifier = Modifier.testTag("avatar-working"),
+                        spinning = true,
+                        decorative = false,
+                        statusBadgeTag = "badge-working",
+                    )
+                    JAgentAvatar(
+                        spec = claude,
+                        status = Status.Waiting,
+                        modifier = Modifier.testTag("avatar-waiting"),
+                        waiting = true,
+                        statusBadgeTag = "badge-waiting",
+                    )
+                    JAgentAvatar(
+                        spec = unknown,
+                        status = Status.NeedsYou,
+                        modifier = Modifier.testTag("avatar-unknown"),
+                        dimmed = true,
+                        statusBadgeTag = "badge-needs",
+                    )
+                }
+            }
+        }
+        rule.onAllNodesWithContentDescription("Claude Code · herdr", useUnmergedTree = true).assertCountEquals(1)
+        rule.onNodeWithText("C", useUnmergedTree = true).assertExists()
+        rule.onAllNodes(androidx.compose.ui.test.hasTestTag("badge-working"), useUnmergedTree = true).assertCountEquals(1)
+        rule.onAllNodes(androidx.compose.ui.test.hasTestTag("badge-waiting"), useUnmergedTree = true).assertCountEquals(1)
+        rule.onAllNodes(androidx.compose.ui.test.hasTestTag("badge-needs"), useUnmergedTree = true).assertCountEquals(1)
+    }
 }

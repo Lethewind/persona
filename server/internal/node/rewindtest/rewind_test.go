@@ -271,6 +271,7 @@ func TestRewindRefusesWhatArrivedSinceThePreview(t *testing.T) {
 	confirmed := c.preview("sup")
 	c.send("a new message")
 	c.until("its answer", func() bool { return len(c.lines()) == 10 })
+	c.until("its turn to end", func() bool { return !c.preview("sup").Working }) // a little after its answer is written
 	all := c.lines()
 	for _, stop := range []bool{false, true} {
 		if _, err := c.rewind("sup", stop, confirmed.Boundary); codeOf(err) != "rewind_mismatch" {
@@ -629,7 +630,10 @@ func TestHeldMessagesEndByThemselves(t *testing.T) {
 	}{
 		{"it can go in again", func(c *computer) { c.set(func() { c.noLauncher = false }) }, false},
 		{"and the node restarts", func(c *computer) { c.restart(); c.set(func() { c.noLauncher = false }) }, false},
-		{"the time is up", func(c *computer) { c.age(5*time.Minute - 2*time.Second) }, true},
+		{"the time is up", func(c *computer) {
+			c.set(func() { c.backOnGiveUp = true })
+			c.age(5*time.Minute - 2*time.Second)
+		}, true},
 		{"and the manager does not take it at first", func(c *computer) {
 			c.set(func() { c.deaf = true })
 			c.age(5*time.Minute - 2*time.Second)

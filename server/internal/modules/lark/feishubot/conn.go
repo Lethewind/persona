@@ -308,9 +308,15 @@ func tokenSourceErrorCode(err error) int {
 	if err == nil {
 		return 0
 	}
-	var coded interface{ FeishuCode() int }
+	var coded interface{ PlatformErrorCode() int }
 	if errors.As(err, &coded) {
-		if code := coded.FeishuCode(); code != 0 {
+		if code := coded.PlatformErrorCode(); code != 0 {
+			return code
+		}
+	}
+	var legacy interface{ FeishuCode() int }
+	if errors.As(err, &legacy) {
+		if code := legacy.FeishuCode(); code != 0 {
 			return code
 		}
 	}

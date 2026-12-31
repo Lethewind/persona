@@ -89,9 +89,11 @@ func buildCapacitySnapshot(inv proto.GatewayAccounts, usage []proto.UsageAccount
 			if a.available {
 				p.Available++
 			}
-			if !a.stale {
-				p.Stale = false
+			// Stale accounts still count, but cannot establish a recovery time.
+			if a.stale {
+				continue
 			}
+			p.Stale = false
 			if a.recovery != nil && (p.EarliestRecovery == nil || a.recovery.Before(*p.EarliestRecovery)) {
 				t := *a.recovery
 				p.EarliestRecovery = &t

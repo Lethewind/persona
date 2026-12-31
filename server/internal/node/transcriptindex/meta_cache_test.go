@@ -87,3 +87,50 @@ func TestClearMetaAndScansLeavesGoneDirs(t *testing.T) {
 		t.Fatal("gone-directory times were cleared")
 	}
 }
+
+func TestMetaBookMergeAndDrainAndCarry(t *testing.T) {
+	type metaVal struct {
+		name   string
+		readAt time.Time
+	}
+	var src, dst MetaCache[metaVal, *int]
+	now := time.Now()
+	first, second := 1, 2
+	src.Metas().Put("a", metaVal{name: "from-old", readAt: now})
+	src.Metas().Put("b", metaVal{name: "carried", readAt: now})
+	src.Scans().Put("a", &first)
+	src.Scans().Put("b", &second)
+
+	var carry Carry[metaVal, *int]
+	carry.HandOver(&src)
+	if src.Metas().Len() != 0 || src.Scans().Len() != 0 {
+		t.Fatalf("handOver left entries: metas=%d scans=%d", src.Metas().Len(), src.Scans().Len())
+	}
+
+	dst.Metas().Put("a", metaVal{name: "from-new", readAt: now})
+	dst.Scans().Put("a", &second)
+	var prepared []*int
+	carry.Adopt(func(s *int) { prepared = append(prepared, s) }, func(metas map[string]metaVal, scans map[string]*int) {
+		dst.Metas().MergeMissing(metas, func(m metaVal) metaVal { m.readAt = time.Time{}; return m })
+		dst.Scans().MergeMissing(scans)
+	})
+	if len(prepared) != 2 {
+		t.Fatalf("prepared scans = %d, want 2", len(prepared))
+	}
+	if got := dst.Metas().Value("a"); got.name != "from-new" || got.readAt.IsZero() {
+		t.Fatalf("existing meta was overwritten: %+v", got)
+	}
+	if got := dst.Metas().Value("b"); got.name != "carried" || !got.readAt.IsZero() {
+		t.Fatalf("carried meta = %+v, want name=carried and zero readAt", got)
+	}
+	if got := dst.Scans().Value("a"); got != &second {
+		t.Fatalf("existing scan was overwritten")
+	}
+	if got := dst.Scans().Value("b"); got != &second {
+		t.Fatalf("carried scan missing")
+	}
+	// Take / Adopt consumes the carry so a third node cannot share the same scan pointers.
+	if m, s := carry.Take(); len(m) != 0 || len(s) != 0 {
+		t.Fatalf("carry not drained after adopt: metas=%d scans=%d", len(m), len(s))
+	}
+}

@@ -82,7 +82,17 @@ type updatedCardCall struct {
 
 func newFakeFeishuServer(t *testing.T) *fakeFeishuServer {
 	t.Helper()
-	f := &fakeFeishuServer{
+	f := newFakeFeishuInProcess(t)
+	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+// newFakeFeishuInProcess has no socket: its client's requests are answered in place (RoundTrip), so a test can run in a
+// synctest bubble.
+func newFakeFeishuInProcess(t *testing.T) *fakeFeishuServer {
+	t.Helper()
+	return &fakeFeishuServer{
 		t:             t,
 		botOpenID:     "ou_bot_self",
 		joinMeetingID: "7000999888777",
@@ -93,12 +103,22 @@ func newFakeFeishuServer(t *testing.T) *fakeFeishuServer {
 			{"id": map[string]any{"open_id": "ou_bot_self"}, "user_name": "Persona Bot"},
 		},
 	}
-	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
-	t.Cleanup(f.srv.Close)
-	return f
+}
+
+func (f *fakeFeishuServer) RoundTrip(r *http.Request) (*http.Response, error) {
+	w := httptest.NewRecorder()
+	in := r.Clone(r.Context())
+	if in.Body == nil {
+		in.Body = http.NoBody // as a server gives it
+	}
+	f.handle(w, in)
+	return w.Result(), nil
 }
 
 func (f *fakeFeishuServer) client() *feishubot.Client {
+	if f.srv == nil {
+		return feishubot.New("cli_test", "secret", "http://feishu.test").WithHTTP(&http.Client{Transport: f})
+	}
 	return feishubot.New("cli_test", "secret", f.srv.URL)
 }
 

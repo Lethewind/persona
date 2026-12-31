@@ -25,6 +25,14 @@ type CaptureTargets interface {
 	AcceptsCapture(ctx context.Context, slug string) (bool, error)
 }
 
+// SpaceDefaultCategories is the trusted source of a space's default information categories. The Manager composes it
+// from the verified track configuration; the extension never derives defaults from the untrusted hint itself.
+type SpaceDefaultCategories interface {
+	// DefaultCategories returns the verified defaults and known=false when the space configuration is unavailable
+	// or unknown. known=true with an empty slice means the space deliberately has no defaults.
+	DefaultCategories(ctx context.Context, slug string) (categories []string, known bool, err error)
+}
+
 // Service owns the capture inbox application logic. It has no conversation, navigation, database or HTTP dependency.
 type Service struct {
 	scope      Scope
@@ -33,6 +41,7 @@ type Service struct {
 	filer      Filer
 	notifier   SortedNotifier
 	targets    CaptureTargets
+	spaceCats  SpaceDefaultCategories
 	now        func() time.Time
 	newID      func() (CaptureID, error)
 	poll       time.Duration
@@ -78,6 +87,15 @@ func WithNotifier(notifier SortedNotifier) Option {
 // WithCaptureTargets installs the optional trusted track-directory check for space hints.
 func WithCaptureTargets(targets CaptureTargets) Option {
 	return func(s *Service) { s.targets = targets }
+}
+
+// WithSpaceDefaultCategories installs the trusted source of space default categories.
+func WithSpaceDefaultCategories(categories SpaceDefaultCategories) Option {
+	return func(s *Service) {
+		if categories != nil {
+			s.spaceCats = categories
+		}
+	}
 }
 
 // WithPollInterval changes the idle recovery poll. Tests use a short interval; production keeps the default minute.
@@ -277,9 +295,11 @@ func (s *Service) ClassifyPending(ctx context.Context, limit int) (Classificatio
 			batch.Failed++
 			continue
 		}
-		result.Tagged = true
 		result.Categories = normalizeCategories(result.Categories)
 		result.Title = clipRunes(oneLine(result.Title), 200)
+		if err := s.applySpaceDefaults(ctx, row, &result); err != nil {
+			return batch, err
+		}
 		changed, err := s.store.SaveClassification(ctx, s.scope, row.ID, result, s.notifier != nil, s.now().UTC())
 		if err != nil {
 			return batch, err
@@ -366,6 +386,27 @@ func (s *Service) DeliverNotices(ctx context.Context, limit int) (int, error) {
 	return sent, nil
 }
 
+// Only confirmed defaults (or no hint) can establish that an empty category list is safe.
+// The store resolves any remaining live categories after applying the owner's removals.
+func (s *Service) applySpaceDefaults(ctx context.Context, row Capture, result *Classification) error {
+	result.Tagged = row.SpaceHint == ""
+	if row.SpaceHint == "" || s.spaceCats == nil {
+		return nil
+	}
+	defaults, known, err := s.spaceCats.DefaultCategories(ctx, row.SpaceHint)
+	if err != nil || !known {
+		return err
+	}
+	result.Tagged = true
+	merged := make([]Category, 0, len(result.Categories)+len(defaults))
+	merged = append(merged, result.Categories...)
+	for _, name := range defaults {
+		merged = append(merged, Category{Name: name})
+	}
+	result.Categories = normalizeCategories(merged)
+	return nil
+}
+
 func normalizeCategories(input []Category) []Category {
 	seen := make(map[string]struct{}, len(input))
 	out := make([]Category, 0, len(input))
@@ -393,9 +434,11 @@ type ActiveEntry struct {
 }
 
 // ActiveList is one bounded, internally consistent read of the active inbox. Waiting equals New+Sorted+Failed and
-// also Sensitive+Safe. Counts describe the returned window when More is true.
+// also Sensitive+Safe. Counts describe the returned window when More is true. Attention is the badge count: only
+// New+Failed, never Waiting (sorted rows must not light the needs-attention badge).
 type ActiveList struct {
 	Waiting     int
+	Attention   int
 	New         int
 	Sorted      int
 	Failed      int
@@ -453,7 +496,42 @@ func (s *Service) Active(ctx context.Context) (ActiveList, error) {
 		}
 	}
 	out.Waiting = out.New + out.Sorted + out.Failed
+	out.Attention = out.New + out.Failed
 	return out, nil
+}
+
+// History returns one owner-only page across every status, newest first. The cursor is opaque and comes from a
+// previous page; an empty cursor starts at the newest row.
+func (s *Service) History(ctx context.Context, cursor HistoryCursor, limit int) (HistoryPage, error) {
+	if !s.Available() {
+		return HistoryPage{}, ErrStoreUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return HistoryPage{}, err
+	}
+	if limit <= 0 {
+		limit = HistoryPageSize
+	}
+	return s.store.HistoryPage(ctx, s.scope, cursor, limit)
+}
+
+// Capture returns one owner-visible capture for the detail page. The extension page is owner-only; the shared
+// brief and card projections keep using the sensitivity rules instead.
+func (s *Service) Capture(ctx context.Context, id CaptureID) (Capture, error) {
+	if !s.Available() {
+		return Capture{}, ErrStoreUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return Capture{}, err
+	}
+	stored, found, err := s.store.Get(ctx, s.scope, id)
+	if err != nil {
+		return Capture{}, err
+	}
+	if !found {
+		return Capture{}, ErrCaptureNotFound
+	}
+	return stored, nil
 }
 
 // BriefEntry names only a non-sensitive filed capture.

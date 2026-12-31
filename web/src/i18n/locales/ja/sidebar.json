@@ -78,6 +78,7 @@
   "exit_fullscreen": "全画面表示を終了",
   "appearance": "外観",
   "disconnect": "このブラウザーを切断…",
+  "disconnect_app": "このアプリを切断…",
   "online": "オンライン",
   "offline": "オフライン",
   "needs_you_suffix_one": "件が要対応",

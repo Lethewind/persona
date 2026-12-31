@@ -1014,7 +1014,7 @@ func TestCheckAddrProperty(t *testing.T) {
 			if allow {
 				want = nil
 			}
-		case 3: // link-local (avoid the exact metadata address)
+		case 3: // link-local; exact cloud metadata addresses stay hard-blocked
 			if rapid.Bool().Draw(t, "v6") {
 				addr = netip.AddrFrom16([16]byte{0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, byte(rapid.IntRange(1, 255).Draw(t, "b1"))})
 			} else {
@@ -1023,6 +1023,9 @@ func TestCheckAddrProperty(t *testing.T) {
 			want = ErrPrivateBlocked
 			if allow {
 				want = nil
+			}
+			if metadataAddrExact(addr) {
+				want = ErrMetadataBlocked
 			}
 		case 4: // CGNAT
 			addr = netip.AddrFrom4([4]byte{100, byte(rapid.IntRange(64, 127).Draw(t, "b1")), byte(rapid.IntRange(0, 255).Draw(t, "b2")), 1})

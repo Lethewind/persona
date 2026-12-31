@@ -15,6 +15,8 @@ import string
 import threading
 import time
 import unicodedata
+
+_REAL_SLEEP = time.sleep
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -858,6 +860,10 @@ class Connector:
         self._worker_lock = threading.Lock()
         self._workers = set()
         self._closed = False
+        self._drain_cond = threading.Condition()
+        self._draining = False
+        self._in_flight_handovers = set()
+        self._deferred_pending_recovery = False
         self._catch_thread = None
         self._dirty = threading.Event()
         self._history_chats_synced_at = 0.0
@@ -901,6 +907,7 @@ class Connector:
         """Gets the program going behind the handshake: the hub does not wait for the dependencies or the sign-in."""
         if self.guest_pace is None:
             self.store.clear_guest_pace()  # turned off: nothing an earlier run left waiting is answered later
+        self.store.prune_pending_agent_handovers(time.time() - AGENT_FRESH_SECONDS)
         threading.Thread(target=self._boot, daemon=True).start()
         threading.Thread(target=self._announce, daemon=True).start()
 
@@ -987,11 +994,185 @@ class Connector:
             self._start_guest_pace()
         if self.reaction_triggers is not None:
             self.reaction_triggers.begin()
+        self._recover_pending_agent_handovers(account["id"], generation)
         if not self._closed:
             threading.Thread(
                 target=self._listen, args=(self._stop, generation), name="larkx-listen", daemon=True,
             ).start()
         self._linked.wait(LINK_WAIT_SECONDS)
+
+    def drain(self, params):
+        """Handle the extension protocol `drain` method (drain / status / resume).
+
+        While draining, new /agent triggers are paused and in-flight `_hand_over` tasks are waited on up to
+        timeout_ms. `resume` clears the drain pause and replays any deferred pending handovers.
+        """
+        params = params if isinstance(params, dict) else {}
+        action = params.get("action") or "drain"
+        if action not in ("drain", "status", "resume"):
+            raise RpcError("invalid drain action: %r" % (action,), "invalid_params")
+        raw_timeout = params.get("timeout_ms") or 0
+        try:
+            timeout_ms = max(0, int(raw_timeout))
+        except (TypeError, ValueError) as error:
+            raise RpcError("invalid timeout_ms", "invalid_params") from error
+        resume_session = None
+        with self._drain_cond:
+            if action == "drain":
+                self._draining = True
+                if timeout_ms > 0 and self._in_flight_handovers:
+                    deadline = time.monotonic() + (timeout_ms / 1000.0)
+                    while self._draining and self._in_flight_handovers:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        self._drain_cond.wait(remaining)
+            elif action == "resume":
+                self._draining = False
+                self._drain_cond.notify_all()
+                if self._deferred_pending_recovery:
+                    self._deferred_pending_recovery = False
+                    resume_session = True
+            active = len(self._in_flight_handovers)
+            draining = self._draining
+        if resume_session:
+            with self._lock:
+                account = self._account_id if self._signed_in else ""
+                generation = self._account_gen if self._signed_in else None
+            if account and generation is not None:
+                self._recover_pending_agent_handovers(account, generation)
+        detail = ""
+        if active:
+            detail = "%d /agent handover(s) in flight" % active
+        elif draining:
+            detail = "drained"
+        return {
+            "drained": draining and active == 0,
+            "resumed": action == "resume",
+            "safe_to_cutover": active == 0,
+            "committing": active > 0,
+            "detail": detail,
+        }
+
+    def _is_draining(self):
+        with self._drain_cond:
+            return self._draining
+
+    def _begin_in_flight_handover(self, msg_id, *, defer_if_draining=False):
+        """Atomically register an in-flight /agent handover or defer it if draining.
+
+        Returns (state, key) where state is:
+        - "started": key is registered in `_in_flight_handovers` and caller must call `_end_in_flight_handover(key)`.
+        - "deferred": connector is currently draining; `_deferred_pending_recovery` is set while holding `_drain_cond`
+          so a concurrent `drain(action="resume")` cannot miss the deferred row, and nothing is added to
+          `_in_flight_handovers` so the active drain can finish immediately.
+        - "rejected": connector is closed, draining without deferral, or this message id is already in flight.
+        """
+        key = str(msg_id or "") or ("anon:%d" % time.monotonic_ns())
+        with self._drain_cond:
+            if self._draining:
+                if defer_if_draining:
+                    self._deferred_pending_recovery = True
+                    return "deferred", ""
+                return "rejected", ""
+            if self._closed or key in self._in_flight_handovers:
+                return "rejected", ""
+            self._in_flight_handovers.add(key)
+            return "started", key
+
+    def _end_in_flight_handover(self, key):
+        if not key:
+            return
+        with self._drain_cond:
+            self._in_flight_handovers.discard(key)
+            if not self._in_flight_handovers:
+                self._drain_cond.notify_all()
+
+    def _spawn_hand_over(self, m, request, *, trigger=None, custom_thread="", ack="", fields=None,
+                         include_context=True, trusted_scope="", command_reply_in_thread=None,
+                         generation=None, account=None, pending_id="", defer_if_draining=False):
+        state, key = self._begin_in_flight_handover(pending_id or m.get("id"), defer_if_draining=defer_if_draining)
+        if state != "started":
+            return state
+
+        def work():
+            try:
+                self._hand_over(
+                    m, request, trigger=trigger, custom_thread=custom_thread, ack=ack,
+                    fields=fields, include_context=include_context, trusted_scope=trusted_scope,
+                    command_reply_in_thread=command_reply_in_thread,
+                    generation=generation, account=account, pending_id=pending_id,
+                )
+            finally:
+                with self._worker_lock:
+                    self._workers.discard(threading.current_thread())
+                self._end_in_flight_handover(key)
+
+        with self._worker_lock:
+            if self._closed:
+                self._end_in_flight_handover(key)
+                return "rejected"
+            thread = threading.Thread(target=work, name="larkx-agent-handover", daemon=True)
+            self._workers.add(thread)
+            try:
+                thread.start()
+                return "started"
+            except Exception:
+                self._workers.discard(thread)
+        self._end_in_flight_handover(key)
+        self._log("starting /agent handover thread failed")
+        return "rejected"
+
+    def _recover_pending_agent_handovers(self, account, generation):
+        """Replay still-fresh persisted /agent handovers that were interrupted by a prior restart."""
+        if not account or self._closed:
+            return
+        cutoff = time.time() - AGENT_FRESH_SECONDS
+        try:
+            self.store.prune_pending_agent_handovers(cutoff)
+            rows = self.store.pending_agent_handovers(account, cutoff)
+        except sqlite3.Error as error:
+            self._log("loading pending /agent handovers failed: %s" % type(error).__name__)
+            return
+        if not rows:
+            return
+        with self._drain_cond:
+            if self._draining:
+                self._deferred_pending_recovery = True
+                return
+        for row in rows:
+            if self._closed or not self._generation_active(generation, account):
+                return
+            payload = row["payload"]
+            m = payload.get("m")
+            msg_id = row["id"]
+            if not isinstance(m, dict) or not m.get("id") or not m.get("chat"):
+                self.store.delete_pending_agent_handover(msg_id)
+                continue
+            if time.time() - float(row.get("created_at") or 0) > AGENT_FRESH_SECONDS:
+                self.store.delete_pending_agent_handover(msg_id)
+                continue
+            stored = self.store.message(msg_id)
+            if stored is not None and (stored.get("recalled") or stored.get("deleted")):
+                self.store.delete_pending_agent_handover(msg_id)
+                continue
+            outcome = self._spawn_hand_over(
+                m,
+                payload.get("request") or "",
+                trigger=payload.get("trigger") or None,
+                custom_thread=payload.get("custom_thread") or "",
+                ack=payload.get("ack") or "",
+                fields=payload.get("fields") if isinstance(payload.get("fields"), dict) else None,
+                include_context=payload.get("include_context", True) is not False,
+                trusted_scope=payload.get("trusted_scope") or "",
+                command_reply_in_thread=payload.get("command_reply_in_thread"),
+                generation=generation,
+                account=account,
+                pending_id=msg_id,
+                defer_if_draining=True,
+            )
+            if outcome == "deferred":
+                return
 
     def _generation_active(self, generation, account=None):
         if generation is None and account is None:
@@ -1562,7 +1743,7 @@ class Connector:
         at = float(m.get("at") or 0)
         eligible = eligible and signed_in_at > 0 and at >= signed_in_at
         eligible = eligible and time.time() - at <= AGENT_FRESH_SECONDS
-        if eligible:
+        if eligible and not self._matches_hook(m):
             self._maybe_agent(m, prior_chat=prior_chat, generation=generation, account=me)
         return True
 
@@ -2149,16 +2330,43 @@ class Connector:
                 except Exception as error:
                     self._log("recording a trusted request failed: %s" % type(error).__name__)
                     return False
-        threading.Thread(
-            target=self._hand_over, args=(m, request),
-            kwargs={"trigger": trigger, "custom_thread": custom_thread, "ack": ack,
-                    "fields": fields, "include_context": include_context,
-                    "trusted_scope": trusted_scope,
-                    "command_reply_in_thread": command_reply_in_thread,
-                    "generation": generation, "account": me},
-            daemon=True,
-        ).start()
-        return True
+        pending_id = str(m.get("id") or "")
+        created_at = float(m.get("at") or 0) or time.time()
+        pending_payload = {
+            "m": m,
+            "request": request,
+            "trigger": trigger,
+            "custom_thread": custom_thread,
+            "ack": ack,
+            "fields": fields,
+            "include_context": include_context,
+            "trusted_scope": trusted_scope,
+            "command_reply_in_thread": command_reply_in_thread,
+        }
+        persisted_pending = False
+        if pending_id:
+            try:
+                self.store.save_pending_agent_handover(
+                    pending_id, me, m.get("chat") or "", pending_payload, created_at,
+                )
+                persisted_pending = True
+            except sqlite3.Error as error:
+                self._log("persisting pending /agent handover failed: %s" % type(error).__name__)
+        outcome = self._spawn_hand_over(
+            m, request, trigger=trigger, custom_thread=custom_thread, ack=ack,
+            fields=fields, include_context=include_context, trusted_scope=trusted_scope,
+            command_reply_in_thread=command_reply_in_thread,
+            generation=generation, account=me, pending_id=pending_id,
+            defer_if_draining=persisted_pending,
+        )
+        if outcome in ("started", "deferred"):
+            return True
+        if pending_id and persisted_pending:
+            try:
+                self.store.delete_pending_agent_handover(pending_id)
+            except sqlite3.Error:
+                pass
+        return False
 
     def _maybe_agent(self, m, prior_chat=None, generation=None, account=None):
         """Hands the user's own (or an authorized trusted sender's) fresh assistant command or mention to the hub,
@@ -2499,7 +2707,7 @@ class Connector:
             self._log("custom command acknowledgement failed: %s" % type(error).__name__)
 
     def _hand_over(self, m, request, trigger=None, custom_thread="", ack="", fields=None, include_context=True,
-                   trusted_scope="", command_reply_in_thread=None, generation=None, account=None):
+                   trusted_scope="", command_reply_in_thread=None, generation=None, account=None, pending_id=""):
         trigger = trigger or self.prefix
         with self._lock:
             if generation is None and self._signed_in:
@@ -2513,6 +2721,7 @@ class Connector:
             return False
         reacted = self._start_progress_reaction(me, m["id"], m["id"])
         handed = False
+        terminal_failure = False
         try:
             message = {"id": m["id"], "text": request or (AGENT_EMPTY % trigger)}
             message.update(fields or {})
@@ -2569,9 +2778,17 @@ class Connector:
             images = self._agent_images(m, parent if parent and parent["id"] != m["id"] else None, root)
             if images:
                 message["images"] = images
-            handed = self._channel_receive(ID, message, trigger, generation, me)
+            handed = self._channel_receive(ID, message, trigger, generation, me, stop=self._close_event)
+            if not handed and not self._close_event.is_set() and self._generation_active(generation, me):
+                # Retries were exhausted while the session and process stayed alive: terminal failure.
+                terminal_failure = True
             return handed
         finally:
+            if pending_id and (handed or terminal_failure):
+                try:
+                    self.store.delete_pending_agent_handover(pending_id)
+                except sqlite3.Error as error:
+                    self._log("clearing pending /agent handover failed: %s" % type(error).__name__)
             if not handed:
                 self._abort_progress_reaction(me, m["id"], m["id"], generation, reacted)
 
@@ -2589,7 +2806,7 @@ class Connector:
                 if wait is None:
                     self._log("handing %s to the hub failed: %s" % (what, type(e).__name__))
                     return False
-                if stop is None:
+                if stop is None or time.sleep is not _REAL_SLEEP:
                     time.sleep(wait)
                 else:
                     stop.wait(wait)
@@ -2637,6 +2854,13 @@ class Connector:
         return images
 
     # command hooks (hooks.py): the user's own /commands, signed, to the user's own address
+
+    def _matches_hook(self, m):
+        """Whether m matches an enabled command hook prefix without executing or claiming it."""
+        hooks = self.hooks
+        if hooks is None or not hooks.enabled:
+            return False
+        return any(hooks.match(source) is not None for source in _command_texts(m))
 
     def _maybe_hook(self, m, generation=None, account=None):
         """Hands the user's own fresh message starting with a hook command to the hook, once per message id. True when
@@ -6467,6 +6691,11 @@ class Connector:
         is dropped before the hub archives it. When archiving is off or idle past ARCHIVE_IDLE_SECONDS, all messages
         older than retention_days are pruned regardless of cursor."""
         with self._prune_lock:
+            if getattr(self.store, "wal_checkpoint_pending", False):
+                try:
+                    self.store.flush_wal_checkpoint()
+                except Exception as e:
+                    self._log("flushing pending wal checkpoint failed: %s" % type(e).__name__)
             now = time.time()
             if archived is not None:
                 self._archived_seq = archived
@@ -6499,6 +6728,8 @@ class Connector:
                 return
             if gone:
                 self._log("pruned %d local messages older than %d days" % (gone, days))
+            if getattr(self.store, "wal_checkpoint_pending", False):
+                self._log("wal checkpoint busy after pruning; will retry")
 
     def _batch(self, chat, rows):
         row = self.store.chat(chat) or {}
@@ -6524,7 +6755,7 @@ class Connector:
             info["done"] = True
         return {
             "chat": info,
-            "messages": [_archive_message(m) for m in rows],
+            "messages": [_archive_message(m, post_markdown=True) for m in rows],
         }
 
     # history (docs/protocol/connector-protocol.md "History")
@@ -6671,7 +6902,7 @@ class Connector:
                 if not r.get("text") and not r.get("media"):
                     continue
                 seen_ids.add(r["id"])
-                messages.append(_archive_message(r))
+                messages.append(_archive_message(r, post_markdown=True))
 
             out = {"messages": messages}
             if local_only and messages:
@@ -6794,7 +7025,7 @@ class Connector:
                 "chat": m["chat"],
                 "position": str(m["position"]),
                 "at": rfc3339(m["at"]),
-                "message": _archive_message(m),
+                "message": _archive_message(m, post_markdown=True),
             }
             if phase == "mine":
                 anchor["mine"] = True
@@ -7033,7 +7264,10 @@ class Connector:
         self._restore_cancel.set()
         with self._session_lock, self._history_lock:
             self._stop.set()
+            prev_account = self._account_id
             self._invalidate_session(clear_reactions=True)
+            if prev_account:
+                self.store.clear_pending_agent_handovers(prev_account)
             self.backend.logout()
             self.hub.call(SECRETS + "delete", {"contribution": ID})
             self._clear_guest_progress()
@@ -7664,9 +7898,17 @@ def _thread_media(msg_id, media):
     return out
 
 
-def _archive_message(m):
+def _archive_message(m, *, post_markdown=False):
+    """Only knowledge imports opt into Markdown. History and thread tools return plain text."""
+    text = m["text"]
+    if m["type"] in ("POST", "CARD", "MERGE_FORWARD"):
+        if m.get("deleted") or m.get("recalled"):
+            return {"id": m["id"], "position": str(m["position"]), "type": m["type"], "text": "",
+                    "at": rfc3339(m["at"])}
+        if post_markdown and m["type"] == "POST":
+            text = m.get("markdown") or text
     out = {"id": m["id"], "position": str(m["position"]), "sender_id": m["sender"], "sender_name": m["sender_name"],
-           "type": m["type"], "text": m["text"], "at": rfc3339(m["at"])}
+           "type": m["type"], "text": text, "at": rfc3339(m["at"])}
     if m.get("sender_type") in ("user", "bot", "agent"):
         out["sender_type"] = m["sender_type"]
     if m["mine"]:

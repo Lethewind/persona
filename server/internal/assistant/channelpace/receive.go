@@ -106,6 +106,9 @@ func Receive(ctx context.Context, b ReceiveBook, data botcard.CommandData, bindi
 		cmdHandled, rest, cmdErr := botcard.RunCommand(ctx, b.BotLang(ctx), pluginCommands, data, cmd, m.ID, text)
 		binding = cmd.binding
 		if cmdHandled {
+			if pluginErr != nil && cmdErr == nil {
+				return nil, false, NewRetry(pluginErr)
+			}
 			var retry *Retry
 			if errors.As(cmdErr, &retry) {
 				return nil, false, cmdErr

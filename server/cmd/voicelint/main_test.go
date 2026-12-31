@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,6 +140,59 @@ func TestCLIErrorCases(t *testing.T) {
 			var out, errBuf bytes.Buffer
 			if code := run(tc.args, strings.NewReader(""), &out, &errBuf); code != 1 {
 				t.Fatalf("%s: exit=%d, want 1 (stderr=%q)", tc.name, code, errBuf.String())
+			}
+		})
+	}
+}
+
+type failingOutput struct {
+	failAt int
+	calls  int
+	err    error
+}
+
+func (w *failingOutput) Write(p []byte) (int, error) {
+	w.calls++
+	if w.calls < w.failAt {
+		return len(p), nil
+	}
+	return min(3, len(p)), w.err
+}
+
+func TestCLIStdoutFailure(t *testing.T) {
+	remote := filepath.Join(t.TempDir(), "remote.md")
+	if err := os.WriteFile(remote, []byte("8~9ms"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		input  string
+		failAt int
+		err    error
+	}{
+		{"markdown", []string{"--prepare-markdown"}, "8~9ms", 1, io.ErrClosedPipe},
+		{"markdown_json", []string{"--prepare-markdown", "--json"}, "8~9ms", 1, io.ErrClosedPipe},
+		{"short_write", []string{"--prepare-markdown"}, "8~9ms", 1, nil},
+		{"scan_header", []string{"--fail-on-hits"}, "task 305132802", 1, io.ErrClosedPipe},
+		{"scan_detail", []string{"--fail-on-hits"}, "task 305132802", 2, io.ErrClosedPipe},
+		{"selftest", []string{"--selftest"}, "", 1, io.ErrClosedPipe},
+		{"ratios", []string{"--check-ratios"}, "19/20 >= 95%", 1, io.ErrClosedPipe},
+		{"readback", []string{"--verify-readback", "--remote", remote}, "8~9ms", 1, io.ErrClosedPipe},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := &failingOutput{failAt: tc.failAt, err: tc.err}
+			var stderr bytes.Buffer
+			code := run(tc.args, strings.NewReader(tc.input), out, &stderr)
+			want := tc.err
+			if want == nil {
+				want = io.ErrShortWrite
+			}
+			if code != 1 || stderr.String() != "voicelint: write stdout: "+want.Error()+"\n" {
+				t.Fatalf("exit=%d stderr=%q, want exit 1 and one diagnostic for %v", code, stderr.String(), want)
+			}
+			if out.calls != tc.failAt {
+				t.Fatalf("got %d writes, want writes to stop at %d", out.calls, tc.failAt)
 			}
 		})
 	}

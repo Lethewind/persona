@@ -89,6 +89,8 @@ type Hello struct {
 	// SessionsPatch: the hub takes incremental machine lists (EventFleetSessionsPatch, #24003). An older hub
 	// omits it, and the manager tells whole lists as before.
 	SessionsPatch bool `json:"sessions_patch,omitempty"`
+	// SessionsPageBytes is the hub's RPC line limit for resumable whole session lists. Zero means legacy events only.
+	SessionsPageBytes int `json:"sessions_page_bytes,omitempty"`
 	// IncompleteSessions: the hub merges incomplete machine lists (FleetSessions.Incomplete and
 	// FleetArchived.Incomplete) without evicting previously known sessions or dropping muted and space
 	// metadata for retained rows. An older hub omits it, and the manager rejects partial replacement

@@ -483,7 +483,7 @@ Check the corresponding guide and source to see which phases have shipped.
   in backticks as its label. Keep each entry on its own line and update incoming links when a file moves.
 - Record pitfalls in the [lessons index](lessons/README.md) by topic. Keep design trade-offs in the module guide.
   Keep [dated evidence](archive/README.md) only for unique measurements, unresolved checks or decisions missing from a guide.
-- Keep verification media outside the checkout and attach it to the PR. Only production media belongs in Git.
+- Keep images and verification media out of `docs/` and attach review screenshots to the PR.
   See [README assets](lessons/readme-assets.md), [the asset generator](../scripts/assets/make_readme_assets.py) and its [tests](../scripts/assets/test_readme_assets.py).
 - Run the [documentation checks](operations/development-workflow.md#build-and-verify), including [index checks](../scripts/test/test_doc_paths.py). For document or asset moves,
   also run `python3 scripts/test/test_readme_languages.py`. Check [tracker numbering](operations/collaboration.md#rules)

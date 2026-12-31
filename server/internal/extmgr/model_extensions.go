@@ -32,5 +32,5 @@ func (h *Manager) extensionModelChoices(ctx context.Context, id string) (extensi
 	if p.proc != nil {
 		gen = p.proc.Generation()
 	}
-	return h.voiceModels.Get(ctx, extID, xcall.NewVoiceRuntimeToken(p, gen), p.client)
+	return h.voiceModels.Get(ctx, extID, xcall.NewPluginRuntimeToken(p, gen), p.client)
 }

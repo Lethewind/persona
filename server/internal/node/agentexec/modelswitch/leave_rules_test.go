@@ -76,23 +76,6 @@ func TestParkedFolderIsTheFirstThatExists(t *testing.T) {
 	}
 }
 
-func TestSwitchNowAgentTakesOnlyALiveClaude(t *testing.T) {
-	for _, tc := range []struct {
-		external, live bool
-		agent, want    string
-	}{
-		{false, true, "", ""},
-		{false, true, "claude", ""},
-		{true, true, "codex", "session s is a Codex session outside Persona's terminals: it keeps its launcher"},
-		{false, false, "", "session s is not running in one of Persona's terminals: there is no agent to switch"},
-		{false, true, "codex", "session s runs codex, not Claude Code: it keeps its launcher"},
-	} {
-		if got := modelswitch.SwitchNowAgent("s", tc.external, tc.live, tc.agent); got != tc.want {
-			t.Errorf("%+v: %q", tc, got)
-		}
-	}
-}
-
 // A transcript read a page at a time gives the same window as one read whole, and stops at the window's start.
 func TestReadHandoffItemsPagesTheWindow(t *testing.T) {
 	base := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)

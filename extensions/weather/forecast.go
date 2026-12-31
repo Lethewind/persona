@@ -139,16 +139,17 @@ type hourPoint struct {
 	uv     nullableFloat
 }
 
-// next24 is the 24 hours starting at the current hour: label, temperature, condition, precipitation and UV.
+// next24 skips missing temperatures without extending the 24-hour window past the same local hour tomorrow.
 func (f forecast) next24() []hourPoint {
 	from := f.nowHour()
+	until := from.Add(24 * time.Hour)
 	out := make([]hourPoint, 0, 24)
 	for i, s := range f.Hourly.Time {
 		if i >= len(f.Hourly.Temp) || !f.Hourly.Temp[i].OK {
 			continue
 		}
 		t, err := time.Parse(hourTime, s)
-		if err != nil || t.Before(from) {
+		if err != nil || t.Before(from) || !t.Before(until) {
 			continue
 		}
 		pt := hourPoint{at: t, temp: f.Hourly.Temp[i].Value}

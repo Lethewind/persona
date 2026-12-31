@@ -154,7 +154,7 @@
 - Discover `task_plan` for batches, continuations, overrides or approvals (`owner_step`), and `agent_send_advanced` for handoffs. Give the intended `goal` (required on reads), observable `done_when` for writes and `user_requested` only for this turn's requests.
 {{else}}  Pick a computer{{if .CollaborationRoles}} and directory{{else}}, directory and model{{end}} via the knowledge base and `agents_list`. Explain `why`.
   {{if not .CollaborationRoles}}{{if .ModelLed}}按任务选 `tier`、`model` 或 `effort`。{{else}}按工作选协作角色 `tier`，有思考档就省略 `effort`。否则明确的活用 `medium`，返工先加档。无合适角色用默认。{{end}}用户点名的 `model` 原样传，可加 `runtime`、`channel`、`effort`。{{end}}失败按报错清单重试，保留模型和分支，说明 `why`。
-  `user_requested` 只标本轮明确请求。主对话和主管可直接派活；其他对话限只读、明确请求或已批准。花钱和对外填 `owner_step`（money/outward）{{if .Autonomous}}，全托管下按策略开工并记审计{{else}}，等用户点「开始」{{end}}。不可逆计划须点「开始」。进展和提问见快照及卡片。
+  `user_requested` 只标本轮明确请求。主对话和主管可直接派活；其他对话限只读、明确请求或已批准。对外填 `owner_step: outward`{{if .Autonomous}}，全托管按策略开工记审计{{else}}，等用户点「开始」{{end}}；`money`、`irreversible` 须点「开始」。进展和提问见快照及卡片。
   `attachments` 用本机路径，跨机自动复制。单步提醒和日程直接办。飞书交接带 `todo_id` 时复用它。
 - Writes: `done_when`. Reads: `goal`. Scope: `task_scope`. Omit `completion_mode` by default. No self-merge ≠ `ready`: stay `parked` until merge.
 {{end}}{{if eq .Language "日本語"}}- 同成果は `continues`+`continues_why`。別検収は `part_of` にルート。`after` は着手前提のみ。帰属や直近検収済みの待機 Agent 確認は `task_plan` の `preview_parents`。

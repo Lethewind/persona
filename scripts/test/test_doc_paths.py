@@ -77,6 +77,7 @@ GENERATED = {
     "android/spacepro/build/outputs/apk/release/spacepro-release-unsigned.apk",
     "android/local.properties",  # each machine's own SDK location (sdk.dir), git-ignored
     "web/dist",
+    "web/node_modules/.cache/tsc",  # incremental TypeScript cache created under web/node_modules/, git-ignored
     "web/node_modules/typescript",  # installed by npm ci in web/, git-ignored
     "web/public/pake/THIRD_PARTY_NOTICES.txt",  # written by web/scripts/build-pake.mjs (THIRD_PARTY_NOTICES.md)
     "apple/Persona.xcodeproj",  # the kept compatibility symlink to the generated Persona.xcodeproj

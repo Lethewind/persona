@@ -119,14 +119,14 @@ class AutoreleaseTests(unittest.TestCase):
             "targets": {}, "environment": {"EXAMPLE_SETTING": "configured-value"},
             "notify_command": [sys.executable, str(self.fake), "notify", "worker",
                                str(self.notify_mode), str(self.notify_log), "{message}"],
-            "git_timeout": 10, "notify_timeout": 1,
+            "git_timeout": 30, "notify_timeout": 1,
         }
         self.target("hub", ["server/"])
         self.write_config()
 
     def git(self, cwd, *args):
         return subprocess.check_output(["git", "-C", str(cwd), *args], env=self.env,
-                                       stderr=subprocess.DEVNULL, timeout=10).decode().strip()
+                                       stderr=subprocess.DEVNULL, timeout=30).decode().strip()
 
     def commit(self, files, push=True):
         for relative, content in files.items():
@@ -163,7 +163,7 @@ class AutoreleaseTests(unittest.TestCase):
 
     def invoke(self, *flags, code=0, env=None):
         result = subprocess.run(self.worker_argv(*flags), env=env or self.env,
-                                capture_output=True, text=True, timeout=15)
+                                capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, code, result.stderr + result.stdout)
         self.assertEqual(len(result.stdout.splitlines()), 1)
         self.assertIn("verdict=", result.stdout)

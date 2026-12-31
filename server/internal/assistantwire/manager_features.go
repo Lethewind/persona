@@ -32,6 +32,12 @@ type ManagerFeatureDecl struct {
 // managerFeatureDecls is the ordered source of the manager-derived feature list. Within one anchor the order is the
 // order the Hub appends the features to its own list. A feature's RequiresFeatures must be declared earlier.
 var managerFeatureDecls = []ManagerFeatureDecl{
+	// Execution-channel writes are relayed to the default manager, so its live hello owns this compatibility promise.
+	{
+		Feature:      CapabilityChannelProxyPreserve,
+		Capabilities: []string{CapabilityChannelProxyPreserve},
+		ManagerOnly:  true,
+	},
 	// Meeting and all-day recording features keep their historical position before the forwarded hello features.
 	{
 		Feature:      CapabilityMeetingAttendance,

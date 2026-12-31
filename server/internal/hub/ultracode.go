@@ -91,7 +91,7 @@ func (h *Hub) sessionModes(w http.ResponseWriter, r *http.Request, m *Machine) {
 			delete(p, field.http)
 		}
 	}
-	// A switch to another launcher (#5035), carried out by the user's next message (node/launcher_switch.go); from is
+	// A switch to another launcher (#5035), carried out by the user's next message (node/sessionexec/switchflow/launcher.go); from is
 	// the launcher the client saw the session on. An older node would drop launcher and switch the model on the
 	// launcher the Agent runs on.
 	for _, field := range []string{"launcher", "from"} {

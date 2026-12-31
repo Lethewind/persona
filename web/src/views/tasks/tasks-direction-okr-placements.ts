@@ -10,24 +10,17 @@ import type { UIPlacementVisibility } from "../../lib/ui-placements-wire";
 
 export const TASKS_DIRECTION_OKR_REGION = "core/tasks.direction-okr" satisfies WebUIPlacementRegionID;
 export const TASKS_DIRECTION_OKR = "module/task-workspace/direction-okr" satisfies WebUIPlacementEntryID;
-// The manual measurement action is opt-in: the post-upgrade board stays unchanged
-// until the owner enables this entry in Settings › Interface Layout.
-export const TASKS_DIRECTION_OKR_COLLECTION =
-  "module/task-workspace/direction-okr-collection" satisfies WebUIPlacementEntryID;
 
 export const tasksDirectionOkrPlacementBinding = {
   region: TASKS_DIRECTION_OKR_REGION,
   entries: {
     [TASKS_DIRECTION_OKR]: { defaultVisibility: "pinned" as UIPlacementVisibility },
-    [TASKS_DIRECTION_OKR_COLLECTION]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
 export interface ProjectedTasksDirectionOkr {
   /** Whether the direction overview OKR & attribution section is shown. */
   shown: boolean;
-  /** Whether the optional manual collection status and action are shown. */
-  collectionShown: boolean;
 }
 
 export function projectTasksDirectionOkr(
@@ -37,7 +30,6 @@ export function projectTasksDirectionOkr(
   const entries = tasksDirectionOkrPlacementBinding.entries;
   const vis = new Map<string, UIPlacementVisibility>([
     [TASKS_DIRECTION_OKR, entries[TASKS_DIRECTION_OKR].defaultVisibility],
-    [TASKS_DIRECTION_OKR_COLLECTION, entries[TASKS_DIRECTION_OKR_COLLECTION].defaultVisibility],
   ]);
   const bucket = effectiveUIPlacements(placements, webUIPlacementScope(formFactor))
     .find((item) => item.region_id === TASKS_DIRECTION_OKR_REGION);
@@ -48,6 +40,5 @@ export function projectTasksDirectionOkr(
   }
   return {
     shown: vis.get(TASKS_DIRECTION_OKR) !== "hidden",
-    collectionShown: vis.get(TASKS_DIRECTION_OKR_COLLECTION) !== "hidden",
   };
 }

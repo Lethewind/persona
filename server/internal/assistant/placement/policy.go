@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
@@ -208,4 +210,38 @@ func ApplyLaunchFields(launcher, model, tier, effort, speed *string, editLaunche
 	changed = ApplyTrimmed(tier, editTier) || changed
 	changed = ApplyTrimmed(effort, editEffort) || changed
 	return ApplyTrimmed(speed, editSpeed) || changed
+}
+
+// CheckSameOSDeviceReroute enforces same-OS spillover between two fleet devices using the resource layer's OS facts.
+func CheckSameOSDeviceReroute(
+	devs interface {
+		MachineResources(string) (*proto.Machine, *proto.MetricSample, *bool)
+	},
+	taskMachine string,
+	from, alt assistantwire.Device,
+	canonical func(string) string,
+	c *assistantwire.PlacementConstraints,
+) (string, i18n.Args, error) {
+	return admissionline.CheckSameOSReroute(
+		taskMachine,
+		MachineOSFromDevices(devs, from.ID),
+		MachineOSFromDevices(devs, alt.ID),
+		alt.ID, alt.Name, canonical, c,
+	)
+}
+
+// RehomeFallback rehomes dir across from and alt when platform rules allow it; otherwise it keeps dir untouched so
+// explicit cross-OS absolute paths are not rewritten across home conventions.
+func RehomeFallback(
+	devs interface {
+		MachineResources(string) (*proto.Machine, *proto.MetricSample, *bool)
+	},
+	dir string,
+	from, alt assistantwire.Device,
+	rehome func(string, assistantwire.Device, assistantwire.Device) string,
+) string {
+	if !admissionline.RehomeAllowed(dir, MachineOSFromDevices(devs, from.ID), MachineOSFromDevices(devs, alt.ID)) {
+		return dir
+	}
+	return rehome(dir, from, alt)
 }

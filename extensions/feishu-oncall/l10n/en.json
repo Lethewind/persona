@@ -146,6 +146,38 @@
     "playbook": {
       "title": "Additional read-only guidance",
       "description": "Additional read-only investigation steps. Keep confidential data out."
+    },
+    "test_chat_id": {
+      "title": "[Core] Test group",
+      "description": "Use one allowed group ID for read-only setup checks. This does not restrict incoming events."
+    },
+    "diagnostic_machines": {
+      "title": "[Optional] Diagnostic computer",
+      "description": "Select one computer for read-only evidence, or leave empty to keep local readers. Use only trusted executables."
+    },
+    "trace_directory": {
+      "title": "[Archive] Trace handoff directory",
+      "description": "Use an existing private directory shared with Trace Collector. Each exported round stays for 14 days."
+    },
+    "trace_chat_ids": {
+      "title": "[Archive] Groups to export",
+      "description": "Exact group IDs separated by commas. Empty disables exports. Also allow them in Trace Collector."
+    },
+    "owner_join_mode": {
+      "title": "[Optional] When I join a group",
+      "description": "Start with observe. Confirm asks before inviting the bot. Auto invites only in listed groups for listed operators."
+    },
+    "owner_join_profile": {
+      "title": "[Optional] Membership listener profile",
+      "description": "Use a CLI bot profile already in the group and subscribed to user joins. Set your Union ID and authorize your user profile."
+    },
+    "owner_join_chats": {
+      "title": "[Optional] Invitation groups",
+      "description": "Comma-separated on-call group IDs. Empty permits none. Exclusions still apply."
+    },
+    "owner_join_inviters": {
+      "title": "[Optional] Allowed operators",
+      "description": "Comma-separated operator Union IDs. Unknown operators never trigger an invitation."
     }
   },
   "mcp_tools": {

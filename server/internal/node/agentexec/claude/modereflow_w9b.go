@@ -2,21 +2,17 @@ package claude
 
 import (
 	"cmp"
-	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // This file holds the pure Claude process and mode-restart rules: CLI argument parsing, process classification,
 // live-process candidate ranking and what became of a restart. The node looks the facts up and carries the restart out
-// (mode_restart.go).
+// (sessionexec/switchflow/restart.go).
 
 // LiveProc identifies a running Claude Code process for a session. Normally pid is its PID in
 // the node's PID namespace (including after translating a container PID via Linux NSpid). When the terminal host runs in a
@@ -50,39 +46,10 @@ func (p LiveProc) PanePID() int { return p.panePID }
 // Argv is the process command line.
 func (p LiveProc) Argv() []string { return p.argv }
 
-// same reports the same process, whatever is known of its argv.
-func (p LiveProc) same(o LiveProc) bool {
-	return p.pid == o.pid && p.start == o.start && p.pane == o.pane && p.panePID == o.panePID
-}
-
 // Known reports whether any process identity was found.
 func (p LiveProc) Known() bool {
 	return p.pid > 0 || (p.pane != "" && p.panePID > 0)
 }
-
-// RestartGoneError is the restart-dropped signal carrying the ModeRestartReason code.
-type RestartGoneError struct {
-	why  string
-	code string
-}
-
-// NewRestartGoneError builds a RestartGoneError.
-func NewRestartGoneError(why, code string) RestartGoneError {
-	return RestartGoneError{why: why, code: code}
-}
-
-func (e RestartGoneError) Error() string { return e.why }
-
-// Code is the ModeRestartReason… code for the drop.
-func (e RestartGoneError) Code() string { return e.code }
-
-// ModeRestartMaxAge is how long a pick waits for the turn to end. Long enough for a long turn, short enough that a
-// pick the owner has forgotten does not run hours later (#10296; a launcher switch's switchMaxAge is a day).
-const ModeRestartMaxAge = 2 * time.Hour
-
-// ErrRestartLater is the sentinel that a restart could not go now and must be retried. The node aliases it so its
-// books and callers keep the same value.
-var ErrRestartLater = errors.New("the agent is busy: the restart waits for its turn to end")
 
 // ArgsHasPrintFlag reports whether a Claude CLI command line runs in non-interactive print mode (-p / --print)
 // before "--" (for example `personad runner` running `claude -p`).
@@ -281,39 +248,4 @@ func PickLiveCandidate(matches []LiveCandidate, wantPane, wantNS string, paneRef
 		}
 	}
 	return LiveCandidate{}, false
-}
-
-// RestartFailure is the ModeRestartReason… of a restart that did not work, "" for one the node cannot name.
-func RestartFailure(err error) string {
-	var re *rpc.Error
-	if !errors.As(err, &re) {
-		return ""
-	}
-	switch re.Code {
-	case proto.CodeSwitchNotStopped:
-		return proto.ModeRestartReasonNotStopped
-	case proto.CodeSwitchFailed:
-		return proto.ModeRestartReasonStartFailed
-	case proto.CodeSwitchFailedStopped:
-		return proto.ModeRestartReasonStopped
-	case proto.CodeClaudeNotLoggedIn:
-		// The synchronous pick gate normally answers this before the restart is queued; this covers the narrow race
-		// where the probe failed open at pick time or the profile signed out while the restart waited for the turn.
-		return proto.ModeRestartReasonClaudeNotLoggedIn
-	}
-	return ""
-}
-
-// RestartOutcome is what to report of a restart that ended with err, "" for one that goes on waiting.
-func RestartOutcome(err error) (outcome, reason string) {
-	var gone RestartGoneError
-	switch {
-	case err == nil:
-		return proto.ModeRestartDone, ""
-	case errors.Is(err, ErrRestartLater):
-		return "", ""
-	case errors.As(err, &gone):
-		return proto.ModeRestartDropped, gone.Code()
-	}
-	return proto.ModeRestartFailed, RestartFailure(err)
 }

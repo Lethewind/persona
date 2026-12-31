@@ -218,9 +218,10 @@ screenshots are missing, block merge (P1) until a contributor or maintainer supp
   refuses pushing a branch under `artifacts/` or `pr-assets/` (deleting one goes through), but hooks run only where
   `core.hooksPath` is set, so the rule is what counts.
 
-Only generated README and store images (`docs/assets/`, from `scripts/assets/`) and app resources are committed.
-`scripts/test/test_no_committed_screenshots.py` fails on any other image under `docs/` or under a `screenshots` / `shots` directory.
-The screenshots older docs still link to are listed in `scripts/test/committed_screenshots_baseline.txt` (`merge-pr.sh` refuses an addition).
+No images or videos are committed under `docs/`; only app resources and website assets under
+`site/public/` live in Git. `scripts/test/test_no_committed_screenshots.py` fails on any image or video under `docs/` or
+under a `screenshots` / `shots` directory. The screenshots older docs still link to are listed in
+`scripts/test/committed_screenshots_baseline.txt` (`merge-pr.sh` refuses an addition).
 
 ### A clone without screenshot branches
 

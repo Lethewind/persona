@@ -301,7 +301,7 @@ func TestEngineRuntimeTakeoverKeepsTheMessageID(t *testing.T) {
 	_ = f.Close()
 	row["transcript"] = sdkSession
 	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{row}})
-	waitFor(t, "its transcript named", func() bool { return n.runtimes.transcriptOf(sdkSession) == sdkSession })
+	waitFor(t, "its transcript named", func() bool { return n.runtimes.TranscriptOf(sdkSession) == sdkSession })
 	if got := pageTags(t, n, sdkSession); got["carry on"] != "m-tk" || len(host.got("session.items")) != 1 {
 		t.Fatalf("the transcript's page: %v (the runtime asked %d times)", got, len(host.got("session.items")))
 	}

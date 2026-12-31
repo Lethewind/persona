@@ -34,7 +34,32 @@ type threadRow struct {
 	ThreadSource   string `json:"threadSource"`
 	Model          string `json:"model"`
 	Effort         string `json:"effort"`
+
+	// Runtime projection flags (not database columns): paginated history and
+	// trailing running items. RebuildOnChange keeps full-revision rebuilds.
+	Paginated       bool `json:"-"`
+	IncludeRunning  bool `json:"-"`
+	RebuildOnChange bool `json:"-"`
+	discoverable    bool
 }
+
+// MarkDiscoverable records that the row came from the sidebar/migrated-row
+// reader, whose origin parsing historically included the desktop stamp.
+func (t *threadRow) MarkDiscoverable() { t.discoverable = true }
+
+// Discoverable reports the reader path that produced this row.
+func (t threadRow) Discoverable() bool { return t.discoverable }
+
+// Updated returns the row update time in UTC; the zero value when absent.
+func (t threadRow) Updated() time.Time {
+	if t.UpdatedAtMs <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(t.UpdatedAtMs).UTC()
+}
+
+// SidebarMax bounds the ids put in one query; a sidebar lists far fewer.
+const SidebarMax = 2000
 
 // dbColsCache remembers the SELECT column variant that worked for a database path.
 var dbColsCache sync.Map // db path -> working SELECT variant index

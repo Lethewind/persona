@@ -350,8 +350,7 @@ func (s *Service) escalateCardWakeWithContext(ctx context.Context, machine strin
 		s.askChanged(ctx)
 		return true
 	}
-	// An internal card falls back to the in-app controls. No approval is
-	end, m, onChain := s.fleet.cards.EndWakeUndecided(msg.wake(wake.To), askRemindMax, time.Now())
+	end, m, onChain := s.fleet.cards.EndWakeUndecided(msg.wake(wake.To), askRemindMax, time.Now(), s.lang(ctx))
 	ix := m.Ix
 	switch end {
 	case cardbook.WakeParked:

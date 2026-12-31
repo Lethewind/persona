@@ -18,6 +18,9 @@ import {
 } from '../core/Directions';
 import { matchesConversationPin } from '../core/ConversationPins';
 import type { ConversationPin } from '../core/ConversationPins';
+import { directionBranchRunLabelKey, resolveDirectionBranchRunKind } from '../core/SidebarChatStatus';
+import type { DirectionBranchRunKind } from '../core/SidebarChatStatus';
+import { BackgroundPulseMark } from '../design/BackgroundPulseMark';
 import { Colors } from '../design/Colors';
 import { PersonaStatusPill } from '../design/NormalizedPrimitives';
 import { tr } from '../design/Strings';
@@ -73,7 +76,12 @@ export struct DirectionBranchControl {
 export struct DirectionBranchStatus {
   @Param node?: DirectionNode = undefined;
   @Param running: boolean = false;
+  @Param runKind?: DirectionBranchRunKind = undefined;
   @Param attentionCount: number = -1;
+
+  @Computed get effectiveRunKind(): DirectionBranchRunKind {
+    return resolveDirectionBranchRunKind(this.runKind, this.running, this.node?.running === true);
+  }
 
   @Computed get attention(): number {
     if (this.attentionCount >= 0) return this.attentionCount;
@@ -98,14 +106,31 @@ export struct DirectionBranchStatus {
   }
 
   build() {
-    if (this.running || this.node?.running || this.attention > 0 || this.verifyCount > 0 || this.deferredCount > 0) {
+    if (this.effectiveRunKind !== 'none' || this.attention > 0 || this.verifyCount > 0 || this.deferredCount > 0) {
       Row({ space: Tokens.spaceXs }) {
-        if (this.running || this.node?.running) {
+        if (this.effectiveRunKind === 'foreground') {
           Row() {
             WorkingArcSpinner({ diameter: Tokens.inset, tint: Colors.working, surface: Color.Transparent })
           }
           .accessibilityGroup(true)
-          .accessibilityText(tr('working'))
+          .accessibilityText(tr(directionBranchRunLabelKey('foreground')))
+          .id('direction.branch.running.' + (this.node?.id || 'main'))
+        } else if (this.effectiveRunKind === 'background_working') {
+          Row() {
+            BackgroundPulseMark({ markSize: Tokens.inset, tint: Colors.secondary })
+          }
+          .accessibilityGroup(true)
+          .accessibilityText(tr(directionBranchRunLabelKey('background_working')))
+          .id('direction.branch.running.' + (this.node?.id || 'main'))
+        } else if (this.effectiveRunKind === 'background_waiting') {
+          Row() {
+            SymbolGlyph(Symbols.waiting)
+              .fontSize(String(Tokens.inset) + 'vp')
+              .fontColor([Colors.secondary])
+              .accessibilityLevel('no')
+          }
+          .accessibilityGroup(true)
+          .accessibilityText(tr(directionBranchRunLabelKey('background_waiting')))
           .id('direction.branch.running.' + (this.node?.id || 'main'))
         }
         if (this.attention > 0) {

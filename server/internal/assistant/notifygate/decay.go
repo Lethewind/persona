@@ -2,7 +2,6 @@ package notifygate
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -15,10 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/managerconf"
 )
 
-const (
-	decayEventsSetting = attentiondecay.EventsSetting
-	decayAuditPrefix   = attentiondecaypolicy.AuditSettingPrefix
-)
+const decayAuditPrefix = attentiondecaypolicy.AuditSettingPrefix
 
 type decayConfigContextKey struct{}
 
@@ -32,90 +28,6 @@ func decayConfigFile(ctx context.Context) string {
 // withDecayConfigFile isolates the gate's tests from the manager's real config.
 func withDecayConfigFile(ctx context.Context, file string) context.Context {
 	return context.WithValue(ctx, decayConfigContextKey{}, file)
-}
-
-type settingUpdater interface {
-	UpdateSetting(context.Context, string, func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error)
-}
-
-// decayEventStore keeps the outcome recorder's content-free facts in the
-// assistant Postgres settings. Atomic updates are required for appends and pruning; Stats only reads.
-type decayEventStore struct{ store platform.Store }
-
-func (s decayEventStore) Append(ctx context.Context, event assistantwire.AttentionDecayEvent) error {
-	updater, ok := s.store.(settingUpdater)
-	if s.store == nil || !ok {
-		return errors.New("attention decay event store does not support atomic updates")
-	}
-	_, err := updater.UpdateSetting(ctx, decayEventsSetting, func(raw json.RawMessage) (json.RawMessage, error) {
-		events, err := decodeDecayEvents(raw)
-		if err != nil {
-			return nil, err
-		}
-		events = append(events, event)
-		return json.Marshal(events)
-	})
-	return err
-}
-
-func (s decayEventStore) Events(ctx context.Context, since, until time.Time) ([]assistantwire.AttentionDecayEvent, error) {
-	if s.store == nil {
-		return nil, errors.New("attention decay event store is unavailable")
-	}
-	var events []assistantwire.AttentionDecayEvent
-	found, err := s.store.Setting(ctx, decayEventsSetting, &events)
-	if err != nil || !found {
-		return []assistantwire.AttentionDecayEvent{}, err
-	}
-	out := make([]assistantwire.AttentionDecayEvent, 0, len(events))
-	for _, event := range events {
-		if !event.At.Before(since) && !event.At.After(until) {
-			out = append(out, event)
-		}
-	}
-	return out, nil
-}
-
-func (s decayEventStore) DeleteBefore(ctx context.Context, cutoff time.Time) (int64, error) {
-	updater, ok := s.store.(settingUpdater)
-	if s.store == nil || !ok {
-		return 0, errors.New("attention decay event store does not support atomic updates")
-	}
-	var removed int64
-	_, err := updater.UpdateSetting(ctx, decayEventsSetting, func(raw json.RawMessage) (json.RawMessage, error) {
-		removed = 0
-		events, err := decodeDecayEvents(raw)
-		if err != nil {
-			return nil, err
-		}
-		kept := events[:0]
-		for _, event := range events {
-			if event.At.Before(cutoff) {
-				removed++
-			} else {
-				kept = append(kept, event)
-			}
-		}
-		if removed == 0 {
-			return nil, nil
-		}
-		return json.Marshal(kept)
-	})
-	if err != nil {
-		return 0, err
-	}
-	return removed, nil
-}
-
-func decodeDecayEvents(raw json.RawMessage) ([]assistantwire.AttentionDecayEvent, error) {
-	if len(raw) == 0 {
-		return []assistantwire.AttentionDecayEvent{}, nil
-	}
-	var events []assistantwire.AttentionDecayEvent
-	if err := json.Unmarshal(raw, &events); err != nil {
-		return nil, err
-	}
-	return events, nil
 }
 
 type decayAuditStore struct{ store platform.Store }
@@ -164,7 +76,7 @@ func (s decayAuditStore) Restore(ctx context.Context, id assistantwire.Attention
 func (c *Component) decayApplier(configFile string, now time.Time) (attentiondecaypolicy.Applier, error) {
 	store := c.host.Store()
 	stats := attentiondecaypolicy.StatsFunc(func(ctx context.Context) ([]assistantwire.AttentionDecayStats, error) {
-		recorder, err := attentiondecay.Open(configFile, decayEventStore{store}, func() time.Time { return now })
+		recorder, err := attentiondecay.Open(configFile, attentiondecay.NewSettingsStore(store), func() time.Time { return now })
 		if err != nil {
 			return nil, err
 		}

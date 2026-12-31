@@ -145,7 +145,7 @@ export function MeetingBar({ review, manager, onReview, onStale }: {
           </>
         )}
         {changing && <Button size="sm" tone="quiet" onClick={() => setChangingScope(null)}>{t("weekly-review.meeting_keep")}</Button>}
-        {failed && <p role="alert" className="w-full text-meta text-danger">{failed}</p>}
+        {failed && <p role="alert" className="w-full text-meta text-red">{failed}</p>}
       </div>
     </section>
   );

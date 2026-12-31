@@ -27,7 +27,12 @@ DEFAULT_JOBS = 2
 DEFAULT_GO_PROCS = 4
 DEFAULT_SINGLE_MODULE_GO_PROCS = 12
 DEFAULT_SINGLE_MODULE_OVERLAP_GO_PROCS = 6
+DEFAULT_PHASE_GO_PROCS = 16
 MIN_SHM_FREE_BYTES = 1 * 1024 * 1024 * 1024
+PHASE_BOTH = "both"
+PHASE_BUILD = "build"
+PHASE_TEST = "test"
+VALID_PHASES = (PHASE_BOTH, PHASE_BUILD, PHASE_TEST)
 
 
 def _shm_test_tmpdir() -> str | None:
@@ -98,10 +103,14 @@ def run_module_check(
     go_procs: int,
     *,
     overlap_build_and_test: bool = False,
+    phase: str = PHASE_BOTH,
 ) -> tuple[str, int, float, str]:
+    if phase not in VALID_PHASES:
+        raise ValueError(f"phase must be one of {', '.join(VALID_PHASES)}; got {phase!r}")
     tag = tag_for_module(module_id)
     started = time.monotonic()
-    chunks: list[str] = [f"=== module without {module_id} (tag={tag}, -p {go_procs}) ===\n"]
+    phase_note = "" if phase == PHASE_BOTH else f", phase={phase}"
+    chunks: list[str] = [f"=== module without {module_id} (tag={tag}, -p {go_procs}{phase_note}) ===\n"]
     build_cmd = ["go", "build", "-p", str(go_procs), "-ldflags=-w", "-tags", tag, "./..."]
     test_cmd = [
         "go",
@@ -115,7 +124,7 @@ def run_module_check(
         "-timeout=4m",
         "./internal/modules/all/...",
     ]
-    shm_tmpdir = _shm_test_tmpdir()
+    shm_tmpdir = _shm_test_tmpdir() if phase != PHASE_BUILD else None
     test_env = dict(os.environ, TMPDIR=shm_tmpdir) if shm_tmpdir else None
 
     def _run_cmd(cmd: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -131,7 +140,14 @@ def run_module_check(
 
     rc = 0
     try:
-        if overlap_build_and_test:
+        if phase == PHASE_BUILD:
+            steps = ((build_cmd, None),)
+        elif phase == PHASE_TEST:
+            steps = ((test_cmd, test_env),)
+        else:
+            steps = ((build_cmd, None), (test_cmd, test_env))
+
+        if overlap_build_and_test and len(steps) == 2:
             # Overlap the module-omission binary link (`go build ./...`) with the `./internal/modules/all/...`
             # test compile+execution: Go coordinates shared GOCACHE writes safely via atomic temp-file renames,
             # and overlapping the two hides the ~30-90s build behind the test run.
@@ -146,7 +162,7 @@ def run_module_check(
                             rc = proc.returncode
                         chunks.append(f"FAILED ({module_id}): {' '.join(cmd)} exited {proc.returncode}\n")
         else:
-            for cmd, env in ((build_cmd, None), (test_cmd, test_env)):
+            for cmd, env in steps:
                 proc = _run_cmd(cmd, env)
                 if proc.stdout:
                     chunks.append(proc.stdout)
@@ -164,6 +180,12 @@ def run_module_check(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shard", default=None, help="Optional 1-based shard spec <index>/<total>")
+    parser.add_argument(
+        "--phase",
+        default=None,
+        choices=VALID_PHASES,
+        help="Run 'build' (`go build ./...`), 'test' (`go test ./internal/modules/all/...`), or 'both' (default)",
+    )
     parser.add_argument(
         "--skip-archguard",
         action="store_true",
@@ -187,6 +209,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         shard_spec = args.shard if args.shard is not None else os.environ.get("CI_SERVER_MODULE_SHARD")
         shard = parse_shard(shard_spec)
+        phase = args.phase if args.phase is not None else (os.environ.get("CI_SERVER_MODULE_PHASE") or PHASE_BOTH).strip()
+        if phase not in VALID_PHASES:
+            raise ValueError(f"CI_SERVER_MODULE_PHASE must be one of {', '.join(VALID_PHASES)}; got {phase!r}")
     except ValueError as error:
         print(f"server-module-builds: {error}", file=sys.stderr)
         return 2
@@ -215,16 +240,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if modules:
         workers = min(jobs, len(modules))
-        overlap_build_and_test = workers == 1
+        overlap_build_and_test = workers == 1 and phase == PHASE_BOTH
         if go_procs_override is not None:
             go_procs = go_procs_override
         elif workers == 1:
-            go_procs = DEFAULT_SINGLE_MODULE_OVERLAP_GO_PROCS if overlap_build_and_test else DEFAULT_SINGLE_MODULE_GO_PROCS
+            if phase != PHASE_BOTH:
+                go_procs = DEFAULT_PHASE_GO_PROCS
+            else:
+                go_procs = DEFAULT_SINGLE_MODULE_OVERLAP_GO_PROCS if overlap_build_and_test else DEFAULT_SINGLE_MODULE_GO_PROCS
         else:
             go_procs = DEFAULT_GO_PROCS
         shard_note = f" [shard {shard[0]}/{shard[1]}]" if shard is not None else ""
+        phase_note = f" [phase {phase}]" if phase != PHASE_BOTH else ""
         print(
-            f"server-module-builds: checking {len(modules)}/{len(all_modules)} modules{shard_note} "
+            f"server-module-builds: checking {len(modules)}/{len(all_modules)} modules{shard_note}{phase_note} "
             f"with {workers} workers (-p {go_procs} each)",
             flush=True,
         )
@@ -238,6 +267,7 @@ def main(argv: list[str] | None = None) -> int:
                     module_id,
                     go_procs,
                     overlap_build_and_test=overlap_build_and_test,
+                    phase=phase,
                 ): module_id
                 for module_id in modules
             }

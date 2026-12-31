@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
@@ -443,7 +444,7 @@ func (n *Node) runtimeGoneErr(id string, err error) error {
 // runtimeSessionLocallyHeld reports whether this node still sees local live/starting ownership or an Antigravity
 // terminal pane or presence lock for id, vetoing confirmed_missing even when a runtime answered not_found.
 func (n *Node) runtimeSessionLocallyHeld(id string) bool {
-	if n.hasOwnSession(id) || n.isAssistantSession(id) || n.runtimeAssistant(id) || n.restarting(id) {
+	if n.hasOwnSession(id) || n.isAssistantSession(id) || n.runtimeAssistant(id) || n.switching().UnderWay(id) {
 		return true
 	}
 	if r := n.starts.get(id); r != nil && r.ended.IsZero() {
@@ -580,8 +581,8 @@ func (n *Node) readonlyCallGate(ctx context.Context, h *runtimeConn, id string, 
 	return roIDs, enforce, state, err
 }
 func (n *Node) usesGuestModesPolicy(h *runtimeConn, id string) bool {
-	isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
-	return isGuest || (n.isVisitorSession(id) && n.runtimeSupportsGuest(h))
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(id, "")
+	return isGuest || (n.sessionFlags().Visitor(id) && n.runtimeSupportsGuest(h))
 }
 
 type runtimeCallParams struct {
@@ -812,8 +813,8 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if err := n.awaitStateLoaded(ctx); err != nil {
 			return nil, err, true
 		}
-		if isGuest, _, _, _, _ := n.guestSessionInfo(p.SessionID, ""); isGuest {
-			return nil, refusal(proto.CodeLauncherIncompatible, errGuestAgent.Error(), map[string]any{"retryable": false, "reason": "guest_direct_runtime_send_forbidden"}), true
+		if isGuest, _, _, _, _ := n.guests(nil).Resolve(p.SessionID, ""); isGuest {
+			return nil, refusal(proto.CodeLauncherIncompatible, assistantguest.ErrAgent.Error(), map[string]any{"retryable": false, "reason": "guest_direct_runtime_send_forbidden"}), true
 		}
 		if n.assistantOrigin(p.SessionID) == originInbox {
 			return nil, refusal(proto.CodeLauncherIncompatible, i18n.T(i18n.From(ctx), "rpc-errors.inbox_launcher_unsupported"), map[string]any{"retryable": false, "reason": "inbox_direct_runtime_send_forbidden"}), true
@@ -921,7 +922,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				h.runs().compose(n, h, p.SessionID, model, &input)
 				input.Unseen, input.Orchestrator, input.WakeOnSend = method == proto.MethodSessionSendUnseen, orch, p.A2AWakeOnSend
 				launcher, stCwd, stRuntimeAsst := roState.Launcher(), roState.Cwd(), roState.RuntimeAssistant()
-				visitorSession := n.isVisitorSession(p.SessionID)
+				visitorSession := n.sessionFlags().Visitor(p.SessionID)
 				visitorIsolated := visitorSession && n.runtimeSupportsGuest(h)
 				if visitorSession && h.traits().isolatesVisitors && !visitorIsolated {
 					return nodekit.ErrVisitorMismatch
@@ -965,12 +966,12 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 				}
 				var sendPendingGuest *runtimereg.PendingToken[*runtimeConn]
 				if visitorIsolated {
-					tools := n.visitorRuntimeToolsFor(ctx, p.SessionID, stRuntimeAsst)
+					tools := assistantguest.VisitorRuntimeTools(n.discoverMCP, ctx, p.SessionID, stRuntimeAsst)
 					roomMarker := ""
 					if !stRuntimeAsst {
-						roomMarker = guestVisitorAgentRoom
+						roomMarker = assistantguest.VisitorAgentRoom
 					}
-					sendPendingGuest, input.Guest = n.beginGuestIsolation(h, guestVisitor, tools, cmp.Or(launcher, agyAgent), stCwd, roomMarker, p.SessionID)
+					sendPendingGuest, input.Guest = n.beginGuestIsolation(h, sessionassistant.GuestVisitor, tools, cmp.Or(launcher, agyAgent), stCwd, roomMarker, p.SessionID)
 					defer func() {
 						if sendPendingGuest != nil {
 							n.runtimes.abortGuestStart(sendPendingGuest)
@@ -1187,8 +1188,8 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if err := runtimeextras.ValidateRuntimeModesCaps(caps.Modes, caps.Model, label, h.traits().orchestrator, subagentSep, p.SessionID, p.Model, p.PermissionMode, p.Effort, p.Orchestrator, validModes, func() error { return errRuntimeUnsupported(label, "这个操作") }, errRuntimeUnsupported, func() error { return runtimeModesUnsupported(ctx) }, refusal); err != nil {
 			return nil, err, true
 		}
-		isGuest, isRoom, guestKind, guestTools, guestCwd := n.guestSessionInfo(p.SessionID, "")
-		isVisitor := !isGuest && n.isVisitorSession(p.SessionID)
+		isGuest, isRoom, guestKind, guestTools, guestCwd := n.guests(nil).Resolve(p.SessionID, "")
+		isVisitor := !isGuest && n.sessionFlags().Visitor(p.SessionID)
 		isInbox := n.assistantOrigin(p.SessionID) == originInbox && !isGuest && !isVisitor
 		if err := runtimeextras.ValidateRuntimeModesOrigin(p.Model, p.PermissionMode, p.Orchestrator, isGuest || isVisitor, isInbox); err != nil {
 			return nil, err, true
@@ -1206,15 +1207,15 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		useGuestPolicy := isGuest || visitorIsolated
 		if isGuest {
 			if !n.runtimeSupportsGuest(h) {
-				return nil, errGuestAgent, true
+				return nil, assistantguest.ErrAgent, true
 			}
-			if err := n.validateGuestRuntimePolicy(isRoom, guestKind, guestTools, guestCwd); err != nil {
+			if err := n.guestPaths(nil).ValidateRuntimePolicy(isRoom, guestKind, guestTools, guestCwd); err != nil {
 				return nil, err, true
 			}
 			guestKind = sessionassistant.GuestRuntimeKind(guestKind)
 		} else if visitorIsolated {
-			guestKind = guestVisitor
-			guestTools = n.visitorRuntimeToolsFor(ctx, p.SessionID, st.RuntimeAssistant())
+			guestKind = sessionassistant.GuestVisitor
+			guestTools = assistantguest.VisitorRuntimeTools(n.discoverMCP, ctx, p.SessionID, st.RuntimeAssistant())
 			guestCwd = cmp.Or(st.Cwd(), n.runtimeAssistantCwd(p.SessionID, "", st))
 		}
 		if isInbox && !n.runtimeSupportsInbox(h) {
@@ -1223,7 +1224,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if err := n.limitTurnParams(ctx, h, p.SessionID, st.Launcher(), modeParams, enforceRO, true); err != nil {
 			return nil, err, true
 		}
-		if h.traits().writeProfile && st.IsMain() && st.RuntimeAssistant() && !isInbox && !useGuestPolicy && !n.isVisitorSession(p.SessionID) {
+		if h.traits().writeProfile && st.IsMain() && st.RuntimeAssistant() && !isInbox && !useGuestPolicy && !n.sessionFlags().Visitor(p.SessionID) {
 			if err := n.applyRuntimeWriteProfile(ctx, h, p.SessionID, "", st, modeParams); err != nil {
 				return nil, err, true
 			}
@@ -1244,7 +1245,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			if isGuest {
 				modeRoomID = st.GuestRoomID()
 			} else if visitorIsolated && !st.RuntimeAssistant() {
-				modeRoomID = guestVisitorAgentRoom
+				modeRoomID = assistantguest.VisitorAgentRoom
 			}
 			pendingGuest = n.beginRuntimeGuestPolicy(h, modeParams, guestKind, guestTools, st.Launcher(), guestCwd, modeRoomID, p.SessionID, false)
 			defer n.runtimes.abortGuestStart(pendingGuest)
@@ -1260,10 +1261,10 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		enforcedMode := h.enforcedReadonlyMode(st.Launcher())
 		out, err := call("session.modes", modeParams)
 		if useGuestPolicy && err != nil {
-			nodeassistant.W122GuestAbortUnattestedGuest(w122GuestDeps{n: n}, n.state, ctx, h, pendingGuest, "")
+			assistantguest.Abort(n.guests(nil), n.runtimes, ctx, h, pendingGuest, "", n.closeUnattestedRuntimeSession)
 		}
 		resMode, resModel, resEffort := runtimeextras.DecodeRuntimeModesResponse(out, err)
-		if err != nil && !isInbox && !useGuestPolicy && !n.isVisitorSession(p.SessionID) && p.PermissionMode == "auto" && h.runs().refusedAuto(err) {
+		if err != nil && !isInbox && !useGuestPolicy && !n.sessionFlags().Visitor(p.SessionID) && p.PermissionMode == "auto" && h.runs().refusedAuto(err) {
 			if _, _, _, retryErr := n.readonlyCallGate(ctx, h, p.SessionID, st, expectGen, expectCapGen, enforceRO, proto.ModeBypass, true, true); retryErr != nil {
 				return nil, retryErr, true
 			}

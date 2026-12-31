@@ -289,7 +289,7 @@ func TestFailedModeReadKeepsNewFailure(t *testing.T) {
 		{"another pane", live, fail, func(t *testing.T, m *modeTerminal) {
 			seedAgents(t, m.n, m.f, claudeAgent(sidA, proto.StatusWorking, "w1:p2", "w1:t2", "w1", "/tmp/m", ""))
 		}, "acceptEdits", "default"},
-		{"another change under way", live, fail, func(_ *testing.T, m *modeTerminal) { m.n.switches().modesInput.Take(sidA) }, "acceptEdits", "default"},
+		{"another change under way", live, fail, func(_ *testing.T, m *modeTerminal) { m.n.books().Picks().Input().Take(sidA) }, "acceptEdits", "default"},
 		{"read-only since", live, fail, put(func(st *recordtest.Row) { st.DispatchReadonly = true }), "acceptEdits", "default"},
 		{"a visitor's since", live, fail, put(func(st *recordtest.Row) { st.Visitor = true }), "acceptEdits", "default"},
 		{"a guest's since", live, fail, put(func(st *recordtest.Row) { st.Guest = []string{} }), "acceptEdits", "default"},

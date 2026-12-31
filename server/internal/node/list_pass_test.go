@@ -259,9 +259,9 @@ func BenchmarkGuestDirChecks(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				dirs := newListRound().guestDirs()
+				dirs := n.guestPaths(newListRound())
 				for _, cwd := range cwds {
-					if !dirs.ext(n, cwd) || dirs.room(n, cwd) {
+					if !dirs.Extension(cwd) || dirs.Room(cwd) {
 						b.Fatalf("%q should be an extension guest directory", cwd)
 					}
 				}

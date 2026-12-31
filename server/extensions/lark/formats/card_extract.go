@@ -948,6 +948,12 @@ func (w *cardWalker) walkElementMap(m map[string]any, depth int, isHeader bool) 
 		if href := buttonLinkURL(m); href != "" && !w.containsSubstring(href) {
 			w.emit(href, isHeader)
 		}
+	case "form":
+		if elems, ok := m["elements"].([]any); ok {
+			w.walkElements(elems, depth+1)
+		}
+	case "chart":
+		w.walkChart(m, isHeader)
 	case "table":
 		w.walkTable(m, depth)
 	case "":
@@ -992,6 +998,20 @@ func (w *cardWalker) walkFallbackMap(m map[string]any, depth int) {
 	if depth > maxCardExtractDepth || w.truncated {
 		if depth > maxCardExtractDepth {
 			w.truncated = true
+		}
+		return
+	}
+	tag := strings.ToLower(strings.TrimSpace(stringField(m, "tag")))
+	switch tag {
+	case "chart":
+		w.walkChart(m, false)
+		return
+	case "table":
+		w.walkTable(m, depth)
+		return
+	case "form":
+		if elems, ok := m["elements"].([]any); ok {
+			w.walkElements(elems, depth+1)
 		}
 		return
 	}
@@ -1095,13 +1115,78 @@ func (w *cardWalker) walkInlineSlice(elems []any, depth int) {
 	}
 }
 
+type tableColumnDef struct {
+	name         string
+	label        string
+	dataType     string
+	optionLabels map[string]string
+}
+
+func (w *cardWalker) walkChart(m map[string]any, isHeader bool) {
+	w.skippedUnsupported = true
+	for _, title := range extractChartTitles(m) {
+		w.emit(title, isHeader)
+	}
+}
+
+func extractChartTitles(chart map[string]any) []string {
+	var titles []string
+	seen := make(map[string]struct{}, 4)
+	add := func(raw string) {
+		txt := strings.TrimSpace(raw)
+		if txt == "" {
+			return
+		}
+		if _, dup := seen[txt]; dup {
+			return
+		}
+		seen[txt] = struct{}{}
+		titles = append(titles, txt)
+	}
+	appendChartTitleValue(chart["title"], add)
+	for _, specKey := range []string{"chart_spec", "vchart_spec"} {
+		if spec, ok := chart[specKey].(map[string]any); ok {
+			appendChartTitleValue(spec["title"], add)
+		}
+	}
+	return titles
+}
+
+func appendChartTitleValue(v any, add func(string)) {
+	switch x := v.(type) {
+	case string:
+		add(x)
+	case map[string]any:
+		if vis, ok := x["visible"].(bool); ok && !vis {
+			return
+		}
+		if s := cardTextField(x); s != "" {
+			add(s)
+		} else if items, ok := x["text"].([]any); ok {
+			for _, item := range items {
+				add(cardTextField(item))
+			}
+		}
+		if sub, ok := x["subtext"]; ok {
+			if subMap, ok := sub.(map[string]any); ok {
+				if vis, ok := subMap["visible"].(bool); ok && !vis {
+					return
+				}
+			}
+			if s := cardTextField(sub); s != "" {
+				add(s)
+			} else if items, ok := sub.([]any); ok {
+				for _, item := range items {
+					add(cardTextField(item))
+				}
+			}
+		}
+	}
+}
+
 func (w *cardWalker) walkTable(m map[string]any, depth int) {
 	rawCols, _ := m["columns"].([]any)
-	type colDef struct {
-		name  string
-		label string
-	}
-	cols := make([]colDef, 0, len(rawCols))
+	cols := make([]tableColumnDef, 0, len(rawCols))
 	headers := make([]string, 0, len(rawCols))
 	for _, rc := range rawCols {
 		cm, ok := rc.(map[string]any)
@@ -1109,8 +1194,18 @@ func (w *cardWalker) walkTable(m map[string]any, depth int) {
 			continue
 		}
 		name := stringField(cm, "name")
-		label := firstNonEmptyStr(stringField(cm, "display_name"), name)
-		cols = append(cols, colDef{name: name, label: label})
+		label := firstNonEmptyStr(cardTextField(cm["display_name"]), name)
+		dataType := strings.ToLower(strings.TrimSpace(stringField(cm, "data_type")))
+		var optLabels map[string]string
+		if dataType == "options" {
+			optLabels = parseTableColumnOptions(cm["options"])
+		}
+		cols = append(cols, tableColumnDef{
+			name:         name,
+			label:        label,
+			dataType:     dataType,
+			optionLabels: optLabels,
+		})
 		if label != "" {
 			headers = append(headers, label)
 		}
@@ -1133,7 +1228,7 @@ func (w *cardWalker) walkTable(m map[string]any, depth int) {
 					if w.truncated {
 						return
 					}
-					w.emitTableCell(rm[col.name], depth+1)
+					w.emitTableCell(rm[col.name], col, depth+1)
 				}
 			} else {
 				keys := make([]string, 0, len(rm))
@@ -1147,7 +1242,7 @@ func (w *cardWalker) walkTable(m map[string]any, depth int) {
 					if w.truncated {
 						return
 					}
-					w.emitTableCell(rm[k], depth+1)
+					w.emitTableCell(rm[k], tableColumnDef{}, depth+1)
 				}
 			}
 			continue
@@ -1155,7 +1250,7 @@ func (w *cardWalker) walkTable(m map[string]any, depth int) {
 		cells := make([]string, 0, len(cols))
 		if len(cols) > 0 {
 			for _, col := range cols {
-				if cell := w.formatTableCell(rm[col.name]); cell != "" {
+				if cell := w.formatTableCellForColumn(rm[col.name], col, depth+1); cell != "" {
 					cells = append(cells, cell)
 				}
 			}
@@ -1168,7 +1263,7 @@ func (w *cardWalker) walkTable(m map[string]any, depth int) {
 			}
 			sort.Strings(keys)
 			for _, k := range keys {
-				if cell := w.formatTableCell(rm[k]); cell != "" {
+				if cell := w.formatTableCellForColumn(rm[k], tableColumnDef{}, depth+1); cell != "" {
 					cells = append(cells, cell)
 				}
 			}
@@ -1179,7 +1274,96 @@ func (w *cardWalker) walkTable(m map[string]any, depth int) {
 	}
 }
 
-func (w *cardWalker) emitTableCell(v any, depth int) {
+func parseTableColumnOptions(raw any) map[string]string {
+	switch opts := raw.(type) {
+	case []any:
+		if len(opts) == 0 {
+			return nil
+		}
+		labels := make(map[string]string, len(opts))
+		for _, item := range opts {
+			optMap, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			label := firstNonEmptyStr(
+				cardTextField(optMap["text"]),
+				cardTextField(optMap["label"]),
+				cardTextField(optMap["content"]),
+			)
+			if label == "" {
+				continue
+			}
+			for _, keyField := range []string{"name", "value", "key", "id"} {
+				if k := tableOptionKey(optMap[keyField]); k != "" {
+					labels[k] = label
+				}
+			}
+		}
+		if len(labels) == 0 {
+			return nil
+		}
+		return labels
+	case map[string]any:
+		if len(opts) == 0 {
+			return nil
+		}
+		labels := make(map[string]string, len(opts))
+		keys := make([]string, 0, len(opts))
+		for k := range opts {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			trimmedKey := strings.TrimSpace(k)
+			if trimmedKey == "" {
+				continue
+			}
+			v := opts[k]
+			var label string
+			if optMap, ok := v.(map[string]any); ok {
+				label = firstNonEmptyStr(
+					cardTextField(optMap["text"]),
+					cardTextField(optMap["label"]),
+					cardTextField(optMap),
+				)
+				if label != "" {
+					for _, keyField := range []string{"name", "value", "key", "id"} {
+						if subKey := tableOptionKey(optMap[keyField]); subKey != "" {
+							labels[subKey] = label
+						}
+					}
+				}
+			} else {
+				label = cardTextField(v)
+			}
+			if label != "" {
+				labels[trimmedKey] = label
+			}
+		}
+		if len(labels) == 0 {
+			return nil
+		}
+		return labels
+	default:
+		return nil
+	}
+}
+
+func tableOptionKey(v any) string {
+	switch x := v.(type) {
+	case string:
+		return strings.TrimSpace(x)
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(x)
+	default:
+		return ""
+	}
+}
+
+func (w *cardWalker) emitTableCell(v any, col tableColumnDef, depth int) {
 	if w.truncated {
 		return
 	}
@@ -1193,16 +1377,134 @@ func (w *cardWalker) emitTableCell(v any, depth int) {
 			if w.truncated {
 				return
 			}
-			w.emitTableCell(item, depth+1)
+			w.emitTableCell(item, col, depth+1)
 		}
 	default:
-		if cell := w.formatTableCell(v); cell != "" {
+		if cell := w.formatTableCellForColumn(v, col, depth); cell != "" {
 			w.emit(cell, false)
 		}
 	}
 }
 
-func (w *cardWalker) formatTableCell(v any) string {
+func (w *cardWalker) formatTableCellForColumn(v any, col tableColumnDef, depth int) string {
+	if depth > maxCardExtractDepth {
+		w.truncated = true
+		return ""
+	}
+	switch col.dataType {
+	case "persons":
+		return w.formatPersonsTableCell(v, depth)
+	case "options":
+		return w.formatOptionsTableCell(v, col.optionLabels, depth)
+	default:
+		return w.formatTableCell(v, depth)
+	}
+}
+
+func (w *cardWalker) formatPersonsTableCell(v any, depth int) string {
+	if depth > maxCardExtractDepth {
+		w.truncated = true
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		if len(w.mentionByID) == 0 {
+			return ""
+		}
+		id := strings.TrimSpace(x)
+		if id == "" {
+			return ""
+		}
+		return strings.TrimSpace(w.mentionByID[id])
+	case map[string]any:
+		if name := w.lookupMentionName(x); name != "" {
+			return name
+		}
+		if idMap, ok := x["id"].(map[string]any); ok {
+			return w.lookupMentionName(idMap)
+		}
+		return ""
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, item := range x {
+			if s := w.formatPersonsTableCell(item, depth+1); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, ", ")
+	default:
+		return ""
+	}
+}
+
+func (w *cardWalker) formatOptionsTableCell(v any, optionLabels map[string]string, depth int) string {
+	if depth > maxCardExtractDepth {
+		w.truncated = true
+		return ""
+	}
+	switch x := v.(type) {
+	case string:
+		trimmed := strings.TrimSpace(x)
+		if trimmed == "" {
+			return ""
+		}
+		if label, ok := optionLabels[x]; ok {
+			return label
+		}
+		if label, ok := optionLabels[trimmed]; ok {
+			return label
+		}
+		return trimmed
+	case float64:
+		s := strconv.FormatFloat(x, 'f', -1, 64)
+		if label, ok := optionLabels[s]; ok {
+			return label
+		}
+		return s
+	case bool:
+		s := strconv.FormatBool(x)
+		if label, ok := optionLabels[s]; ok {
+			return label
+		}
+		return s
+	case map[string]any:
+		tag := strings.ToLower(strings.TrimSpace(stringField(x, "tag")))
+		if isInteractiveControlTag(tag) || isUnsupportedVisualTag(tag) {
+			return ""
+		}
+		if txt := firstNonEmptyStr(
+			cardTextField(x["text"]),
+			cardTextField(x["label"]),
+			cardTextField(x["content"]),
+		); txt != "" {
+			return txt
+		}
+		for _, keyField := range []string{"name", "value", "key", "id"} {
+			if k := tableOptionKey(x[keyField]); k != "" {
+				if label, ok := optionLabels[k]; ok {
+					return label
+				}
+			}
+		}
+		return ""
+	case []any:
+		parts := make([]string, 0, len(x))
+		for _, item := range x {
+			if s := w.formatOptionsTableCell(item, optionLabels, depth+1); s != "" {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, ", ")
+	default:
+		return ""
+	}
+}
+
+func (w *cardWalker) formatTableCell(v any, depth int) string {
+	if depth > maxCardExtractDepth {
+		w.truncated = true
+		return ""
+	}
 	switch x := v.(type) {
 	case string:
 		return strings.TrimSpace(x)
@@ -1215,6 +1517,13 @@ func (w *cardWalker) formatTableCell(v any) string {
 		if isInteractiveControlTag(tag) || isUnsupportedVisualTag(tag) {
 			return ""
 		}
+		if tag == "chart" {
+			w.skippedUnsupported = true
+			return strings.Join(extractChartTitles(x), " - ")
+		}
+		if tag == "form" {
+			return ""
+		}
 		if tag == "at" {
 			return w.formatAtNode(x)
 		}
@@ -1222,7 +1531,7 @@ func (w *cardWalker) formatTableCell(v any) string {
 	case []any:
 		parts := make([]string, 0, len(x))
 		for _, item := range x {
-			if s := w.formatTableCell(item); s != "" {
+			if s := w.formatTableCell(item, depth+1); s != "" {
 				parts = append(parts, s)
 			}
 		}
@@ -1239,7 +1548,7 @@ func isInteractiveControlTag(tag string) bool {
 	case "action", "button",
 		"select_static", "select_person", "multi_select_static", "multi_select_person",
 		"picker_datetime", "date_picker", "picker_time",
-		"overflow", "input", "form", "checker",
+		"overflow", "input", "checker",
 		"hr", "divider", "standard_icon":
 		return true
 	}
@@ -1248,7 +1557,7 @@ func isInteractiveControlTag(tag string) bool {
 
 func isUnsupportedVisualTag(tag string) bool {
 	switch tag {
-	case "img", "image", "img_combination", "chart", "video", "audio", "file", "media":
+	case "img", "image", "img_combination", "video", "audio", "file", "media":
 		return true
 	}
 	return false
@@ -1256,7 +1565,7 @@ func isUnsupportedVisualTag(tag string) bool {
 
 func isHiddenCardKey(key string) bool {
 	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "value", "extra", "behaviors", "callback", "confirm", "actions", "icon", "ud_icon", "style", "config", "hover_tips":
+	case "value", "extra", "behaviors", "callback", "confirm", "actions", "icon", "ud_icon", "style", "config", "hover_tips", "chart_spec", "vchart_spec":
 		return true
 	}
 	return false

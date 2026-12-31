@@ -654,7 +654,7 @@ func ShortTimeoutBudget(ctx context.Context) bool {
 	return bounded && time.Until(deadline) < MinNormalTimeoutBudget
 }
 
-func (g *gate) run(ctx context.Context, r Request, run func(context.Context, Request) (Reply, error)) (reply Reply, err error) {
+func (g *gate) run(ctx context.Context, cfg Config, r Request, run func(context.Context, Request) (Reply, error)) (reply Reply, err error) {
 	if err := ctx.Err(); err != nil {
 		return Reply{}, err
 	}
@@ -664,6 +664,13 @@ func (g *gate) run(ctx context.Context, r Request, run func(context.Context, Req
 			return Reply{}, context.Canceled
 		}
 		return Reply{}, err
+	}
+	if a := admissionFor(cfg); a != nil {
+		if err := a.acquire(ctx); err != nil {
+			// No launcher outcome to count toward or against the timeout streak.
+			return Reply{}, g.doneRun(t, false, true, err)
+		}
+		defer a.release()
 	}
 	normalBudget := !ShortTimeoutBudget(ctx)
 	err = errUnwound // also return the slot and release probe ownership if the callback panics

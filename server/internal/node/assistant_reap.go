@@ -9,6 +9,8 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/assistant/tui"
+
 	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
@@ -41,7 +43,7 @@ type assistantStopEffects struct{ n *Node }
 func (e assistantStopEffects) StopAsked(id string, hubAt time.Time) error {
 	at, _ := e.n.state.Stopped(id, proto.StopUser)
 	at = cmp.Or(at, time.Now().UnixNano())
-	if err := tuisubmit.StopInputsAtHub(e.n.tuiInputPath(id), time.Unix(0, at), hubAt); err != nil {
+	if err := tuisubmit.StopInputsAtHub(tui.InputPath(e.n.dir, id), time.Unix(0, at), hubAt); err != nil {
 		return err
 	}
 	// An explicit Stop wins over any queued same-model or fallback continuation: cancelled before the session lock, a
@@ -54,7 +56,7 @@ func (e assistantStopEffects) StopAsked(id string, hubAt time.Time) error {
 func (e assistantStopEffects) RecoveryCancelled(id string) { e.n.cancelAssistantRecovery(id) }
 
 func (e assistantStopEffects) InputsClosed(id string) error {
-	if err := e.n.stopTUIInputs(id); err != nil {
+	if err := tui.StopInputs(e.n.dir, id); err != nil {
 		return err
 	}
 	e.n.forgetCacheWarm(id)

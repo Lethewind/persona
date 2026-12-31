@@ -1,5 +1,8 @@
 // The default assistant wears the chosen Persona face. Other assistants keep a disc with their initial.
-// The surrounding control supplies the name, and the optional status and waiting marks are decorative.
+// The surrounding control supplies the name, and the optional status and waiting marks are decorative. The waiting
+// mark sits just outside the rim, cut out of the surface, and takes the place of the green online dot: online is the
+// usual state and the line beside the avatar says it, while two dots on one small disc read as noise. An offline or
+// installing dot is news and stays.
 import { avatarColor, avatarInitial, type Tone } from "../lib/managers";
 import { PersonaAvatar } from "../views/assistant/Persona";
 import { cx } from "./atoms";
@@ -31,8 +34,8 @@ export function AssistantAvatar({ id, name, isDefault, remote = false, size = 24
           {avatarInitial(name)}
         </span>
       )}
-      {status && <span data-avatar-status={status} className={cx("absolute -right-px -bottom-px rounded-full ring-2", ring, STATUS[status])} style={{ width: mark, height: mark }} />}
-      {waiting && <span data-avatar-waiting className={cx("absolute -top-px -right-px rounded-full bg-status-needs ring-2", ring)} style={{ width: mark, height: mark }} />}
+      {status && !(waiting && status === "green") && <span data-avatar-status={status} className={cx("absolute -right-px -bottom-px rounded-full ring-2", ring, STATUS[status])} style={{ width: mark, height: mark }} />}
+      {waiting && <span data-avatar-waiting className={cx("absolute -top-0.5 -right-0.5 rounded-full bg-status-needs ring-2", ring)} style={{ width: mark, height: mark }} />}
     </span>
   );
 }

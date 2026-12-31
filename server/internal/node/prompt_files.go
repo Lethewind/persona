@@ -185,7 +185,7 @@ func (n *Node) validatePromptContent(ctx context.Context, id, cwd, launcher, tex
 	if n.state != nil && id != "" {
 		st, _ = n.state.Get(id)
 	}
-	isGuest, _, _, _, _ := n.guestSessionInfo(id, cwd)
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(id, cwd)
 	origin, _ := assistantInputOrigin(st, execution, id != "")
 	if err := checkFileReferenceAudience(ctx, text, origin, isGuest, execution.Public); err != nil {
 		return err

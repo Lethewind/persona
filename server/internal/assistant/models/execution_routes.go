@@ -77,6 +77,10 @@ func (s *Component) ExecutionRoutes() {
 	s.host.Handle("PUT /api/v1/execution/channels/{name}", full(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			proto.ChannelConfig
+			Proxy *string `json:"proxy,omitempty"`
+			// proxy_changed:false marks an unchanged proxy. Its presence matters when proxy is omitted: old Android
+			// clients omit a cleared field without this flag, and that full-PUT omission must clear the stored proxy.
+			ProxyChanged *bool `json:"proxy_changed,omitempty"`
 			// Revision, when given, is the catalog's revision the change was made on: another change since is refused.
 			Revision *int64 `json:"revision,omitempty"`
 		}
@@ -85,7 +89,11 @@ func (s *Component) ExecutionRoutes() {
 			return
 		}
 		in.Name = r.PathValue("name")
-		err := s.SaveChannel(r.Context(), in.ChannelConfig, in.Revision)
+		cfg := in.ChannelConfig
+		if in.Proxy != nil {
+			cfg.Proxy = *in.Proxy
+		}
+		err := s.saveChannel(r.Context(), cfg, in.Revision, in.Proxy, in.ProxyChanged)
 		out := map[string]any{}
 		if err == nil {
 			if catalog, rerr := s.ReadChannelCatalog(r.Context()); rerr == nil {

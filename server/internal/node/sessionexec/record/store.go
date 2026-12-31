@@ -25,7 +25,7 @@ type Store struct {
 	// it only after persist returns; neither n.mu nor mu is held across persist. Node recovery/ultracode writers take
 	// their own lock (nodeassistant.Owner.RecordMark, the ultracode state's persistMu) before this one (releasing n.mu after their own
 	// snapshots),
-	// and switchShare.drain releases switchShare.mu before AdoptSwitch takes it.
+	// and switchflow.Book.drain releases the book's lock before AdoptSwitch takes it.
 	persistMu             sync.Mutex
 	mu                    sync.Mutex
 	visitorNotes          sync.Mutex // NoteVisitorProcesses alone, before the others

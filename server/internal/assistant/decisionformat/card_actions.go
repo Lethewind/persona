@@ -187,12 +187,12 @@ func CardActionsWithAppLink(l i18n.Lang, todoID, recommend string, options []ass
 // ExplicitOptionMatch distinguishes no match, a unique option match, and an
 // ambiguous reply (multiple normalized labels match, or a letter/number/label
 // resolves to different options).
-type ExplicitOptionMatch uint8
+type ExplicitOptionMatch struct{ v uint8 }
 
-const (
-	MatchNone ExplicitOptionMatch = iota
-	MatchUnique
-	MatchAmbiguous
+var (
+	MatchNone      = ExplicitOptionMatch{v: 0}
+	MatchUnique    = ExplicitOptionMatch{v: 1}
+	MatchAmbiguous = ExplicitOptionMatch{v: 2}
 )
 
 func parseUnsignedOptionIndex(text string, n int) (int, bool) {

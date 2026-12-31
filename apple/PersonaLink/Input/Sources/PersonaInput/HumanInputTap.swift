@@ -32,9 +32,11 @@ final class HumanInputTap: @unchecked Sendable {
             stateLock.unlock()
             return startResult
         }
-        let worker = Thread { [weak self] in
+        // A typed value, not a literal: a literal can take `Thread(block:)`'s main-actor isolation (#4703).
+        let body: @Sendable () -> Void = { [weak self] in
             self?.runOnTapThread()
         }
+        let worker = Thread(block: body)
         thread = worker
         worker.start()
         stateLock.unlock()

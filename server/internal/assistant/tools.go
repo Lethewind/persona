@@ -2126,10 +2126,12 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	}); err != nil {
 		return "", err
 	}
-	if a.DecisionScope == "internal" && s.meetingHooks().JustMeNow(machine, sessionID) {
+	private := s.meetingHooks().JustMeNow(machine, sessionID)
+	if a.DecisionScope == "internal" && private {
 		return "", errors.New("cannot route an internal ask_user during a private (Just me) turn: decide execution details yourself or supply why_owner/owner_action for an owner decision")
 	}
-	if a.ScopeOmitted && s.asksInOwnerTurn(ctx, machine, sessionID) {
+	ownerTurn := a.ScopeOmitted && s.asksInOwnerTurn(ctx, machine, sessionID)
+	if ownerTurn {
 		a = askvalidation.ForOwner(a)
 	}
 	args, expires, err := askvalidation.StoredInput(args, a, deadline, now, askUserWait)
@@ -2147,6 +2149,11 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	sessionRow, hasSessionRow := s.session(ctx, machine, sessionID)
 	if hasSessionRow {
 		ix.Cwd = sessionRow.Cwd
+		if sessionRow.Assistant && !private && !ownerTurn && sessionID != s.settings(ctx).Main && cardpolicy.OwnersOwnCard(ix, "") {
+			if turn := s.permissionTurnInput(ctx, ix); turn.err == nil && !turn.owner {
+				ix.Delegate = cardpolicy.WithOwnerReason(ix.Delegate, i18n.T(s.lang(ctx), "assistant-supervisors.owner_decision"))
+			}
+		}
 	}
 	ix = s.resolveAskUserSessionTitle(ctx, ix, sessionRow, hasSessionRow)
 	if decisionbrief.AskUserRequired(a.DecisionScope, a.OwnerAction) {

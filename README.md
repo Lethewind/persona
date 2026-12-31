@@ -1,9 +1,8 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/banner-dark.svg">
-  <img src="docs/assets/readme/banner-light.svg" alt="Persona: your SuperAgent. One place for every task." width="100%">
-</picture>
+# Persona
+
+**Your SuperAgent. One place for every task.**
 
 English · [简体中文](README.zh-CN.md)
 
@@ -13,23 +12,11 @@ English · [简体中文](README.zh-CN.md)
 
 </div>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/hero-dark.webp">
-  <img src="docs/assets/readme/hero-light.webp" alt="Persona on iPhone showing the Inbox, a plan awaiting approval, Assistant, work in progress and connected computers" width="100%">
-</picture>
-
-<p align="center"><sub>Demo mode with sample data.</sub></p>
-
-<p align="center">
-<a href="#video-tour"><img src="docs/assets/promo-preview-en.webp" alt="Preview the Persona video tour" width="48%"></a>
-<a href="https://github.com/nwverse/persona-extensions#video-tour"><img src="https://raw.githubusercontent.com/nwverse/persona-extensions/main/docs/assets/promo-preview.webp" alt="Persona Extensions: add the market with one line, then pick the extensions you need" width="48%"></a>
-</p>
-
 ## Video tour
 
 https://github.com/user-attachments/assets/1c16db32-72e3-4d74-8cbf-1976d27b0b78
 
-[HD video and subtitles](https://github.com/nwverse/persona/releases/tag/promo-v1) · Some screens show an earlier version.
+[HD video and subtitles](https://github.com/nwverse/persona/releases/tag/promo-v1) · [Persona Extensions video tour](https://github.com/nwverse/persona-extensions#video-tour) · Some screens show an earlier version.
 
 ## Features
 
@@ -65,9 +52,9 @@ Open **Settings → Extensions → Extension Market** to install tools from [Per
 <details>
 <summary>Clients, Agents and engines</summary>
 
-[![client: iPhone](docs/assets/readme/badge-iphone.svg)](docs/apple/ios.md) [![client: iPad](docs/assets/readme/badge-ipad.svg)](docs/apple/ios.md) [![client: Web](docs/assets/readme/badge-web.svg)](docs/web/web.md) [![client: Android](docs/assets/readme/badge-android.svg)](docs/android/android.md) [![client: Apple Watch](docs/assets/readme/badge-apple-watch.svg)](docs/apple/ios.md) [![client: Vision Pro](docs/assets/readme/badge-vision-pro.svg)](docs/apple/vision.md) [![client: Mac](docs/assets/readme/badge-mac.svg)](docs/desktop/desktop.md) [![client: CarPlay voice](docs/assets/readme/badge-carplay.svg)](docs/apple/carplay.md)<br>
-[![agent: Claude Code](docs/assets/readme/badge-claude-code.svg)](docs/integrations/claude-integration.md) [![agent: Codex](docs/assets/readme/badge-codex.svg)](docs/integrations/codex.md) [![agent: opencode](docs/assets/readme/badge-opencode.svg)](docs/integrations/opencode.md) [![agent: pi](docs/assets/readme/badge-pi.svg)](docs/integrations/pi.md) [![agent: DSH](docs/assets/readme/badge-dsh.svg)](docs/integrations/dsh.md) [![agent: Antigravity CLI](docs/assets/readme/badge-antigravity.svg)](docs/integrations/runtimes.md#antigravity-cli)<br>
-[![engine: herdr](docs/assets/readme/badge-herdr.svg)](docs/integrations/engines.md) [![engine: Orca](docs/assets/readme/badge-orca.svg)](docs/integrations/engines.md) [![engine: Herdr App](docs/assets/readme/badge-herdr-app.svg)](docs/integrations/engines.md) [![engine: Paseo](docs/assets/readme/badge-paseo.svg)](docs/integrations/paseo.md) [![engine: Cindy](docs/assets/readme/badge-cindy.svg)](docs/integrations/engines.md)
+- **Clients:** [iPhone](docs/apple/ios.md) · [iPad](docs/apple/ios.md) · [Web](docs/web/web.md) · [Android](docs/android/android.md) · [Apple Watch](docs/apple/ios.md) · [Vision Pro](docs/apple/vision.md) · [Mac](docs/desktop/desktop.md) · [CarPlay voice](docs/apple/carplay.md)
+- **Agents:** [Claude Code](docs/integrations/claude-integration.md) · [Codex](docs/integrations/codex.md) · [opencode](docs/integrations/opencode.md) · [pi](docs/integrations/pi.md) · [DSH](docs/integrations/dsh.md) · [Antigravity CLI](docs/integrations/runtimes.md#antigravity-cli)
+- **Engines:** [herdr](docs/integrations/engines.md) · [Orca](docs/integrations/engines.md) · [Herdr App](docs/integrations/engines.md) · [Paseo](docs/integrations/paseo.md) · [Cindy](docs/integrations/engines.md)
 
 [HarmonyOS](docs/harmony/harmony.md) · [CarPlay setup](docs/apple/carplay.md#enabling-it) · [Agent runtimes](docs/integrations/runtimes.md) · [Engine capabilities](docs/integrations/engines.md#capabilities-by-engine)
 

@@ -444,7 +444,7 @@ func (s *Service) writeExternalRunReply(w http.ResponseWriter, r *http.Request, 
 		apierr.WriteJSON(w, assistantwire.TaskExternalRunReply{Task: s.taskWritten(todo), Changed: changed})
 		return
 	}
-	apierr.WriteJSON(w, map[string]any{"todo": todo, "changed": changed})
+	apierr.WriteJSON(w, map[string]any{"todo": todo.Told(r.Context(), s.taskRunLinks), "changed": changed})
 }
 
 func (s *Service) toolTodoExternalRun(ctx context.Context, args json.RawMessage) (string, error) {

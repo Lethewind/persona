@@ -85,6 +85,7 @@ function phoneBarTint(card: PhoneBarCard): ResourceColor {
 function stateDotColor(state: string): ResourceColor {
   if (state === 'needs_you') return Colors.needs;
   if (state === 'working') return Colors.working;
+  if (state === 'background_working' || state === 'background_waiting') return Colors.secondary;
   if (state === 'unread') return Colors.unread;
   return Color.Transparent;
 }

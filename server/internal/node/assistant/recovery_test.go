@@ -549,7 +549,7 @@ func TestAProbeDoesNotBringAClearedMarkBack(t *testing.T) {
 				var o Owner
 				r, after := &sessionRecord{mark: &proto.ModelRecovery{From: "primary-model", To: "fallback-model"}}, func() {}
 				r.answers = func() { after = meanwhile(&o, r) }
-				o.ProbeMarks(t.Context(), r)
+				o.ProbeMarks(t.Context(), r, r.ModelAnswers)
 				after()
 				shown, kept := o.MarkOf(r, "conv"), r.session().Recovery()
 				if name == "nothing" {

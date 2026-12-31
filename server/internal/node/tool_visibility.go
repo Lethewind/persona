@@ -64,7 +64,7 @@ func (n *Node) normalizeMCPQuery(params assistantwire.MCPToolsQuery) assistantwi
 	if routine, known := n.assistantRoutineAttestation(params.SessionID.String()); known {
 		params.ModelSourceKnown, params.ModelSourceRoutine = true, routine
 	}
-	n.routerMCPAttestation(params.SessionID.String()).ApplyQuery(&params)
+	n.sessionFlags().RouterMCPAttestation(params.SessionID.String()).ApplyQuery(&params)
 	return params
 }
 
@@ -143,7 +143,7 @@ func (n *Node) prewarmMCPDiscovery(session string, assistant bool, override ...a
 	if assistant {
 		session = n.canonicalAssistantSession(session)
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfoFast(session, ""); session == "" || isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Lookup(session, "", false); session == "" || isGuest {
 		return
 	}
 	params := n.normalizeMCPQuery(localext.PrewarmQuery(session, assistant, override...))

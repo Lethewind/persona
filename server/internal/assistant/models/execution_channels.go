@@ -385,7 +385,8 @@ func (c StoredChannel) View(caps map[string]proto.RuntimeCapability) proto.Chann
 	c = c.upgradeLegacy(caps)
 	v := proto.ChannelConfig{Name: c.Name, DisplayName: c.DisplayName, BaseURL: c.BaseURL, HasKey: c.KeySealed != "",
 		HasEnv:     c.EnvSealed != "",
-		HasHeaders: c.HeadersSealed != "", Auth: c.Auth, Proxy: safeProxyForView(c.Proxy), NoProxy: c.NoProxy, Share: c.Share,
+		HasHeaders: c.HeadersSealed != "", Auth: c.Auth, Proxy: safeProxyForView(c.Proxy),
+		ProxyMasked: c.Proxy != safeProxyForView(c.Proxy), NoProxy: c.NoProxy, Share: c.Share,
 		ScopeMachines: slices.Clone(c.ScopeMachines), Delivery: c.Delivery, Endpoints: slices.Clone(c.Endpoints),
 		Models: slices.Clone(c.Models), ExtensionSource: c.Extension.wire(), Rev: c.Rev(), Updated: c.Updated, Aliases: []proto.LauncherAlias{}}
 	if c.RemoteBaseURL != "" {
@@ -835,7 +836,7 @@ func channelErr(err error) error {
 }
 
 // checkChannel checks in's own fields as a channel.
-func checkChannel(in proto.ChannelConfig) error {
+func checkChannel(in proto.ChannelConfig, validateProxy bool) error {
 	bad := func(field string) error {
 		return i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": in.Name, "field": field})
 	}
@@ -850,8 +851,10 @@ func checkChannel(in proto.ChannelConfig) error {
 	if !strictChannelURL(in.BaseURL) {
 		return bad("base_url")
 	}
-	if err := checkProxyURL(in.Proxy); err != nil {
-		return err
+	if validateProxy {
+		if err := checkProxyURL(in.Proxy); err != nil {
+			return err
+		}
 	}
 	if len(in.Endpoints) == 0 || len(in.Endpoints) > maxChannelEndpoints {
 		return bad("endpoints")
@@ -1014,11 +1017,13 @@ func (c *StoredChannel) foldLauncher(l StoredLauncher, slot proto.ChannelReplace
 // SaveChannel keeps in (over the channel of its name), folding the launchers it replaces into it, as a change at
 // revision (nil: whatever the catalog's is).
 func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, revision *int64) error {
+	changed := true
+	return s.saveChannel(ctx, in, revision, &in.Proxy, &changed)
+}
+
+func (s *Component) saveChannel(ctx context.Context, in proto.ChannelConfig, revision *int64, proxy *string, proxyChanged *bool) error {
 	in = trimChannelConfig(in)
 	now := time.Now().UTC()
-	if err := checkChannel(in); err != nil {
-		return err
-	}
 	addresses := scopeInput{RemoteBaseURL: in.RemoteBaseURL, MachineBaseURLs: in.MachineBaseURLs}
 	if err := s.checkScope(ctx, addresses); err != nil {
 		return err
@@ -1042,6 +1047,29 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 	i := slices.IndexFunc(r.catalog, func(c StoredChannel) bool { return c.Name == in.Name })
 	if i < 0 && len(r.catalog) >= maxChannels {
 		return i18n.Err("assistant-execution.err_channel_field", i18n.Args{"channel": in.Name, "field": "channels"})
+	}
+	oldProxy := ""
+	if i >= 0 {
+		oldProxy = r.catalog[i].Proxy
+	}
+	proxyProvided := proxy != nil
+	proxyEchoedMask := oldProxy != "" && proxyProvided && in.Proxy == safeProxyForView(oldProxy)
+	// Channel PUT is a full replacement. Installed Android builds omit a blank proxy after the user clears it, so
+	// an omitted key clears by default. Only an explicit proxy_changed:false, or an unchanged mask echoed by an older
+	// client, identifies an unrelated edit that must retain a historical credentialed proxy.
+	proxyPreserved := oldProxy != "" && ((!proxyProvided && proxyChanged != nil && !*proxyChanged) ||
+		(proxyProvided && proxyEchoedMask && (proxyChanged == nil || !*proxyChanged)))
+	if proxyPreserved {
+		in.Proxy = oldProxy
+	}
+	proxyExplicit := !proxyPreserved
+	if proxyExplicit {
+		if err := checkProxyURL(in.Proxy); err != nil {
+			return err
+		}
+	}
+	if err := checkChannel(in, proxyExplicit); err != nil {
+		return err
 	}
 	var storedModels []proto.ChannelModel
 	if i >= 0 {
@@ -1145,9 +1173,6 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 	if err := c.applyRuntimeSettings(in.RuntimeSettings, caps); err != nil {
 		return err
 	}
-	if err := checkStoredChannelProxy(c); err != nil {
-		return err
-	}
 	c.RemoteBaseURL, c.MachineBaseURLs = addresses.baseURLs(c.RemoteBaseURL, c.MachineBaseURLs)
 	if key != nil {
 		cred := key.credential
@@ -1177,6 +1202,13 @@ func (s *Component) SaveChannel(ctx context.Context, in proto.ChannelConfig, rev
 	}
 	if err := s.checkChannelRuns(c, r, caps, in.ReplaceLaunchers); err != nil {
 		return err
+	}
+	// Explicit replacements and proxy values supplied by folded launchers are new persisted values and cannot carry
+	// userinfo. An untouched historical channel proxy is existing data and survives an unrelated launcher fold.
+	if proxyExplicit || c.Proxy != oldProxy {
+		if err := checkStoredChannelProxy(c); err != nil {
+			return err
+		}
 	}
 	c.Share, c.Delivery = cmp.Or(c.Share, ShareAll), cmp.Or(c.Delivery, proto.DeliveryOnDemand)
 	if c.hourlyDiscovery() && c.Extension != nil && c.Extension.Mode == proto.ChannelExtensionLive {

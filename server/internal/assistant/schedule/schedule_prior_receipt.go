@@ -179,6 +179,18 @@ func receiptTurn(items []proto.Item, r ScheduleRun) (turn []proto.Item, current 
 	return turn, current
 }
 
+// receiptOutput reports whether the reply that ends a receiptTurn counts as output (runOutput). An error in words that
+// turnAPIError does not know is told only by the item's flag, because the session row can be a later turn's. A tool call
+// or an attempt before that reply does not make up for it.
+func receiptOutput(turn []proto.Item) bool {
+	for i, it := range slices.Backward(turn) {
+		if it.Role == "assistant" {
+			return runOutput(turn[i : i+1])
+		}
+	}
+	return false
+}
+
 // runHistory reads r's conversation back to r's prompt.
 func (c *Component) runHistory(ctx context.Context, r ScheduleRun) taskStateHistory {
 	return c.readHistoryWindow(ctx, r.MachineID, r.SessionID, func(items []proto.Item) bool {
@@ -292,6 +304,9 @@ func (c *Component) reconcileReceiptHistory(ctx context.Context, runs []Schedule
 			}
 		}
 		if text == "" {
+			if !receiptOutput(turn) {
+				continue
+			}
 			var known bool
 			if text, known = c.questionCheckFailure(ctx, r); !known {
 				continue

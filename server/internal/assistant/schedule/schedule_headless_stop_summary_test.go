@@ -72,7 +72,7 @@ func TestScheduledClaudeHeadlessStopSummaryAccepted(t *testing.T) {
 			}
 			old := ScheduleRun{ID: "run-old", RefID: "digest", At: run.At.Add(-24 * time.Hour), Status: RunFailed, Phase: assistantwire.ScheduleFailed}
 			succeeded := ScheduleRun{ID: run.ID, RefID: old.RefID, At: run.At, Status: RunOK, Phase: assistantwire.ScheduleSucceeded}
-			if missed := missedRuns([]ScheduleRun{old, succeeded}, old.At.Add(-time.Hour)); len(missed) != 0 {
+			if missed := missedRuns([]ScheduleRun{old, succeeded}, old.At.Add(-time.Hour), nil); len(missed) != 0 {
 				t.Fatalf("missedRuns = %+v, want cleared after confirmation", missed)
 			}
 		})
@@ -106,7 +106,7 @@ func TestScheduledClaudeHeadlessStopSummaryStaysUnconfirmed(t *testing.T) {
 			}
 			old := ScheduleRun{ID: "run-old", RefID: "digest", At: run.At.Add(-24 * time.Hour), Status: RunFailed, Phase: assistantwire.ScheduleFailed}
 			pending := ScheduleRun{ID: run.ID, RefID: "digest", At: run.At, Status: RunOK, Phase: assistantwire.ScheduleUnconfirmed}
-			if missed := missedRuns([]ScheduleRun{old, pending}, old.At.Add(-time.Hour)); len(missed) != 1 || missed[0].ID != old.ID {
+			if missed := missedRuns([]ScheduleRun{old, pending}, old.At.Add(-time.Hour), nil); len(missed) != 1 || missed[0].ID != old.ID {
 				t.Fatalf("missedRuns = %+v, want the earlier failure", missed)
 			}
 		})
@@ -163,7 +163,7 @@ func TestScheduledClaudeHeadlessConfirmationClearsMissedRun(t *testing.T) {
 				f, old := newHeadlessWatcherFixture(t, ctx, task)
 				synctest.Wait()
 				f.component.sched.Mu.Lock()
-				initial := missedRuns(f.component.sched.Runs, old.At.Add(-time.Hour))
+				initial := missedRuns(f.component.sched.Runs, old.At.Add(-time.Hour), nil)
 				f.component.sched.Mu.Unlock()
 				if len(initial) != 1 || initial[0].ID != old.ID {
 					t.Fatalf("initial missedRuns = %+v, want the earlier failure", initial)
@@ -201,7 +201,7 @@ func TestScheduledClaudeHeadlessConfirmationClearsMissedRun(t *testing.T) {
 				if got.Phase != assistantwire.ScheduleSucceeded {
 					t.Fatalf("run phase = %s, want succeeded", got.Phase)
 				}
-				if missed := missedRuns(runs, old.At.Add(-time.Hour)); len(missed) != 0 {
+				if missed := missedRuns(runs, old.At.Add(-time.Hour), nil); len(missed) != 0 {
 					t.Fatalf("missedRuns after confirmation = %+v, want none", missed)
 				}
 				if note := f.note(); note == nil || note.Text != "cursor-2" || note.Revision != 1 {
@@ -324,7 +324,7 @@ func TestRapidScheduleHeadlessStopSummary(t *testing.T) {
 			phase = assistantwire.ScheduleSucceeded
 		}
 		fresh := ScheduleRun{ID: run.ID, RefID: task.ID, At: now, Status: RunOK, Phase: phase}
-		missed := missedRuns([]ScheduleRun{old, fresh}, now.Add(-2*time.Hour))
+		missed := missedRuns([]ScheduleRun{old, fresh}, now.Add(-2*time.Hour), nil)
 		if ok && len(missed) != 0 {
 			rt.Fatalf("missedRuns = %+v after confirmation, want none", missed)
 		}

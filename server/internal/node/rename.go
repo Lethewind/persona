@@ -301,7 +301,7 @@ func (n *Node) renameObservedTab(ctx context.Context, id, tab, expected, name st
 // yet: the title is kept by the shared Claude title book and written once the transcript is there, the newest one
 // if it is renamed again meanwhile; one whose process ends first is dropped (#5866).
 func (n *Node) retitle(id, title string) error {
-	s := n.switches()
+	titles := n.books().Titles()
 	path := func() string { return n.transcriptPath(id) }
 	current := func() (<-chan struct{}, bool) {
 		ref, ok := n.Assistants().Current(id)
@@ -310,12 +310,12 @@ func (n *Node) retitle(id, title string) error {
 		}
 		return ref.ExitSignal(), true
 	}
-	exited, queued, err := s.titles.Rename(id, title, path, current)
+	exited, queued, err := titles.Rename(id, title, path, current)
 	if err != nil {
 		return err
 	}
 	if queued {
-		go s.titles.Watch(id, path, exited, current, n.logf)
+		go titles.Watch(id, path, exited, current, n.logf)
 	}
 	return nil
 }

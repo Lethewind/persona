@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/claudemodels"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/localext/program"
 	mprobe "github.com/nwverse/persona/server/internal/node/machineops/probe"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
@@ -677,7 +678,7 @@ func (n *Node) maskUserGatewayModelSettings(mine, env map[string]any, configDir 
 		switch {
 		case selected == "", selected == "default":
 			dir = legacyDir
-		case sameScopePath(selected, dir), sameScopePath(selected, legacyDir):
+		case nodeassistant.SameScopePath(selected, dir), nodeassistant.SameScopePath(selected, legacyDir):
 			dir = selected
 		default:
 			return // a separate session profile provides its own settings

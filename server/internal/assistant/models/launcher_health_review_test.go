@@ -1,6 +1,9 @@
 package models
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -320,6 +323,71 @@ func TestTerminalReviewTurnBetweenPollsWithoutStartedAt(t *testing.T) {
 	c.ObserveFleetSessionTurn(ctx, "box", row, previous, assistantwire.TriageConfig{}, row.UpdatedAt)
 	if got := healthState(c, "box", "codex"); got.State != HealthOK || got.TerminalReviewNoticeActive {
 		t.Fatalf("adjacent reply without started-at did not recover: %+v", got)
+	}
+}
+
+func TestTerminalReviewUnknownStart(t *testing.T) {
+	for _, path := range []string{"FollowStarts", "settlement", "fleet"} {
+		for _, tc := range []struct {
+			name, status, reply string
+			discoverStart       bool
+			discoveredReply     string
+		}{
+			{"changed reply", proto.StatusDone, " Earlier ", false, ""},
+			{"first reply", proto.StatusIdle, "", false, ""},
+			{"discover start", proto.StatusDone, "Earlier", true, "Earlier"},
+			{"discover start while empty", proto.StatusIdle, "", true, ""},
+			{"different incarnation", proto.StatusIdle, "Earlier", true, "Already visible"},
+		} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				c, h := launcherHealthHub(t)
+				row := proto.Session{SessionID: "existing", Launcher: "codex", Status: tc.status, LastText: tc.reply, UpdatedAt: time.Now().Add(-time.Hour)}
+				h.setSessions("l4", row)
+				recordHooksReviewStart(c, ctx, "l4", "codex")
+
+				c = New(h)
+				blocked := healthState(c, "l4", "codex")
+				baseline := blocked.terminalReviewReplies[row.SessionID]
+				wantDigest := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.TrimSpace(tc.reply))))
+				if !baseline.StartedAt.IsZero() || baseline.Digest != wantDigest {
+					t.Fatalf("reloaded unknown-start baseline = %+v", baseline)
+				}
+				previous := SessionTurnOutcomeOf(&row)
+				observe := func() {
+					h.setSessions("l4", row)
+					switch path {
+					case "FollowStarts":
+						c.FollowStarts(ctx, assistantwire.DeviceSessions{MachineID: "l4", Sessions: []proto.Session{row}})
+					case "settlement":
+						c.LauncherLimitTurnSettled(ctx, "l4", row.SessionID)
+					case "fleet":
+						c.ObserveFleetSessionTurn(ctx, "l4", row, previous, assistantwire.TriageConfig{}, row.UpdatedAt)
+						previous = SessionTurnOutcomeOf(&row)
+					}
+				}
+
+				if tc.discoverStart {
+					row.SetStartedAt(row.UpdatedAt)
+					row.LastText = tc.discoveredReply
+				}
+				row.UpdatedAt = blocked.CheckedAt.Add(time.Nanosecond)
+				observe()
+				got := healthState(c, "l4", "codex")
+				if got.State != HealthBlocked || got.Rev != blocked.Rev || !got.TerminalReviewNoticeActive {
+					t.Fatalf("unchanged reply or start discovery changed the block: %+v", got)
+				}
+				if reply := got.terminalReviewReplies[row.SessionID]; !reply.StartedAt.Equal(row.StartedAt()) || reply.Digest != reviewReplyDigest(row.LastText) {
+					t.Fatalf("baseline after observation = %+v", reply)
+				}
+				row.LastText = "New reply"
+				row.UpdatedAt = row.UpdatedAt.Add(time.Nanosecond)
+				observe()
+				if got := healthState(c, "l4", "codex"); got.State != HealthOK || got.TerminalReviewNoticeActive {
+					t.Fatalf("first clean reply did not recover: %+v", got)
+				}
+			})
+		}
 	}
 }
 

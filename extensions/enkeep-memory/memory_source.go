@@ -604,6 +604,7 @@ func (a *app) memory(ctx context.Context, method string, raw json.RawMessage) (a
 	if p.Limit < 1 || p.Limit > memsrc.MaxLimit || len(p.After) > memsrc.MaxAfter {
 		return nil, &ext.Error{Code: "invalid", Message: fmt.Sprintf("limit is 1 to %d, after at most %d bytes", memsrc.MaxLimit, memsrc.MaxAfter)}
 	}
+	a.observeHubSpaceDomain(p.Space, p.Domain, strings.TrimSpace(p.Query) == "")
 	res, _, err := a.memoryPageCtx(ctx, p)
 	if errors.Is(err, memsrc.ErrBadAfter) {
 		return nil, &ext.Error{Code: "invalid", Message: err.Error()}
@@ -1567,6 +1568,7 @@ func (a *app) exitTracesOnEffective(eff *store.State) ([]memsrc.Candidate, []ent
 		}
 		compileOpts := newResidentCompileOptions(asOfDay, allocMode, claimsIn)
 		compileOpts.ActiveSources = activeSources
+		compileOpts.SpaceDomains = a.hubSpaceDomainsSnapshot()
 		if isApp {
 			compileOpts.WireApplicabilityActive = wireActive
 			if wireActive && wireFoldOpts != nil {
@@ -1684,6 +1686,7 @@ func (a *app) buildServedInputs(snap *curate.Snapshot, asOfDay string) *servedIn
 		SelfCardSurface: selfCard,
 		ActiveSources:   snap.RetiredSources, WireApplicability: active,
 		WireHubReincluded: reincluded, ExitQuarantine: a.currentExitQuarantine(),
+		SpaceDomains: a.hubSpaceDomainsSnapshot(),
 	}
 	if active {
 		wp.WirePlaceIndex = a.wirePlaceIndexSnapshot()
@@ -1778,6 +1781,9 @@ func (a *app) servedParams(s *servedInputs, req memsrc.Params, claimsIn sharedCl
 	}
 	if req.ExitQuarantine != nil {
 		p.ExitQuarantine = req.ExitQuarantine
+	}
+	if req.SpaceDomains != nil {
+		p.SpaceDomains = req.SpaceDomains
 	}
 	if len(req.WireBase.KnownProjects) > 0 || len(req.WireBase.MainSpaceNames) > 0 || len(req.WireBase.TodoClosed) > 0 {
 		p.WireBase = req.WireBase

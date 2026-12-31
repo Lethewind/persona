@@ -607,9 +607,11 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 			}
 		})
 
-		t.Run("multi_issue_report_survives_pre_35997_rollback_round_trip", func(t *testing.T) {
+		checkRollback := func(t *testing.T, readonly bool) {
 			ctx := t.Context()
 			fx, store := newLegacyFindingsFixture(t)
+			// A writable plan waits for approval when the originating turn is unknown.
+			fx.hub.setConvItems("conv1", proto.Item{Role: "user", Kind: proto.KindText, Text: "Audit rollback safety."})
 			planRes := fx.tool("conv1", "task_plan", map[string]any{"tasks": []map[string]any{{
 				"title":              "Audit rollback safety",
 				"goal":               "Classify all rollback hazards",
@@ -620,7 +622,7 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 				"why":                "box has the repo",
 				"prompt":             "Audit rollback paths and report every issue.",
 				"done_when":          []string{"Rollback audit reported"},
-				"readonly":           true,
+				"readonly":           readonly,
 				"multi_issue_report": true,
 			}}})
 			if planRes.IsError {
@@ -652,6 +654,13 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 				return false
 			})
 
+			var stages map[string]struct {
+				Readonly bool `json:"readonly"`
+			}
+			if _, err := store.Setting(ctx, db.TodoStagesKey, &stages); err != nil || stages[todoID].Readonly != readonly {
+				t.Fatalf("stored readonly = %v, want %v (err=%v)", stages[todoID].Readonly, readonly, err)
+			}
+
 			// Simulate a pre-#35997 hub that does not know the "required" JSON field:
 			// decoding and re-marshaling drops "required" while keeping non-nil "items": [].
 			type pre35997Investigation struct {
@@ -663,28 +672,26 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 				Items      []json.RawMessage `json:"items"`
 				Rejections json.RawMessage   `json:"closeout_rejections,omitempty"`
 			}
-			rows, err := store.ListTodoSupervision(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var sup db.TodoSupervisionRow
-			var found bool
-			for _, r := range rows {
-				if r.TodoID == todoID {
-					sup = r
-					found = true
-					break
+			storedSupervision := func() db.TodoSupervisionRow {
+				t.Helper()
+				reads := dispositionReviewTxReads{store.dispositionTestStore}
+				row, ok, err := reads.TodoSupervisionForReview(ctx, todoID)
+				if err != nil || !ok {
+					t.Fatalf("missing supervision for %s: %v", todoID, err)
 				}
+				return row
 			}
-			if !found {
-				t.Fatalf("supervision row for %s not found", todoID)
+			sup := storedSupervision()
+			if !strings.Contains(string(sup.InvestigationFindings), `"required":true`) {
+				t.Fatalf("missing opt-in before rollback: %s", sup.InvestigationFindings)
 			}
 			var oldHub pre35997Investigation
 			if err := json.Unmarshal(sup.InvestigationFindings, &oldHub); err != nil {
 				t.Fatalf("pre-#35997 unmarshal failed: %v (raw=%s)", err, sup.InvestigationFindings)
 			}
-			if oldHub.Items == nil {
-				t.Fatalf("expected non-nil items after pre-#35997 unmarshal, raw=%s", sup.InvestigationFindings)
+			if oldHub.Version != 0 || oldHub.Confirmed != 0 || oldHub.Round != 0 || oldHub.Stale ||
+				!oldHub.ReportedAt.IsZero() || oldHub.Items == nil || len(oldHub.Items) != 0 {
+				t.Fatalf("expected only empty items to mark the opt-in after rollback, raw=%s", sup.InvestigationFindings)
 			}
 			rewritten, err := json.Marshal(oldHub)
 			if err != nil {
@@ -730,11 +737,19 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 			if complete := fx.tool("conv1", "todo_complete", map[string]any{"id": todoID}); !complete.IsError || !strings.Contains(complete.Content[0].Text, "Review the current investigation") {
 				t.Fatalf("todo_complete after rollback round-trip expected refusal, got: %+v", complete)
 			}
+			if row, err := store.GetTodo(ctx, todoID); err != nil || row.DoneAt != nil {
+				t.Fatalf("expected open todo after refused closeout, got row=%+v err=%v", row, err)
+			}
 
 			// Submitting a clean v1 report recovers and allows acceptance.
 			rep := callAgentTool(t, fx.s, "box", sessionID, "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Rollback audit clean","findings":[]}`))
 			if rep.IsError {
 				t.Fatalf("worker report_to_supervisor(empty) failed: %+v", rep)
+			}
+			var recovered pre35997Investigation
+			raw := storedSupervision().InvestigationFindings
+			if err := json.Unmarshal(raw, &recovered); err != nil || recovered.Version != 1 || recovered.Confirmed != 1 || recovered.Stale {
+				t.Fatalf("expected a confirmed v1 report, got %s (err=%v)", raw, err)
 			}
 			acceptAfter := fx.tool("conv1", "task_review", map[string]any{
 				"todo_id": todoID,
@@ -748,6 +763,12 @@ func TestLegacyZeroInvestigationFindingsCloseAndRead(t *testing.T) {
 			if row, err := store.GetTodo(ctx, todoID); err != nil || row.DoneAt == nil {
 				t.Fatalf("expected closed todo after clean report, got row=%+v err=%v", row, err)
 			}
+		}
+		t.Run("multi_issue_report_survives_pre_35997_rollback_round_trip", func(t *testing.T) {
+			checkRollback(t, true)
+		})
+		t.Run("multi_issue_report_without_readonly_survives_pre_35997_rollback_round_trip", func(t *testing.T) {
+			checkRollback(t, false)
 		})
 
 		t.Run("readonly_task_with_legacy_rejections_still_requires_findings", func(t *testing.T) {

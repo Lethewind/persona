@@ -431,6 +431,10 @@ describe("a bot's chat page", () => {
       expect([place(), host.querySelector("nav")]).toEqual([null, null]);
       await bot({ waiting: [{ id: "q", sessionId: "old1" }] }); // and the other way round
       await draw("offline");
+      await vi.waitFor(async () => {
+        await settle();
+        expect(place()).not.toBeNull();
+      }, { timeout: 4000 });
       expect(place()!.textContent).toBe(t("bot-chats.answers_home", { bot: "Helper" }));
       expect(place()!.compareDocumentPosition([...host.querySelectorAll("button")].find((b) => b.textContent?.includes("Red"))!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // read before the choices
       expect(host.querySelector("nav a")!.getAttribute("href")).toBe("/s/m1/home2?view=chat");

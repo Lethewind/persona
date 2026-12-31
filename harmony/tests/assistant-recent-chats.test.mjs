@@ -8,7 +8,7 @@ registerHooks({
     if ((specifier === './Wire' || specifier === './AssistantRecentChats') &&
       (context.parentURL?.endsWith('AssistantRecentChats.ets') || context.parentURL?.endsWith('OrthogonalSidebarChats.ets')))
       return {url:new URL(specifier + '.ets',context.parentURL).href,shortCircuit:true};
-    if ((specifier === '../core/PhoneDate' || specifier === '../core/ConversationOrder' || specifier === '../core/ConversationPins') &&
+    if ((specifier === '../core/PhoneDate' || specifier === '../core/ConversationOrder' || specifier === '../core/ConversationPins' || specifier === '../core/SidebarChatStatus') &&
       (context.parentURL?.endsWith('AssistantRecentChats.ets') || context.parentURL?.endsWith('OrthogonalSidebarChats.ets')))
       return {url:new URL(specifier + '.ts',context.parentURL).href,shortCircuit:true};
     return next(specifier,context);

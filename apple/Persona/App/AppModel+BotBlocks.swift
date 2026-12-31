@@ -90,7 +90,7 @@ extension AppModel {
 
     /// One page of a hub's sessions. A chat that was shut for its own opens by the answer that has it, and by no row the app had.
     func sessionPage(_ query: SessionListQuery, cursor: String?, since: String?, of api: APIClient) async throws -> SessionListPage<Session> {
-        let asked = botBlocks.ask(page: cursor)
+        let asked = botBlocks.ask(page: cursor, of: .sessions(api.group))
         let page = try await api.sessionListPage(query, cursor: cursor, since: since)
         botBlocks.hear(page: page.sessions, next: page.nextCursor, group: api.group, asked: asked)
         return page

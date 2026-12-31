@@ -35,7 +35,7 @@ func (n *contextNodes) CallNode(_ context.Context, mid, method string, params js
 func TestContextDetailRoute(t *testing.T) {
 	base := platformtest.NewBase(t)
 	nodes := &contextNodes{}
-	c := New(contextReadHost{conversationReadHost{fakeHost{base}}, nodes}, nil)
+	c := New(contextReadHost{conversationReadHost{fakeHost{base}}, nodes})
 	c.Routes()
 	store := &struct {
 		*platformtest.MemStore

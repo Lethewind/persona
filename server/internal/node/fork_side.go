@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -61,10 +62,10 @@ func (n *Node) side(ctx context.Context, parentID, text, lang, clientMsgID strin
 	if !ok {
 		return sideResult{}, refusal("side_unsupported", "This session is not on this computer's list", nil)
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfo(parent.SessionID, parent.Cwd); isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(parent.SessionID, parent.Cwd); isGuest {
 		return sideResult{}, refusal("side_unsupported", "A guest conversation cannot have a side chat", nil)
 	}
-	if n.isVisitorSession(parent.SessionID) {
+	if n.sessionFlags().Visitor(parent.SessionID) {
 		return sideResult{}, refusal("side_unsupported", "A visitor session cannot have a side chat", nil)
 	}
 	if reason := nodekit.SideRefusal(parent, n.isAssistantSession(parent.SessionID), subagentSep); reason != "" {
@@ -231,7 +232,7 @@ func (n *Node) sideRecord(ctx context.Context, parent proto.Session) string {
 	if agent == "" {
 		agent = "claude"
 	}
-	if _, ok := n.cli(agent).(switchOrigin); ok {
+	if _, ok := n.cli(agent).(switchflow.Source); ok {
 		note, err := n.handoffNoteFor([]modelswitch.HandoffSpan{{SessionID: parent.SessionID, Agent: agent}}, modelswitch.HandoffNote{From: agent, To: agent, Side: true})
 		if err == nil && len(note.Items) > 0 {
 			return modelswitch.BuildHandoff(note)

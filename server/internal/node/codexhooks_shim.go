@@ -20,7 +20,7 @@ import (
 // Codex homes. The event names, command line, handler recognition, hooks.json
 // install and ordered-JSON core are owned by agentexec/codex/codexhooks.
 
-var codexHookHomes codexHomeIndex
+var codexHookHomes = codexhome.NewHomeIndex(0, 0, 0)
 
 func (n *Node) ensureCodexHooks(homes []string) {
 	if n.sessionScope != nil || n.dir == "" || n.bin == "" {
@@ -55,7 +55,7 @@ func (n *Node) ensureCodexHooks(homes []string) {
 		if n.codexDirBlockedIn(home, nil) || n.codexTemporaryHome(home) {
 			continue
 		}
-		codexHookHomes.probe(home, time.Now().Add(codexhome.DefaultScanWait), func() []string { return install(home) })
+		codexHookHomes.Probe(home, time.Now().Add(codexhome.DefaultScanWait), func() []string { return install(home) })
 	}
 }
 

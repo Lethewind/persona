@@ -4,11 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strconv"
-	"strings"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
@@ -21,6 +16,10 @@ import (
 	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
 )
 
 // ReadLink keeps ordinary reads web-only. Search results also link to messages on hubs without a public URL.
@@ -66,7 +65,7 @@ func (s *Component) persistedItems(ctx context.Context, st ports.LogicalConversa
 		}}
 	} else if logical.Deleted {
 		return nil, "", db.ErrConversationDeleted
-	} else if logical.SessionID != c.SessionID || logical.MachineID != c.MachineID && !s.w.PhysicalSameMachine(logical.MachineID, c.MachineID) {
+	} else if logical.SessionID != c.SessionID || logical.MachineID != c.MachineID && !s.devices.PhysicalSameMachine(logical.MachineID, c.MachineID) {
 		// LogicalConversation also resolves private segments. Only the public root was authorized.
 		return nil, "", s.host.Refusal(ctx, "private_segment")
 	}

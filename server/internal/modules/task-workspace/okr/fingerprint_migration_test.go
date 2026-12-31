@@ -1,11 +1,7 @@
 package okr
 
 import (
-	"bytes"
-	"encoding/json"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/modules/task-workspace/okr/okrwire"
 )
 
 // TestMigrationBetweenDetectsContractFingerprintChange proves the P2 fix at the attribution boundary: count/sum
@@ -39,17 +35,5 @@ func TestMigrationBetweenDetectsContractFingerprintChange(t *testing.T) {
 		Observation{ID: "new", FactContractFingerprint: "fingerprint-v2"})
 	if legacy != nil {
 		t.Fatalf("single-sided fingerprint must not manufacture a migration: %+v", legacy)
-	}
-}
-
-// TestPresentationSpecRejectsFingerprintForgery is a small guard that the spec wire type carries no fingerprint
-// field for a lead to self-declare; strict decoding rejects it and the server always computes the fingerprint.
-func TestPresentationSpecRejectsFingerprintForgery(t *testing.T) {
-	raw := []byte(`{"schema_version":"v1","kind":"table","contract_fingerprint":"forged","columns":[{"id":"target"}]}`)
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	var spec okrwire.PresentationSpec
-	if err := decoder.Decode(&spec); err == nil {
-		t.Fatalf("forged fingerprint field must be rejected, decoded %+v", spec)
 	}
 }

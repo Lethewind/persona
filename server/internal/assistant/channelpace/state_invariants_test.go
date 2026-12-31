@@ -442,7 +442,7 @@ func (oneComputer) Device(context.Context, string) (assistantwire.Device, bool) 
 
 func TestReceiveCommandsRetryWhenPluginUnavailable(t *testing.T) {
 	yes := true
-	for _, cmd := range []string{"/stop", "/status", "/start fix the build"} {
+	for _, cmd := range []string{"/stop", "/status", "/tasks", "/start fix the build"} {
 		t.Run(cmd, func(t *testing.T) {
 			book := &unavailablePluginReceiveBook{}
 			var replied []string

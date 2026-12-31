@@ -74,6 +74,8 @@ func chatsOfBots(path string, sessions []wireids.SessionID) proto.SessionsBots {
 				Folder: e.Cwd, Home: living[e.BotID]})
 		case e.Nobodys && e.Bot == "" && !atHome(e):
 			got.Nobodys = append(got.Nobodys, wireids.SessionID(e.Persona))
+		default:
+			got.Unknown = append(got.Unknown, wireids.SessionID(e.Persona))
 		}
 	}
 	return got

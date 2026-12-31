@@ -8,7 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-type receiptIndex struct{ WritePort }
+type receiptIndex struct{ DeviceServices }
 
 func (p receiptIndex) PhysicalLogicalIndex(index map[[2]string]*db.LogicalConversation, machine, session string) (*db.LogicalConversation, error) {
 	return conversationhistory.IndexLookup(index, p.PhysicalAliases)(machine, session)
@@ -17,7 +17,7 @@ func (p receiptIndex) PhysicalLogicalIndex(index map[[2]string]*db.LogicalConver
 // A retired segment routes to the public root, even when the active segment is on another machine.
 func TestReceiptRouteForRetiredSegment(t *testing.T) {
 	_, history, _, store := newProjCacheFixture(t, false, 0)
-	history.w = receiptIndex{history.w}
+	history.devices = receiptIndex{history.devices}
 	conv := &store.rows[0]
 	conv.Segments[0].Ordinal = 2
 	conv.Segments = append([]logwire.Segment{{ID: "old", Ordinal: 1, MachineID: "old-machine", SessionID: "old-session", State: "retired"}}, conv.Segments...)

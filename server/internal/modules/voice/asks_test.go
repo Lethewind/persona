@@ -383,6 +383,7 @@ func TestAskBareAnswerMarkTakesTheCaption(t *testing.T) {
 // meanwhile is not said after, one that still waits is.
 func TestTappedCardsAreNotSaid(t *testing.T) {
 	setVar(t, &lookEvery, 100*time.Millisecond)
+	setVar(t, &userQuiet, 1200*time.Millisecond) // a late frame of the user's voice does not let a card be said
 	hub := agentHub(t)
 	up := boundUpstream(t, false)
 	pl := testPlugin(t, liveProvider(up), hub.server(t))
@@ -402,13 +403,13 @@ func TestTappedCardsAreNotSaid(t *testing.T) {
 			_ = a.c.Write(context.Background(), websocket.MessageBinary, tone(320, 3000))
 		}
 	}()
-	time.Sleep(300 * time.Millisecond) // the gate hears them
+	waitFor(t, "the user's voice at the service", func() bool { return framesOf(up, 3000) > 0 }) // the gate heard them
 	hub.raise(proto.Interaction{ID: "p1", MachineID: "m", SessionID: "a1", Kind: proto.IxPermission, ToolName: "Bash"})
-	time.Sleep(500 * time.Millisecond)
+	pokeAndFinish(t, hub, "p1 seen")
 	hub.answerOnScreen("p1")
-	time.Sleep(500 * time.Millisecond)
+	pokeAndFinish(t, hub, "p1 gone")
 	hub.raise(proto.Interaction{ID: "p2", MachineID: "m", SessionID: "a1", Kind: proto.IxPlan, Plan: "第一步"})
-	time.Sleep(500 * time.Millisecond)
+	pokeAndFinish(t, hub, "p2 seen")
 	close(stop)
 	<-streamed
 	got := content(up.nextMatch(saying("在等用户处理")))

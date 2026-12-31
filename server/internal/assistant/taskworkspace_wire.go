@@ -188,17 +188,20 @@ func (j journeyTodo) DTO() any {
 
 // todoJourneyInput builds a journey snapshot, with lifecycle and graph when lifecycleAndGraph and visible neighbors when extension.
 func (s *Service) todoJourneyInput(ctx context.Context, todo Todo, lifecycleAndGraph, extension bool) (journey.Input, error) {
+	todo.Agents = s.taskRunLinks(ctx, todo.Agents)
 	return taskWorkspaceOf(s).JourneyInput(ctx, journeyTodo{t: todo}, lifecycleAndGraph, extension)
 }
 func (h taskWorkspaceHost) TaskNow(ctx context.Context, id string, full bool) (workspace.TraceTask, bool, error) {
 	if !full {
 		todo, ok := h.s.todoNow(id)
+		todo.Agents = h.s.taskRunLinks(ctx, todo.Agents)
 		return journeyTodo{t: todo}, ok, nil
 	}
 	todo, ok, err := h.s.todo(ctx, id)
 	if !ok || err != nil {
 		return nil, ok, err
 	}
+	todo.Agents = h.s.taskRunLinks(ctx, todo.Agents)
 	todo.Supervision = todo.Supervision.View()
 	projectCriterionReviews(&todo)
 	todo.Delivery = currentDelivery(todo)

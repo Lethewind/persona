@@ -10,30 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func CheckPrepared(t *testing.T, got func(string) []json.RawMessage, id, expected string) {
-	t.Helper()
-	starts := got("session.start")
-	if id != expected || len(starts) != 1 || len(got("session.send")) != 0 {
-		t.Fatalf("agy did not allocate one empty segment: %s", id)
-	}
-	start := string(starts[0])
-	if !strings.Contains(start, `"model":"gemini-test"`) || !strings.Contains(start, `"permission_mode":"plan"`) || !strings.Contains(start, "Follow this direction's policy.") || strings.Contains(start, "This is old context.") {
-		t.Fatalf("agy start options: %s", start)
-	}
-}
-
-func CheckResumed(t *testing.T, got func(string) []json.RawMessage, id string, raw json.RawMessage, err error) {
-	t.Helper()
-	sends := got("session.send")
-	if err != nil || !strings.Contains(string(raw), id) || len(sends) != 1 || len(got("session.start")) != 0 {
-		t.Fatalf("first agy input after restart: %s, %v, %d sends", raw, err, len(sends))
-	}
-	send := string(sends[0])
-	if !strings.Contains(send, "First real input.") || !strings.Contains(send, "Follow this direction's policy.") || strings.Contains(send, "This is old context.") {
-		t.Fatalf("agy first input: %s", send)
-	}
-}
-
 func CheckWorkspace(t *testing.T, home string, got func(string) []json.RawMessage, call func(string, any) (json.RawMessage, error), trust func(), answer func(func(string, json.RawMessage) (any, error))) {
 	t.Helper()
 	args := struct {

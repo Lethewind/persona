@@ -111,15 +111,6 @@ func ioPipePair(t *testing.T) (*os.File, *os.File) {
 	return r, w
 }
 
-func writeShellRCs(t *testing.T, home, body string) {
-	t.Helper()
-	for _, rc := range []string{".bashrc", ".bash_profile", ".profile", ".zshrc"} {
-		if err := os.WriteFile(filepath.Join(home, rc), []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 type testListedLauncher struct {
 	proto.Launcher
 	AgentType string `json:"agent_type,omitempty"`

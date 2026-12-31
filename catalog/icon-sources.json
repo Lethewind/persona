@@ -307,12 +307,13 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "amap": {
       "path": "assets/icon.png",
@@ -365,23 +366,25 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/asana/assets/asana.png",
-      "sha256": "16f20acdf7029dbf87063021c82474cac378caf69c0325aa6a4e1e4e77879698",
+      "sha256": "c47320154d9af54115a0bb79829d22a9669884767aa84403fe191ae0504128a9",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Asana, Inc.",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "ats": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "binance": {
       "path": "assets/icon.png",
@@ -431,23 +434,25 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "clickup": {
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/clickup/assets/clickup-icon.png",
-      "sha256": "f60c624caaa76c958b463b5ec66ce97eb3bb9a08feadc7c3b397331eb2a55e97",
+      "sha256": "7273a79bd92dbbe19bdd9504f5bf3361e5f01fa30b2e86f2e1c683303a25f0b1",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "ClickUp",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "commons": {
       "path": "assets/icon.png",
@@ -467,34 +472,37 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/cratecast/assets/icon.png",
-      "sha256": "459c28fe54445f6188f51eb805515ead1f5f0dc2655d3946d8e0ea8a7116ada9",
+      "sha256": "99c0f70febfdde5e99a38839711163ba42fce52ac57d2fef60a8ae705872fae9",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Rust Foundation (Rust marks); Raycast extension contributors (artwork)",
-      "usage": "Exact Cratecast extension artwork from Raycast, incorporating Rust marks. This is not presented as an official crates.io logo."
+      "usage": "Exact Cratecast extension artwork from Raycast, incorporating Rust marks. This is not presented as an official crates.io logo.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "currency": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "custom-looks": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "devto": {
       "path": "assets/icon.png",
@@ -511,12 +519,13 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/discord/assets/command-icon.png",
-      "sha256": "625bca7921d50694859b3b1cc25bc2dd7e4efdee5d542b3f7e31298b588ab540",
+      "sha256": "3ddcbdb81233937125351de9731756310d012e8ab7bf0916e8afb78ff14fda7a",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Discord Inc.",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "dingtalk": {
       "path": "assets/icon.png",
@@ -534,23 +543,25 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "dispatch-policy": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "domains": {
       "path": "assets/icon.png",
@@ -567,34 +578,37 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/dockerhub/assets/docker-icon.png",
-      "sha256": "caed5042f8f269e5f557be76aaa458c46c6ed693f3f6a27552bf7616d0017b06",
+      "sha256": "682fb7af16d28fad1ba94e085b068de31b72319c70c103ea0c7c9efe6af9215c",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Docker, Inc.",
-      "usage": "Exact Docker Hub extension icon copied unchanged from the pinned MIT-licensed Raycast extensions repository, used solely to identify Docker Hub. Docker trademarks remain separately owned; no affiliation or endorsement is implied."
+      "usage": "Exact Docker Hub extension icon copied unchanged from the pinned MIT-licensed Raycast extensions repository, used solely to identify Docker Hub. Docker trademarks remain separately owned; no affiliation or endorsement is implied.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "enkeep-info": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native read-only information connector, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native read-only information connector, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "enkeep-memory": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "feishu-bots": {
       "path": "assets/icon.png",
@@ -743,12 +757,13 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "immich": {
       "path": "assets/icon.png",
@@ -798,23 +813,25 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/kimai/assets/kimai-icon.png",
-      "sha256": "fc3abcdddadb4466a2561c849248569db2e1572967adefb1a2987c739f2193d3",
+      "sha256": "a068d2c6aff7facae36784b2a2b1cf8d1d6d0bd9781391acc0035e4dddd71729",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Kimai project",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "linear": {
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/linear/assets/linear-app-icon.png",
-      "sha256": "71e283ee5e493d8d87d770afe716278a644b14974227b3879dc9ae3681765f02",
+      "sha256": "47e7a46ebd016d01d408985269ef354965b1bc67db10c4396d8d7a4bc43cd805",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Linear Orbit, Inc.",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "linkwarden": {
       "path": "assets/icon.png",
@@ -864,23 +881,25 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "markets": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "mattermost": {
       "path": "assets/icon.png",
@@ -919,12 +938,13 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/usememos/assets/icon.png",
-      "sha256": "e5d4a2a8c9d3668bbe0aa0a5a83c79fa218dc74cfff2e1fd31b166e6a8bda9ca",
+      "sha256": "f4d6c4e3dd0e6599defd6bc686fd4a39fcbe426e69e9da2e1460718e34b8261c",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Memos project",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "miniflux": {
       "path": "assets/icon.png",
@@ -977,12 +997,13 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/nextcloud/assets/nextcloud.png",
-      "sha256": "950c05b7ca0fba6149239de109d18ecd7744e6dd71737659070ca04cffaccd41",
+      "sha256": "7751ed84a32ec964379a581b7f61895712e46717bc82ec03dc63701cc11df751",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Nextcloud GmbH",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "notion": {
       "path": "assets/icon.png",
@@ -1021,12 +1042,13 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/1password/assets/1password-icon.png",
-      "sha256": "cadd8c676dab8eadc13a0ac9cd0d06f7d782df6ff4ce626f24608994fc87550f",
+      "sha256": "e5ccf1b9c07a7a68765105fc5cf76496e596776d550f7bede292e21108e8e439",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "1Password",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "openalex": {
       "path": "assets/icon.png",
@@ -1112,34 +1134,37 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "personal-profile": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "podcasts": {
       "path": "assets/icon.png",
       "source_id": "raycast-podcasts",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/f8fb22d44a8381675ebbe36fd9ec6ab87ddb4292/extensions/podcasts/assets/icon.png",
-      "sha256": "c3fb75ef2bf36c9a74d55d1549fb94997239e035c172dcc88456f35c75b63cf3",
+      "sha256": "750a7e371e707a726f296872c7dcb2418b5704670a1981a8038fc0fe693086b5",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Apple Inc.; Raycast extension contributors (artwork)",
-      "usage": "Exact MIT-licensed extension artwork from the pinned source, used solely to identify the public podcast directory integration. Apple trademarks remain separately owned; no affiliation or endorsement is implied."
+      "usage": "Exact MIT-licensed extension artwork from the pinned source, used solely to identify the public podcast directory integration. Apple trademarks remain separately owned; no affiliation or endorsement is implied.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "pinboard": {
       "path": "assets/icon.png",
@@ -1167,12 +1192,13 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "raindrop": {
       "path": "assets/icon.png",
@@ -1200,12 +1226,13 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/readwise-reader/assets/reader-logo.png",
-      "sha256": "6922adb9fae053477927d4bf49862b94f13da394d34d076a746e65acc2988173",
+      "sha256": "dcde7d311f419af7c5464d970736c4746c7c6b7f8c394314a5ff7abb835b60a2",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Readwise, Inc.",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "readwise-library": {
       "path": "assets/icon.png",
@@ -1255,12 +1282,13 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "steam": {
       "path": "assets/icon.png",
@@ -1280,103 +1308,111 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/sentry/assets/icon.png",
-      "sha256": "2bd5d7d4098cd1ad2ca231e936a18af347b06245d0c019169601697e0392a9ba",
+      "sha256": "5196b228cca9161e081a31318d98549dc241e8773d92f6749188f1242e3e9bb4",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Functional Software, Inc. / Sentry",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "shortcut": {
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/shortcut/assets/command-icon.png",
-      "sha256": "97b954147ea2607f29d6c3afe77a49a072f16fd039307f3a1d387caed7217e1b",
+      "sha256": "523f01f6634c93851430cd16622463f4edcfb5f64469805c6e115f6b600a388f",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Shortcut Software Company",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "showcase": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "space-conversations": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "spaces": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "stackexchange": {
       "path": "assets/icon.png",
       "source_id": "stackexchange",
       "source_url": "https://raw.githubusercontent.com/StackExchange/StackExchange.DataExplorer/72748408781c83da507bd41ef5db254c4c637349/App/StackExchange.DataExplorer/Content/images/see_logo.png",
-      "sha256": "e63b0adfcb090ebd208894b9a6890d3638d33e24360dba51e6117bfd2cb21e18",
+      "sha256": "e89f8127ae13ac7203898e710e2d7941f45cbac5dcbfae190becf723d2d53dcc",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Stack Exchange Inc.",
       "usage": "Official Stack Exchange symbol used only to identify the Stack Exchange integration. The genuine Stack Exchange speech-bubble symbol was cropped from its official 318x91 Data Explorer logo PNG at x=279, y=0, width=39, height=50, without redrawing or recoloring. Google Chrome 145.0.7632.75 proportionally upscaled the low-resolution 39x50 crop and centered it on a 512x512 transparent canvas; the original PNG is retained. This low-resolution source is explicitly recorded rather than replacing it with the Stack Overflow logo.",
       "source_path": "assets/icon-source.png",
       "source_sha256": "db7f67e5f54246f13b411fcf8e31f847062291966cb8cc34f48f564a262b27e9",
-      "transformation": "The genuine Stack Exchange speech-bubble symbol was cropped from its official 318x91 Data Explorer logo PNG at x=279, y=0, width=39, height=50, without redrawing or recoloring. Google Chrome 145.0.7632.75 proportionally upscaled the low-resolution 39x50 crop and centered it on a 512x512 transparent canvas; the original PNG is retained. This low-resolution source is explicitly recorded rather than replacing it with the Stack Overflow logo."
+      "transformation": "The genuine Stack Exchange speech-bubble symbol was cropped from its official 318x91 Data Explorer logo PNG at x=279, y=0, width=39, height=50, without redrawing or recoloring. Google Chrome 145.0.7632.75 proportionally upscaled the low-resolution 39x50 crop and centered it on a 512x512 transparent canvas; the original PNG is retained. This low-resolution source is explicitly recorded rather than replacing it with the Stack Overflow logo. Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "starter-kit": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "starter-pack": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "study": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "telegram": {
       "path": "assets/icon.png",
@@ -1404,12 +1440,13 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "todoist": {
       "path": "assets/icon.png",
@@ -1448,23 +1485,25 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "wechat": {
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/wechat/assets/wechat.png",
-      "sha256": "31ed73fc9e51a4c092a155959564ea52ed2424c24ca544cf8ffc2c7e189c2efa",
+      "sha256": "bb92d425a6044163597bae98f881146a7856ad6ed43c71ce480b1ab8f6a8035d",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Tencent",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "wecom": {
       "path": "assets/icon.png",
@@ -1482,37 +1521,39 @@
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/whatsapp/assets/whatsapp.png",
-      "sha256": "2f2c5a8f1f5a894229ba646644b5fca918e045650dd85fde0a0611b8e15bda3d",
+      "sha256": "4c37e5b97bd994662fefd35b8bbf3a2be1cadd2c738538a5655c5a5704ea8ed9",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "WhatsApp LLC (Meta Platforms, Inc.)",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "wikipedia": {
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/wikipedia/assets/wikipedia.png",
-      "sha256": "366c45dfc2f7509c505ac65e6465b02b16857037a25704e053523d902434bd97",
+      "sha256": "a5e277618cf36e04f488dec98d6a8afed98fa2442de94a583c54740685aa7af5",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Wikimedia Foundation",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "wiktionary": {
       "path": "assets/icon.png",
       "source_id": "wikimedia",
       "source_url": "https://raw.githubusercontent.com/wikimedia/portals/43b2e6381edcbb84eb8c47cb1f8cab949f8299ed/src/wikimedia.org/assets/img/Wiktionary-logo_sister.svg",
-      "sha256": "86d695d89cfef887ec5c783721b254783f3d393eecf196a0643287ac35073f29",
+      "sha256": "3bb2280257aaa3cfa55b9e328db1902aa21e90d36721193a654c31335680e190",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Wikimedia Foundation",
       "usage": "Official published service icon, used solely to identify this integration. Official SVG rasterized with Google Chrome 145.0.7632.75, preserving its artwork and aspect ratio, centered on a 512x512 transparent canvas.",
       "source_path": "assets/icon-source.svg",
       "source_sha256": "282e162f54e593e10c28d816e220535d71cf259ae1bf1ec2da261a823f31dc51",
-      "transformation": "Official SVG rasterized with Google Chrome 145.0.7632.75, preserving its artwork and aspect ratio, centered on a 512x512 transparent canvas."
+      "transformation": "Official SVG rasterized with Google Chrome 145.0.7632.75, preserving its artwork and aspect ratio, centered on a 512x512 transparent canvas. Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "x": {
       "path": "assets/icon.png",
@@ -1551,23 +1592,25 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "water": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "volc": {
       "path": "assets/icon.png",
@@ -1601,45 +1644,49 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for the Persona-native realtime voice extension (the hub's former built-in voice), not the logo of an external service."
+      "usage": "Official Persona app branding for the Persona-native realtime voice extension (the hub's former built-in voice), not the logo of an external service.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "office": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for the Persona-native Office files extension (the generator of personad office and its built-in persona-office skill), not the logo of an external service."
+      "usage": "Official Persona app branding for the Persona-native Office files extension (the generator of personad office and its built-in persona-office skill), not the logo of an external service.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "cursor-cloud": {
       "path": "assets/icon.png",
       "source_id": "raycast",
       "source_url": "https://raw.githubusercontent.com/raycast/extensions/dfa15bf5d53b5c97722f9d4df1b1e0af939a81ab/extensions/cursor-agents/assets/icon.png",
-      "sha256": "cba6e258cf9e27fd95a2e2b035d37e3c48226818552ec89af894d2d2e760a29f",
+      "sha256": "c12c3ee434c6d9c528dc59e576e32789cd8b5e0c02ff0d6522bf1cbfbd507ae0",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Anysphere, Inc.",
-      "usage": "Exact Raycast extension icon used to identify the corresponding public service."
+      "usage": "Exact Raycast extension icon used to identify the corresponding public service.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "imessage": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for the Persona-native Messages reader (the built-in imessage connector moved to a package), not the logo of an external service."
+      "usage": "Official Persona app branding for the Persona-native Messages reader (the built-in imessage connector moved to a package), not the logo of an external service.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "volc-video": {
       "path": "assets/icon.png",
@@ -1659,12 +1706,13 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "avatar2d": {
       "path": "assets/icon.png",
@@ -1681,23 +1729,25 @@
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "persona-rayneo": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "persona-alipan": {
       "path": "assets/icon.png",
@@ -1714,210 +1764,229 @@
       "path": "assets/icon.png",
       "source_id": "hpc-mail",
       "source_url": "https://raw.githubusercontent.com/riba2534/hpc-mail/c8ddfdfb6e0f94e44113608c2c606a57e8a78094/apps/web/public/logo.png",
-      "sha256": "c66b84235b7494aa14101cf3ae361cbf023af515638049b9de5f238d39757d3a",
+      "sha256": "8dac3ebbeefca9c9b7a3633559ae81fb0a8e0b39c4a7b507615ca5fad9def7ef",
       "format": "png",
       "width": 256,
       "height": 256,
       "trademark_owner": "riba2534 / HPC Mail",
-      "usage": "Official HPC Mail logo asset used to identify the corresponding public service."
+      "usage": "Official HPC Mail logo asset used to identify the corresponding public service.",
+      "transformation": "Optimized as a 256-color indexed 256x256 PNG without altering the artwork."
     },
     "model-relay": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "traelitex": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "briefing": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "cache-monitor": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "web-publishing": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "deploy-health-check": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "deploy-release-file": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "essentials-pack": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "weekly-review": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "second-opinion": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "openai-speech": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "deepseek-speech": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "outbound-style": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "proposal-brief": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "knowledge-history": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "captures": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "health": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider."
+      "usage": "Official Persona app branding for this Persona-native tool or pack, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "mail": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for the Persona-native Mail connector, not the logo of an external email provider."
+      "usage": "Official Persona app branding for the Persona-native Mail connector, not the logo of an external email provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "kb-readonly": {
       "path": "assets/icon.svg",
@@ -1934,23 +2003,25 @@
       "path": "assets/icon.png",
       "source_id": "hindsight",
       "source_url": "https://raw.githubusercontent.com/hindsightai/hindsight/2d0bbd5099bc9e232d76b88bd86351c4b228d0c1/hindsight-control-plane/public/icon-512.png",
-      "sha256": "33eccd18f5fde198b7f4cbe7f66bd82a10fe56834e98d91f3993078ae06e27e6",
+      "sha256": "df8b2fa03e2d74a61b354f054745eaf6c1f2021b68ec646785f8a14999af3ff9",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Vectorize AI, Inc.",
-      "usage": "Exact official control-plane icon used to identify Hindsight."
+      "usage": "Exact official control-plane icon used to identify Hindsight.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "recording": {
       "path": "assets/icon.png",
       "source_id": "persona",
       "source_url": "https://raw.githubusercontent.com/nwverse/persona/ba975136899181a7f79b771cfe0d508f088dbaf9/apple/Persona/Resources/Assets.xcassets/AppIcon.appiconset/icon.png",
-      "sha256": "75e0d3f981f537db57000b7f6f1fa203f5dc0cf0305f6a7f1f1ec1b092fd031a",
+      "sha256": "ae002d2adb586ff009da326d41e57a3aac8f93e4d596f676f0761a5e0c702efb",
       "format": "png",
-      "width": 1024,
-      "height": 1024,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "Persona / nwverse",
-      "usage": "Official Persona app branding for the Persona-native Meeting recording extension, not the logo of an external data provider."
+      "usage": "Official Persona app branding for the Persona-native Meeting recording extension, not the logo of an external data provider.",
+      "transformation": "Downscaled from 1024x1024 to 256x256 and optimized as a 128-color indexed PNG without altering the artwork."
     },
     "graft": {
       "path": "assets/icon.svg",
@@ -1980,12 +2051,13 @@
       "path": "assets/icon.png",
       "source_id": "model-vitals-original",
       "source_url": "https://github.com/nwverse/persona/blob/main/extensions/model-vitals/assets/icon.png",
-      "sha256": "edccbc5a796bb4e45262c747685b9341031cab4334bcabd6930ca551a56af320",
+      "sha256": "1243c9cb511b10c3c6f9335d84c0b947d3ab4f9cccf6b4011654c3bb1a581063",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "None",
-      "usage": "Original telemetry pulse and bar chart icon for Model Vitals."
+      "usage": "Original telemetry pulse and bar chart icon for Model Vitals.",
+      "transformation": "Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork."
     },
     "hub-backup": {
       "path": "assets/icon.svg",
@@ -2003,11 +2075,11 @@
       "source_id": "project-hub-original",
       "source_url": "https://github.com/nwverse/persona/blob/main/extensions/project-hub/assets/icon-source.svg",
       "source_sha256": "598f2cc1c1a1881ac3786132f3e8329876eab4f9ecfaa156886f4c15d79be77f",
-      "transformation": "Rasterized the original vector at 512 by 512 pixels.",
-      "sha256": "4ab14d7d86a22d0750f8f4a21282d1eb38d94f4909629a015061de3221ff1bd6",
+      "transformation": "Rasterized the original vector at 512 by 512 pixels. Downscaled from 512x512 to 256x256 and optimized as a 256-color indexed PNG without altering the artwork.",
+      "sha256": "356324b86bf3578d3549f29d3c49cf8dab4ee5a96a423bf4588ef31bfc995503",
       "format": "png",
-      "width": 512,
-      "height": 512,
+      "width": 256,
+      "height": 256,
       "trademark_owner": "None",
       "usage": "Original geometric causal topology icon for Project Hub."
     },
@@ -2026,7 +2098,7 @@
       "path": "assets/icon.png",
       "source_id": "catbus",
       "source_url": "https://raw.githubusercontent.com/cv-cat/catbus/bb994501c4945376bbcc78cd860e4a24cfcc09e9/assets/stickers/bus.png",
-      "sha256": "99891fcf6c1d1f0a21fc52462247a755976d58e7c6d2690f99b88e0f585f8c3e",
+      "sha256": "5cf558ee5acf71a130adca6a8c02ed469cd25439862321a569cbaf0c8c2c7b99",
       "format": "png",
       "width": 512,
       "height": 512,
@@ -2034,7 +2106,7 @@
       "usage": "Official published catbus mascot icon, used solely to identify this integration. Original 316x480 PNG centered on a 512x512 transparent canvas preserving its artwork and aspect ratio.",
       "source_path": "assets/icon-source.png",
       "source_sha256": "df3db6a7bf1493f7f859969d4c697a156ddc04141a9fc87f31a62be14c1035a4",
-      "transformation": "Original 316x480 PNG centered on a 512x512 transparent canvas with Pillow, preserving its artwork and aspect ratio."
+      "transformation": "Original 316x480 PNG centered on a 512x512 transparent canvas with Pillow, preserving its artwork and aspect ratio. Optimized as a 256-color indexed 512x512 PNG without altering the artwork."
     }
   }
 }

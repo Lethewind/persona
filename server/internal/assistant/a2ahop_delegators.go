@@ -9,8 +9,6 @@ package assistant
 import (
 	"context"
 	"fmt"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -21,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"time"
 )
 
 func (s *Service) a2aConfig(ctx context.Context) assistantwire.A2AConfig {
@@ -459,7 +458,7 @@ func newA2AHopPorts(s *Service) assembly.A2AHopPorts {
 		FleetOn:                 func() bool { return s.fleetOn() },
 		SessionNow:              s.sessionNow,
 		LogicalPickConversation: func(ctx context.Context, machine, session string) (*db.LogicalConversation, error) {
-			return s.logicalPickConversation(ctx, machine, session)
+			return s.logicalHistory().LogicalPickConversation(ctx, machine, session)
 		},
 		// The engine probes this dynamic value for its device notifier and in-turn Signal sink. The logical-history
 		// convergence moved the old physicalDevices accessor behind logicalHistory().

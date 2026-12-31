@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { Button, cx, IconButton } from "../../ui/atoms";
 import { Card, Marked, SectionTitle } from "../../views/knowledge/KBParts";
@@ -18,6 +18,23 @@ function download(rows: TranscriptRow[], recordingId: string) {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 }
+
+/** One line, drawn again only when its own words, marks or highlight change: a long meeting has thousands, and a key in
+ *  the find box, a highlight or a reload of the detail goes through them all. `search` is empty on a line without a match. */
+const TranscriptLine = memo(function TranscriptLine({ id, clock, text, bookmark, query, search, lit }: {
+  id: string; clock: string; text: string; bookmark: boolean; query?: string; search: string; lit: boolean;
+}) {
+  return <li id={id} tabIndex={-1}
+    className={cx("flex gap-3 rounded-control py-1.5 text-meta leading-relaxed transition-colors", lit && "bg-accent-tint")}>
+    <span className={cx("w-[60px] shrink-0 pt-px text-submeta tabular-nums", bookmark ? "font-semibold text-accent-ink" : "text-ink-3")}>{clock}</span>
+    <span className={cx("min-w-0 flex-1 select-text [overflow-wrap:anywhere]", bookmark ? "font-medium text-accent-ink" : "text-ink")}>
+      {search ? transcriptMatchParts(text, search).map((part, i) => part.hit
+        ? <mark key={i} className="rounded bg-accent-tint font-semibold text-ink">{part.text}</mark>
+        : part.text)
+        : query && !bookmark ? <Marked text={text} query={query} /> : text}
+    </span>
+  </li>;
+});
 
 export function RecordingTranscript({ rec, recordingId, query, highlighted, onJump, speakers, speakersBusy, onOpenSpeakers, onDeleteSpeakers }: {
   rec: RecordingView;
@@ -40,7 +57,10 @@ export function RecordingTranscript({ rec, recordingId, query, highlighted, onJu
   const rows = useMemo(() => transcriptRows(rec), [rec]);
   const bookmarks = useMemo(() => rows.filter(row => row.bookmark), [rows]);
   const matches = useMemo(() => transcriptMatches(rows, search), [rows, search]);
-  const matchIds = useMemo(() => new Set(matches.map(row => row.id)), [matches]);
+  // One letter marks most of a long transcript. Finding the matches is quick, but drawing the marks would hold up the
+  // next key: the count and the buttons come with a key, the marks follow it.
+  const marked = useDeferredValue(search.trim());
+  const markedIds = useMemo(() => new Set(transcriptMatches(rows, marked).map(row => row.id)), [rows, marked]);
   const position = selected ? matches.findIndex(row => row.id === selected) : -1;
   const hasQuery = open && !!search.trim();
   const visibleSpeakers = !rec.partial && hasVisibleSpeakers(speakers ?? null) ? speakers! : null;
@@ -66,18 +86,9 @@ export function RecordingTranscript({ rec, recordingId, query, highlighted, onJu
     onJump(id);
   }
   function renderRow(row: TranscriptRow) {
-    const match = hasQuery && matchIds.has(row.id);
-    return <li key={row.id} id={row.id} tabIndex={-1}
-      className={cx("flex gap-3 rounded-control py-1.5 text-meta leading-relaxed transition-colors",
-        (highlighted === row.id || (match && selected === row.id)) && "bg-accent-tint")}>
-      <span className={cx("w-[60px] shrink-0 pt-px text-submeta tabular-nums", row.bookmark ? "font-semibold text-accent-ink" : "text-ink-3")}>{row.clock}</span>
-      <span className={cx("min-w-0 flex-1 select-text [overflow-wrap:anywhere]", row.bookmark ? "font-medium text-accent-ink" : "text-ink")}>
-        {match ? transcriptMatchParts(transcriptRowText(row), search).map((part, i) => part.hit
-          ? <mark key={i} className="rounded bg-accent-tint font-semibold text-ink">{part.text}</mark>
-          : part.text)
-          : query && !row.bookmark ? <Marked text={row.text} query={query} /> : transcriptRowText(row)}
-      </span>
-    </li>;
+    const match = hasQuery && markedIds.has(row.id);
+    return <TranscriptLine key={row.id} id={row.id} clock={row.clock} text={transcriptRowText(row)} bookmark={!!row.bookmark} query={query}
+      search={match ? marked : ""} lit={highlighted === row.id || (match && selected === row.id)} />;
   }
 
   return <section onKeyDown={event => {

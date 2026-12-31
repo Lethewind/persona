@@ -28,6 +28,7 @@ import { useEscapeClose, useModalFocus } from "../../ui/overlay";
 import { Badge, gaugePercent, glyphOf } from "./ViewBody6";
 import { ROW_ICON } from "./ViewBody";
 import { GraphSheet, GraphSteps, stepTitle, type Detent } from "./GraphPanels";
+import { useTextScale } from "../../ui/text-scale-factor";
 import "./ViewBody10.css";
 
 // The web's node pitch, at the standard text size; the whole of it follows the page's text-size choice
@@ -172,13 +173,6 @@ function nodeLabel(n: UIGraphNode, parentTitle: string | undefined): string {
   const parts = [n.title, n.badge?.text, n.subtitle, n.progress !== undefined ? `${gaugePercent(n.progress)}%` : ""].filter(Boolean);
   if (parentTitle) parts.push(t("extensions-viewbody.graph_under", { title: parentTitle }));
   return parts.join(t("extensions-viewbody.read_sep"));
-}
-
-/** The page's text-size choice (ui/look.ts) as a number the canvas multiplies its pitch by; 1 at "Standard". */
-function textScaleNow(): number {
-  if (typeof window === "undefined") return 1;
-  const n = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--text-scale"));
-  return Number.isFinite(n) && n > 0 ? n : 1;
 }
 
 // What one node drew the last time this canvas committed it (its fields as they read): a node that is new, or whose
@@ -519,14 +513,9 @@ export function GraphCanvas({ item, compact, readOnly, busy, onPress, canPress }
   // keeps the canvas's own memory across the swap. Written only by the commit effect (sigs), never in render.
   const memRef = useRef(new Map<string, string>());
   const controls = useRef<{ zoom: (factor: number) => void; fit: () => void } | null>(null);
-  // The node pitch follows the text-size choice (applyLook writes data-text-size on <html> when it changes).
-  const [textScale, setTextScale] = useState(textScaleNow);
-  useLayoutEffect(() => {
-    if (typeof MutationObserver === "undefined") return;
-    const mo = new MutationObserver(() => setTextScale(textScaleNow()));
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ["data-text-size"] });
-    return () => mo.disconnect();
-  }, []);
+  // The node pitch follows the text size it is drawn at (useTextScale): the page's choice, re-rendering when it changes,
+  // or 1 inside a shared picture's tree (FixedTextScale).
+  const textScale = useTextScale();
   const baseW = narrowBox ? NARROW_NODE_W : NODE_W;
   const margin = narrowBox ? NARROW_MARGIN : MARGIN;
   const nodeW = baseW * textScale;

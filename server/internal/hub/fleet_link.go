@@ -64,6 +64,13 @@ func (h *Hub) broadcastInteractionResolved(ix proto.Interaction, event proto.Int
 }
 
 func init() {
+	handleTypedBus(assistantwire.FleetSessionsPageMethod, "fleet.sessions_page: ", func(h *Hub, _ context.Context, c *busConn, page assistantwire.FleetSessionsPage) (ack assistantwire.FleetSessionsProgress, err error) {
+		err = errBusOffline
+		h.withOwnedFleetMachine(c, page.MachineID, func(m *Machine, epoch *byte) {
+			ack, err = m.fleetList.Page(epoch, c.managerID(), page, h.fleetPublisher(c, m, epoch))
+		})
+		return ack, err
+	})
 	handleBusEvent(assistantwire.EventFleetSessions, (*Hub).busFleetSessions)
 	handleBusEvent(assistantwire.EventFleetSessionsPatch, (*Hub).busFleetSessionsPatch)
 	handleBusEvent(assistantwire.EventFleetArchived, (*Hub).busFleetArchived)

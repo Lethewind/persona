@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -126,7 +127,14 @@ esac
 	knownProcess(t, n, 4101)
 	quitsToShell(f, cwd)
 
-	err := n.restartInMode(context.Background(), sidA, proto.ModeBypass)
+	// Signed in when it was picked, signed out by the time its turn comes.
+	events := modeRestartEvents(t, n)
+	n.books().Switches().Restarts().Set(sidA, proto.ModeBypass, time.Now(), switchflow.NewProcess(4101, "linux:4101", "", 0))
+	n.switching().TryRestart(sidA)
+	if e := outcome(t, events, proto.ModeRestartFailed); e.Reason != proto.ModeRestartReasonClaudeNotLoggedIn {
+		t.Fatalf("restart ended as %+v", e)
+	}
+	err := claudeCLI{plainCLI{n}}.SignedIn(context.Background(), sidA, "claude")
 	if err == nil {
 		t.Fatal("Allow All restart accepted a signed-out Claude profile")
 	}
@@ -187,7 +195,7 @@ esac
 	if data["delivered"] != "none" || data["retryable"] != false {
 		t.Fatalf("refusal data = %#v, want delivered=none retryable=false", data)
 	}
-	if n.switches().restartMode(sidA) != "" {
+	if n.books().Switches().Restarts().Ticket(sidA).Mode() != "" {
 		t.Fatal("a restart was queued despite the synchronous signed-out gate")
 	}
 	if rowOf(t, n, sidA).BypassPending {

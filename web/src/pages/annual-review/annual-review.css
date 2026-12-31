@@ -2,22 +2,22 @@
    Never imported on the first screen or idle tier. Font sizes strictly use rem / clamp / named tokens (zero px). */
 
 .ar-page {
-  --ar-paper: #faf7f2;
-  --ar-card: color-mix(in srgb, var(--surface) 80%, #faf7f2);
-  --ar-card-inset: color-mix(in srgb, #faf7f2 72%, var(--inset));
-  --ar-ink: #1c1917;
-  --ar-ink-2: #57534e;
-  --ar-ink-3: #6b655e;
-  --ar-coral: #f26539;
-  --ar-coral-ink: #b83d16;
-  --ar-coral-soft: color-mix(in srgb, #f26539 11%, transparent);
-  --ar-cta-bg: #c9441a;
-  --ar-cta-hover: #b33a14;
-  --ar-cta-fg: #ffffff;
-  --ar-hairline: color-mix(in srgb, #1c1917 10%, transparent);
-  --ar-hairline-strong: color-mix(in srgb, #1c1917 18%, transparent);
-  --ar-bar: color-mix(in srgb, #1c1917 20%, transparent);
-  --ar-bar-hover: color-mix(in srgb, #1c1917 34%, transparent);
+  --ar-paper: color-mix(in srgb, var(--surface) 76%, var(--orange-tint));
+  --ar-card: color-mix(in srgb, var(--surface) 80%, var(--ar-paper));
+  --ar-card-inset: color-mix(in srgb, var(--ar-paper) 72%, var(--inset));
+  --ar-ink: var(--ink);
+  --ar-ink-2: var(--ink-2);
+  --ar-ink-3: var(--ink-3);
+  --ar-coral: color-mix(in srgb, var(--hue-orange) 72%, var(--hue-red));
+  --ar-coral-ink: color-mix(in srgb, var(--orange) 70%, var(--red));
+  --ar-coral-soft: color-mix(in srgb, var(--ar-coral) 11%, transparent);
+  --ar-cta-bg: color-mix(in srgb, var(--ar-coral) 82%, var(--ink));
+  --ar-cta-hover: color-mix(in srgb, var(--ar-coral) 72%, var(--ink));
+  --ar-cta-fg: var(--mark-white);
+  --ar-hairline: color-mix(in srgb, var(--ar-ink) 10%, transparent);
+  --ar-hairline-strong: color-mix(in srgb, var(--ar-ink) 18%, transparent);
+  --ar-bar: color-mix(in srgb, var(--ar-ink) 20%, transparent);
+  --ar-bar-hover: color-mix(in srgb, var(--ar-ink) 34%, transparent);
   --ar-serif: Georgia, "Noto Serif SC", "Songti SC", "Hiragino Mincho ProN", serif;
 
   /* Fill the shell's block-level page wrapper so the report can scroll. */
@@ -25,31 +25,31 @@
   width: 100%;
   overflow-y: auto;
   background:
-    radial-gradient(60rem 26rem at 85% -4rem, color-mix(in srgb, #f26539 6%, transparent), transparent 72%),
+    radial-gradient(60rem 26rem at 85% -4rem, color-mix(in srgb, var(--ar-coral) 6%, transparent), transparent 72%),
     var(--ar-paper);
   color: var(--ar-ink);
 }
 
 .dark .ar-page {
-  --ar-paper: #161413;
-  --ar-card: #1f1c1a;
-  --ar-card-inset: #272320;
-  --ar-ink: #f5f0e8;
-  --ar-ink-2: #c2b8ac;
-  --ar-ink-3: #9c9286;
-  --ar-coral: #f26539;
-  --ar-coral-ink: #ff8861;
-  --ar-coral-soft: color-mix(in srgb, #f26539 16%, transparent);
-  --ar-cta-bg: #f26539;
-  --ar-cta-hover: #ff7950;
-  --ar-cta-fg: #161413;
-  --ar-hairline: color-mix(in srgb, #f5f0e8 12%, transparent);
-  --ar-hairline-strong: color-mix(in srgb, #f5f0e8 22%, transparent);
-  --ar-bar: color-mix(in srgb, #f5f0e8 22%, transparent);
-  --ar-bar-hover: color-mix(in srgb, #f5f0e8 38%, transparent);
+  --ar-paper: color-mix(in srgb, var(--surface) 94%, var(--orange));
+  --ar-card: color-mix(in srgb, var(--hover) 92%, var(--orange));
+  --ar-card-inset: color-mix(in srgb, var(--hover-2) 92%, var(--orange));
+  --ar-ink: color-mix(in srgb, var(--ink) 94%, var(--orange));
+  --ar-ink-2: color-mix(in srgb, var(--ink-2) 86%, var(--orange));
+  --ar-ink-3: color-mix(in srgb, var(--ink-3) 86%, var(--orange));
+  --ar-coral: color-mix(in srgb, var(--hue-orange) 68%, var(--hue-red));
+  --ar-coral-ink: color-mix(in srgb, var(--ar-coral) 78%, var(--ink));
+  --ar-coral-soft: color-mix(in srgb, var(--ar-coral) 16%, transparent);
+  --ar-cta-bg: var(--ar-coral);
+  --ar-cta-hover: color-mix(in srgb, var(--ar-coral) 86%, var(--ink));
+  --ar-cta-fg: var(--ar-paper);
+  --ar-hairline: color-mix(in srgb, var(--ar-ink) 12%, transparent);
+  --ar-hairline-strong: color-mix(in srgb, var(--ar-ink) 22%, transparent);
+  --ar-bar: color-mix(in srgb, var(--ar-ink) 22%, transparent);
+  --ar-bar-hover: color-mix(in srgb, var(--ar-ink) 38%, transparent);
 
   background:
-    radial-gradient(60rem 26rem at 85% -4rem, color-mix(in srgb, #f26539 9%, transparent), transparent 72%),
+    radial-gradient(60rem 26rem at 85% -4rem, color-mix(in srgb, var(--ar-coral) 9%, transparent), transparent 72%),
     var(--ar-paper);
 }
 
@@ -172,12 +172,12 @@
   border-radius: 1.15rem;
   border: 1px solid var(--ar-hairline);
   background: var(--ar-paper);
-  box-shadow: 0 10px 30px color-mix(in srgb, #1c1917 5%, transparent);
+  box-shadow: 0 10px 30px color-mix(in srgb, var(--ar-ink) 5%, transparent);
   overflow: hidden;
 }
 
 .dark .ar-hero {
-  box-shadow: 0 12px 34px color-mix(in srgb, #000 32%, transparent);
+  box-shadow: 0 12px 34px color-mix(in srgb, var(--mark-black) 32%, transparent);
 }
 
 .ar-hero-copy {

@@ -232,6 +232,13 @@ func (s *oncallStore) finishRun(c oncallCase, r oncallRun, meta parsedOncallMeta
 	if len(options) > 0 {
 		opt = options[0]
 	}
+	if opt.traceRoot != "" {
+		_, err = tx.Exec(`INSERT INTO trace_exports(run_id,root_key)
+ SELECT ?,? FROM oncall_chats WHERE chat_id=? AND chat_type='group'`, r.ID, opt.traceRoot, c.ChatID)
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	if err = enqueueDelivery(tx, c, r, meta, opt, latest, now); err != nil {
 		return nil, false, err
 	}

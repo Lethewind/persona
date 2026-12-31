@@ -489,7 +489,7 @@ func (m *Manager) Pull(ctx context.Context, p proto.NodeUpdatePullParams) (proto
 	}
 	m.armExpiryLocked()
 	ok = true
-	return proto.NodeUpdatePullResult{ID: id, Offset: unpackedSize}, nil
+	return proto.NodeUpdatePullResult{ID: proto.NodeUpdateID(id), Offset: unpackedSize}, nil
 }
 
 func downloadPullArchive(ctx context.Context, client *http.Client, u *url.URL, dest string, wantSize int64, wantSHA string) error {

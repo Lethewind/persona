@@ -20,7 +20,7 @@ class ChangesDocsTests(unittest.TestCase):
             self.assertTrue(merge_docs_checks.changes_docs([path]), path)
 
     def test_other_files_do_not(self):
-        for path in ("README.md", "web/src/App.tsx", "docs/assets/shot.png", "server/internal/hub/hub.go",
+        for path in ("README.md", "web/src/App.tsx", "site/public/img/recording.webp", "server/internal/hub/hub.go",
                      "scripts/ci/guards.sh"):
             self.assertFalse(merge_docs_checks.changes_docs([path]), path)
 

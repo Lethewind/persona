@@ -157,6 +157,40 @@ const (
 	MetricReductionSum MetricReductionOp = "sum"
 )
 
+// FactValueKind names the strict scalar form of one fact cell. A value has exactly one kind, and Missing is explicit.
+type FactValueKind string
+
+const (
+	FactValueBool    FactValueKind = "bool"
+	FactValueNumber  FactValueKind = "number"
+	FactValueEnum    FactValueKind = "enum"
+	FactValueID      FactValueKind = "id"
+	FactValueMissing FactValueKind = "missing"
+)
+
+// FactCellID is a short identifier value held in an id-typed fact column.
+type FactCellID string
+
+// FactValue is one bounded scalar cell decoded from a stored fact contract. The payload field matching Kind carries
+// the value; the other payload fields stay at their zero value.
+type FactValue struct {
+	Kind   FactValueKind `json:"kind"`
+	Bool   bool          `json:"bool,omitempty"`
+	Number *float64      `json:"number,omitempty"`
+	Enum   string        `json:"enum,omitempty"`
+	ID     FactCellID    `json:"id,omitempty"`
+}
+
+// ArtifactKind identifies a deterministic structured measurement report. The value is retained so historical
+// observations decode their source kind even though artifact ingest is retired.
+type ArtifactKind string
+
+const (
+	ArtifactCodeScaleReport  ArtifactKind = "code_scale_report"
+	ArtifactBenchmarkReport  ArtifactKind = "benchmark_report"
+	ArtifactStructuredReport ArtifactKind = "structured_report"
+)
+
 // FactMatch selects rows whose column value equals the given scalar. Value must be compatible with the column type
 // and cannot be Missing.
 type FactMatch struct {
@@ -187,43 +221,44 @@ type FactSpec struct {
 	Reductions   []MetricReduction `json:"reductions,omitempty"`
 }
 
-// FactReduction is the deterministic result of one MetricReduction. A nil Value means the reduction had no usable
-// value (for example every cell was missing); it must never be read as zero. Ratio is set only for ratio_match with a
-// positive denominator and preserves the raw numerator, denominator and their definition identities.
-type FactReduction struct {
-	ID            MetricID           `json:"id"`
-	Op            MetricReductionOp  `json:"op"`
-	Column        FactColumnID       `json:"column,omitempty"`
-	Value         *float64           `json:"value,omitempty"`
-	Ratio         *RatioSnapshot     `json:"ratio,omitempty"`
-	PopulationID  PopulationID       `json:"population_id"`
-	DenominatorID DenominatorID      `json:"denominator_id,omitempty"`
-	PresentRows   int                `json:"present_rows"`
-	MissingRows   int                `json:"missing_rows"`
-	Quality       ObservationQuality `json:"quality"`
+// Measurement bounds for a cycle's optional collector definition.
+const (
+	MeasurementMinCadence        = 5 * time.Minute
+	MeasurementMaxCadence        = 7 * 24 * time.Hour
+	MeasurementScriptMaxBytes    = 64 << 10
+	MeasurementManifestMaxBytes  = 32 << 10
+	MeasurementReadScopeMaxCount = 32
+	MeasurementReadScopeMaxBytes = 512
+	MeasurementMaxArgs           = 32
+	MeasurementArgMaxBytes       = 4096
+	MeasurementArgsTotalMaxBytes = 16 << 10
+	MeasurementDirMaxBytes       = 4096
+	MeasurementMachineMaxBytes   = 256
+	MeasurementTimeoutMaxSeconds = 120
+)
+
+// MeasurementMachineID identifies the optional pinned node for scheduled script execution. It is the module
+// contract's own name for the machine identity because the task-workspace module reaches Persona only through modapi.
+type MeasurementMachineID string
+
+// MeasurementScript describes the collector program attached to a cycle definition.
+type MeasurementScript struct {
+	MachineID      MeasurementMachineID `json:"machine_id,omitempty"`
+	Interpreter    string               `json:"interpreter"`
+	Source         string               `json:"source"`
+	Args           []string             `json:"args,omitempty"`
+	Directory      string               `json:"directory"`
+	TimeoutSeconds int                  `json:"timeout_seconds"`
 }
 
-// StructuredFactSet is the validated, normalized result of one structured report: its order-independent fact digest,
-// the contract fingerprint it was reduced under, provenance quality and every reduction in stable ID order.
-type StructuredFactSet struct {
-	SchemaVersion       string             `json:"schema_version"`
-	Digest              string             `json:"digest"`
-	ContractFingerprint string             `json:"contract_fingerprint"`
-	Provenance          FactProvenance     `json:"provenance"`
-	Quality             ObservationQuality `json:"quality"`
-	RowCount            int                `json:"row_count"`
-	Reductions          []FactReduction    `json:"reductions"`
-}
-
-// FactDefinitionIdentity names every definition dimension that makes two fact measurements comparable. A changed
-// fingerprint, population, denominator, scope or environment is a definition migration, not business progress.
-type FactDefinitionIdentity struct {
-	Version             string        `json:"version"`
-	PopulationID        PopulationID  `json:"population_id"`
-	DenominatorID       DenominatorID `json:"denominator_id,omitempty"`
-	MeasurementScope    string        `json:"measurement_scope,omitempty"`
-	EnvFingerprint      string        `json:"env_fingerprint,omitempty"`
-	ContractFingerprint string        `json:"contract_fingerprint"`
+// MeasurementDefinition is the versioned measurement definition carried by a cycle snapshot. The script field is
+// retained to decode historical cycles even though scheduled collection and script ingestion are retired.
+type MeasurementDefinition struct {
+	Version           string            `json:"version"`
+	ExpectedCadence   time.Duration     `json:"expected_cadence"`
+	DeclaredReadScope []string          `json:"declared_read_scope"`
+	Script            MeasurementScript `json:"script"`
+	FactSpec          FactSpec          `json:"fact_spec"`
 }
 
 // MetricSpec is one versioned metric definition. Baseline and Target are pointers so that zero is a valid value while

@@ -42,7 +42,9 @@ test("a device token is stored encrypted, private to the user, and survives a re
   const raw = await readFile(file, "utf8");
   assert.ok(!raw.includes(TOKEN) && !raw.includes("jd_"));
   assert.ok(!Buffer.from(JSON.parse(raw).hubs["hub-a"], "base64").toString("utf8").includes(TOKEN));
-  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  if (process.platform !== "win32") {
+    assert.equal((await stat(file)).mode & 0o777, 0o600);
+  }
   const next = await reopen();
   assert.equal(next.tokenFor("hub-a", HOME), TOKEN);
   assert.equal(next.tokenFor("hub-b", HOME), undefined);

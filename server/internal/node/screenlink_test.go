@@ -113,7 +113,8 @@ func newLinkRig(t *testing.T) *linkRig {
 		r.hub.Event(e, b)
 		return nil
 	})
-	r.n = &Node{streams: nodeMux, links: links, media: r.media}
+	r.n = &Node{streams: nodeMux, media: r.media}
+	r.n.links.Set(links)
 	return r
 }
 
@@ -130,8 +131,7 @@ func (r *linkRig) dial(id string, params map[string]any) (net.Conn, map[string]a
 	params["id"] = id
 	mustErr(r.t, r.hub.Open(id))
 	body, _ := json.Marshal(params)
-	res, err := machineops.NewPortDialer(
-		&r.n.ports, r.n.streams, r.n.screenLinks, r.n.screenMedia,
+	res, err := machineops.NewPortDialer(&r.n.ports, r.n.streams, &r.n.links, screenLinksOn, r.n.screenMedia,
 		func(pair string, conn net.Conn) net.Conn {
 			if r.n.inputs != nil {
 				return r.n.inputs.Wrap(pair, conn)
@@ -299,13 +299,13 @@ func TestScreenDialSwitchedOffEndsSessionsAndAnswersUnavailable(t *testing.T) {
 	ss := r.screenSharing()
 	video, helper := net.Pipe()
 	defer helper.Close()
-	relay, ok := r.n.links.Get("K").Video(video)
+	relay, ok := r.n.links.Raw().Get("K").Video(video)
 	if !ok {
 		t.Fatal("video did not join the session")
 	}
 	defer relay.Close()
 	r.n.applyHubModules([]string{moduleswitch.Marker})
-	if r.n.links.Len() != 0 {
+	if r.n.links.Raw().Len() != 0 {
 		t.Fatal("disabled module kept a live session")
 	}
 	if got := r.media.ended; got != 1 {
@@ -356,7 +356,7 @@ func TestPortDialSwitchOffDuringConnect(t *testing.T) {
 	phone, res, err := r.dial("p1", map[string]any{"port": termhost.ScreenSharingPort, "pair": "K", "link": true})
 	mustErr(t, err)
 	defer phone.Close()
-	if res["link"] != nil || r.n.links.Len() != 0 {
+	if res["link"] != nil || r.n.links.Raw().Len() != 0 {
 		t.Fatal("dial opened a disabled session")
 	}
 	ss := r.screenSharing()

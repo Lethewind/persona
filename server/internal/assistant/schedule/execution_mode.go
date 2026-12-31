@@ -19,6 +19,26 @@ func (t Task) agentMode() bool     { return t.Mode == "" || t.Mode == proto.Task
 func (t Task) scriptMode() bool    { return t.Mode == proto.TaskModeScript }
 func (t Task) supportedMode() bool { return t.agentMode() || t.scriptMode() }
 
+// hasModuleOwner reports a task carrying the top-level module owner object.
+// Presence of the object is the isolation boundary for a retired module
+// schedule slot: it must not depend on owner.key being non-empty, the module
+// name, the title or the "ot_" id prefix. A missing field or JSON null decodes
+// to a nil pointer. It is intentionally distinct from Script.Owner, which is
+// the approval identity inside a script spec and never marks a schedule task.
+func (t Task) hasModuleOwner() bool { return t.Owner != nil }
+
+// moduleOwnerTaskIDs returns the saved task ids whose top-level owner marker
+// identifies a module task, so run history can be filtered by task identity.
+func moduleOwnerTaskIDs(tasks []Task) map[string]struct{} {
+	ids := make(map[string]struct{})
+	for _, t := range tasks {
+		if t.hasModuleOwner() {
+			ids[t.ID] = struct{}{}
+		}
+	}
+	return ids
+}
+
 // Reject script payloads on the legacy routes even when a prompt is present.
 func checkAgentInput(raw map[string]json.RawMessage) error {
 	seen := false

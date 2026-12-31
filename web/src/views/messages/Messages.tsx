@@ -44,6 +44,7 @@ import { t } from "../../i18n";
 import { Button, cx, IconButton, Loading, Menu, Spinner, useMenu, type MenuItem } from "../../ui/atoms";
 import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
 import { Icon } from "../../ui/icons";
+import { Empty } from "../../ui/Empty";
 import { NARROW, useMedia } from "../../ui/media-query";
 import { ShellSwitch } from "../ShellSwitch";
 import { Chip, Count, LarkAvatar } from "../inbox/InboxParts";
@@ -367,13 +368,14 @@ export function Messages({ id: larkId, sourceTarget, agent, coding, onToggleSide
           <IconButton icon="sidebar" label={t("messages.sidebar")} onClick={onToggleSidebar} className="lg:hidden" />
           <h1 className="min-w-0 flex-1 truncate text-card-title font-semibold text-ink">{t("messages.title")}</h1>
         </header>
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
-          <span className="flex size-10 items-center justify-center rounded-full bg-field text-ink-3"><Icon name="chat" size={18} /></span>
-          <p className="text-meta font-medium text-ink">{t("messages.off_title")}</p>
-          <p className="max-w-[340px] text-tree-row text-ink-3">{t("messages.off_hint")}</p>
-          {/* opens Messages settings when Messages home is switched off */}
-          <Button tone="secondary" icon="gear" className="mt-2" onClick={() => navigate(SETTINGS)}>{t("messages.goto_messages_settings")}</Button>
-        </div>
+        <Empty
+          icon="chat"
+          title={t("messages.off_title")}
+          detail={t("messages.off_hint")}
+          className="flex-1 p-6"
+          // opens Messages settings when Messages home is switched off
+          action={<Button tone="secondary" icon="gear" onClick={() => navigate(SETTINGS)}>{t("messages.goto_messages_settings")}</Button>}
+        />
       </div>
     );
   }
@@ -645,11 +647,7 @@ export function Messages({ id: larkId, sourceTarget, agent, coding, onToggleSide
               </div>
             </div>
           ) : (
-            <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-              <span className="flex size-10 items-center justify-center rounded-full bg-field text-ink-3"><Icon name="chat" size={18} /></span>
-              <p className="text-meta font-medium text-ink">{t("messages.pick_title")}</p>
-              <p className="text-tree-row text-ink-3">{t("messages.pick_hint")}</p>
-            </div>
+            <Empty icon="chat" title={t("messages.pick_title")} detail={t("messages.pick_hint")} className="h-full p-6" />
           )}
         </section>
       </div>
@@ -981,21 +979,18 @@ function ChatList({
         )}
 
         {allLoaded && !shown.length && !(showLark && s.problem) && anySourceProblem.length === 0 && (
-          <div className="mt-10 flex flex-col items-center gap-2 text-center">
-            <span className="flex size-10 items-center justify-center rounded-full bg-field text-ink-3"><Icon name={query ? "search" : "chat"} size={17} /></span>
-            <p className="text-meta font-medium text-ink">
-              {query ? t("messages.empty_no_match") : hasAnyStream ? t("messages.empty_none") : t("messages.empty_no_sources_title")}
-            </p>
-            <p className="max-w-[320px] text-tree-row text-ink-3">
-              {query ? t("messages.empty_no_match_hint") : hasAnyStream ? t("messages.empty_none_hint") : t("messages.empty_no_sources_hint")}
-            </p>
-            {!query && !hasAnyStream && (
+          <Empty
+            icon={query ? "search" : "chat"}
+            title={query ? t("messages.empty_no_match") : hasAnyStream ? t("messages.empty_none") : t("messages.empty_no_sources_title")}
+            detail={query ? t("messages.empty_no_match_hint") : hasAnyStream ? t("messages.empty_none_hint") : t("messages.empty_no_sources_hint")}
+            className="mt-10"
+            action={!query && !hasAnyStream && (
               /* opens Messages settings from the empty no-sources state */
-              <Button tone="secondary" icon="gear" className="mt-2" onClick={() => navigate(SETTINGS)}>
+              <Button tone="secondary" icon="gear" onClick={() => navigate(SETTINGS)}>
                 {t("messages.goto_messages_settings")}
               </Button>
             )}
-          </div>
+          />
         )}
 
         {shown.length > 0 && (

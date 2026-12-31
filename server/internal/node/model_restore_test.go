@@ -641,7 +641,7 @@ func TestRestoreModelRefusesActiveRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRestoreEnv(t, rsUser, rsReplyOld)
 			recordtest.Put(e.n.state, rsID, recordtest.Row{Cwd: identity.AssistantDir(e.n.home), IsMain: true})
-			e.n.processes.PutMark(markRecords{e.n}, rsID, &proto.ModelRecovery{From: "configured-model", To: "fallback-model", At: time.Now().UTC()})
+			e.n.processes.PutMark(e.n.recoveryRecords(), rsID, &proto.ModelRecovery{From: "configured-model", To: "fallback-model", At: time.Now().UTC()})
 			var p *nodeassistant.Process
 			var counter *stopCounter
 			if tc.withProc {

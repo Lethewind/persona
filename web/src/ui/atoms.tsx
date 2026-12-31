@@ -39,6 +39,21 @@ export function cx(...c: (string | false | null | undefined)[]) {
   return c.filter(Boolean).join(" ");
 }
 
+/** A bare font-size utility (`text-xs`, `text-meta`, an arbitrary px or rem size, with an optional `/leading`), not a color (`text-ink`)
+ *  nor one behind a variant (`sm:text-sm`). */
+const TEXT_SIZE_CLASS = /(?:^|\s)!?text-(?:xs|sm|base|lg|[2-9]?xl|body|meta|label|submeta|tree-row|card-title|\[(?:length:)?\d+(?:\.\d+)?(?:px|rem|em)\])(?:\/\S+)?(?=\s|$)/;
+
+/** Whether `className` names its own font size. */
+export function hasTextSize(className: string | undefined): boolean {
+  return Boolean(className) && TEXT_SIZE_CLASS.test(className!);
+}
+
+/** `base` unless the caller's `className` names its own size: joined, both would apply and the stylesheet's order, not
+ *  the caller, would decide which one wins. */
+export function textSize(base: string, className: string | undefined): string {
+  return hasTextSize(className) ? "" : base;
+}
+
 /** The light that passes over a `chat-shimmer` label (styles.css): last in the label, with the label's own words. */
 export function ShimmerBand({ text }: { text: string }) {
   return <span aria-hidden className="chat-shimmer-band" data-text={text} />;
@@ -88,7 +103,7 @@ export function Loading({ label = t("common.loading") }: { label?: string }) {
   return (
     <div role="status" className="flex items-center gap-2.5">
       <PixelGrid />
-      <Shimmer className="text-[13px] font-medium">{label}</Shimmer>
+      <Shimmer className="text-meta font-medium">{label}</Shimmer>
     </div>
   );
 }
@@ -118,7 +133,7 @@ export function StatePill({ state, awaiting = false, waiting = false, dot = true
   const reply = awaiting && state === "idle";
   const bg = waiting && state === "working";
   return (
-    <span className={`inline-flex min-h-5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] leading-tight font-medium ${reply ? "bg-field text-green" : bg ? "bg-field text-ink-2" : tone[state]}`} data-bg-waiting={bg || undefined} data-state-pill="">
+    <span className={`inline-flex min-h-5 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-submeta leading-tight font-medium ${reply ? "bg-field text-green" : bg ? "bg-field text-ink-2" : tone[state]}`} data-bg-waiting={bg || undefined} data-state-pill="">
       {dot && (state === "working" || state === "needs_you") && <StatusMark state={state} size="sm" label={false} waiting={bg} />}
       {reply ? stateName("awaits_reply") : bg ? stateName("bg_waiting") : STATE_LABEL[state]}
     </span>
@@ -244,13 +259,14 @@ export function Button({
   [key: `data-${string}`]: string | boolean | undefined;
   /** `data-testid`, for the tests and screenshot scripts that press it. */
   testId?: string;
-  /** "sm": 28 px tall (a row of actions inside a card, as the error notice's). A height in `className` does not win
-   *  over the 32 px one here: the classes are joined, not merged, and the stylesheet's order decides. */
+  /** "sm": 28 px tall with 12 px (`text-label`) words (a row of actions inside a card, as the error notice's); otherwise
+   *  32 px and 13 px (`text-meta`). A font size in `className` replaces the base one; a height in it does not win over
+   *  the base height: those classes are joined, not merged, and the stylesheet's order decides. */
   size?: "sm";
   /** The button, for a page that hands the focus back to it (not the link's: `href` draws an <a>). */
   ref?: React.Ref<HTMLButtonElement>;
 }) {
-  const base = cx("button-press inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control py-1 text-[12.5px] font-medium", buttonHorizontalPadding(className), size === "sm" ? "min-h-7" : "min-h-8");
+  const base = cx("button-press inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control py-1 font-medium", textSize(size === "sm" ? "text-label" : "text-meta", className), buttonHorizontalPadding(className), size === "sm" ? "min-h-7" : "min-h-8");
   if (href && !disabled && !busy) {
     // an <a> is never :enabled, so the link has its own hover / press
     const links: Record<BtnTone, string> = {
@@ -321,7 +337,7 @@ export type PillTone = "accent" | "green" | "red" | "orange" | "outline";
  *  else uses `Pill`, so there is one pill in the product and not one per view. */
 export function pillClass({ tone, size, wrap }: { tone?: PillTone; size?: "sm"; wrap?: boolean } = {}): string {
   return cx(
-    "items-center rounded-full text-[11px] font-medium",
+    "items-center rounded-full text-submeta font-medium",
     size === "sm" ? "px-1" : "px-1.5",
     wrap ? "min-h-5 max-w-full whitespace-normal break-words py-0.5 leading-tight" : "min-h-5 shrink-0 whitespace-nowrap py-0.5 leading-tight",
     tone === "accent" ? "bg-accent-tint text-accent-ink" : tone === "green" ? "bg-green-tint text-green" : tone === "red" ? "bg-red-tint text-red" : tone === "orange" ? "bg-orange-tint text-orange" : tone === "outline" ? "border border-line" : "bg-inset text-ink-2 shadow-hairline",
@@ -374,7 +390,7 @@ export function Switch({ on, onChange, disabled, label, className, describedBy, 
 }
 
 export function Kbd({ children }: { children: React.ReactNode }) {
-  return <kbd className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-[5px] bg-surface px-1 font-sans text-[10px] text-ink-3 shadow-hairline">{children}</kbd>;
+  return <kbd className="inline-flex h-4.5 min-w-4.5 items-center justify-center rounded-[5px] bg-surface px-1 font-sans text-submeta leading-none text-ink-3 shadow-hairline">{children}</kbd>;
 }
 
 // Height-animating disclosure (grid 0fr → 1fr), the expand grammar every Beautiful UI trace uses.
@@ -1104,7 +1120,7 @@ function MenuPanel({
       {more.up && <div aria-hidden data-menu-more="up" className="pointer-events-none sticky top-0 z-20 -mb-6 h-6 bg-linear-to-b from-surface to-transparent" />}
       {search && <div data-menu-search className="sticky top-0 z-20 bg-surface p-1">{search}</div>}
       {topSlot && <div ref={topSlotRef} data-menu-top-slot className="p-1" onFocusCapture={onTopSlotFocus}>{topSlot}</div>}
-      {header && <div className={cx("px-2 pt-1.5 pb-1 text-[10.5px] font-medium tracking-[0.06em] text-ink-3", !headerAsWritten && "uppercase")}>{header}</div>}
+      {header && <div className={cx("px-2 pt-1.5 pb-1 text-submeta font-medium tracking-[0.06em] text-ink-3", !headerAsWritten && "uppercase")}>{header}</div>}
       <div className="relative">
         {/* the highlight and the rows: the menu's 14 px corner less its 4 px padding (10 px), so a lit end row's
             corners run parallel to the menu's */}
@@ -1114,13 +1130,13 @@ function MenuPanel({
           style={{ top: box?.top ?? 0, height: box?.height ?? 0, opacity: box ? 1 : 0, transition: `top 110ms ${EASE}, height 110ms ${EASE}, opacity 80ms ease` }}
         />
         {loading && (
-          <div className="relative z-10 flex h-8 items-center gap-2 px-2 text-[12.5px] text-ink-3 pointer-coarse:min-h-11">
+          <div className="relative z-10 flex h-8 items-center gap-2 px-2 text-meta text-ink-3 pointer-coarse:min-h-11">
             <Spinner size={12} />
             {t("ui-atoms.menu_loading")}
           </div>
         )}
-        {loadError && <div role="alert" className="relative z-10 px-2 py-1.5 text-[12px] break-words whitespace-pre-wrap text-red">{loadError}</div>}
-        {!loading && !loadError && depth > 0 && items.length === 0 && <div className="relative z-10 flex h-8 items-center px-2 text-[12.5px] text-ink-3 pointer-coarse:min-h-11">{t("ui-atoms.menu_empty")}</div>}
+        {loadError && <div role="alert" className="relative z-10 px-2 py-1.5 text-label break-words whitespace-pre-wrap text-red">{loadError}</div>}
+        {!loading && !loadError && depth > 0 && items.length === 0 && <div className="relative z-10 flex h-8 items-center px-2 text-meta text-ink-3 pointer-coarse:min-h-11">{t("ui-atoms.menu_empty")}</div>}
         {items.map((it, i) => {
           const heading = it.section ?? (it.heading ? it : undefined);
           return [
@@ -1130,7 +1146,7 @@ function MenuPanel({
                 key={`${it.key}-heading`}
                 ref={it.heading ? (el) => { els.current[i] = el; } : undefined}
                 role="presentation"
-                className={cx("relative z-10 px-2 pt-1.5 pb-1 text-[10.5px] font-medium text-ink-3", heading.lead ? "flex items-center gap-1.5" : "tracking-[0.06em] uppercase")}
+                className={cx("relative z-10 px-2 pt-1.5 pb-1 text-submeta font-medium text-ink-3", heading.lead ? "flex items-center gap-1.5" : "tracking-[0.06em] uppercase")}
               >
                 {heading.lead}{heading.label}
               </div>
@@ -1190,7 +1206,7 @@ function MenuRow({ item: it, embedded, asking, working, refCb, onHover, onChoose
   // A confirm-gated row is red only once it is actually asking; `danger` stays red at rest (#27077).
   const dangerNow = it.danger || (asking && Boolean(it.confirmDanger));
   const accentNow = Boolean(it.accent) && !dangerNow;
-  const tag = it.tag && <span className="ml-1.5 inline-block rounded-[5px] bg-ai-tint px-1.5 align-[1px] text-[10.5px] leading-[1.5] font-medium whitespace-nowrap text-ai">{it.tag}</span>;
+  const tag = it.tag && <span className="ml-1.5 inline-block rounded-[5px] bg-ai-tint px-1.5 align-[1px] text-submeta leading-[1.5] font-medium whitespace-nowrap text-ai">{it.tag}</span>;
   return (
     <button
       id={rowId}
@@ -1208,10 +1224,11 @@ function MenuRow({ item: it, embedded, asking, working, refCb, onHover, onChoose
       onMouseEnter={onHover}
       onClick={onChoose}
       className={cx(
-        "relative z-10 flex w-full items-center gap-2 rounded-[10px] px-2 pointer-coarse:min-h-11 text-left text-[12.5px]",
+        // one size for every row, embedded or not (13 px): a second size class here would collide with it
+        "relative z-10 flex w-full items-center gap-2 rounded-[10px] px-2 pointer-coarse:min-h-11 text-left text-meta",
         // a greyed row's explanation is often why it is greyed: only what surrounds it fades
         detail ? "menu-why" : "disabled:opacity-40",
-        embedded ? "min-h-11 py-1.5 text-meta" : it.wrap || detail ? "min-h-8 py-1.5" : "h-8",
+        embedded ? "min-h-11 py-1.5" : it.wrap || detail ? "min-h-8 py-1.5" : "h-8",
         embedded && it.submenu && "sticky bottom-0 bg-surface",
         dangerNow ? "text-red" : accentNow ? "text-mode-acts" : it.dim ? "text-ink-2" : "text-ink",
         asking && "bg-red-tint font-medium",
@@ -1231,11 +1248,11 @@ function MenuRow({ item: it, embedded, asking, working, refCb, onHover, onChoose
         <span lang={it.lang} className={cx("min-w-0 flex-1", it.wrap ? "break-all" : "truncate", it.mono && "font-mono", it.systemFont && "font-system")}>{label}{tag}</span>
       )}
       {it.state && <StatePill state={it.state} />}
-      {!working && !!it.badge && <span data-menu-badge aria-hidden={it.badgeLabel ? true : undefined} className={cx("flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-field px-1 text-[10.5px] font-semibold whitespace-nowrap tabular-nums", it.badgeTone === "neutral" ? "text-ink-2" : "text-status-needs-ink")}>{it.badge > 99 ? "99+" : it.badge}</span>}
+      {!working && !!it.badge && <span data-menu-badge aria-hidden={it.badgeLabel ? true : undefined} className={cx("flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-field px-1 text-submeta font-semibold whitespace-nowrap tabular-nums", it.badgeTone === "neutral" ? "text-ink-2" : "text-status-needs-ink")}>{it.badge > 99 ? "99+" : it.badge}</span>}
       {!working && !!it.badge && it.badgeLabel && <span className="sr-only">{it.badgeLabel}</span>}
-      {working ? <Spinner size={12} /> : it.hint && <span className="shrink-0 text-[11px] text-ink-3">{it.hint}</span>}
+      {working ? <Spinner size={12} /> : it.hint && <span className="shrink-0 text-submeta text-ink-3">{it.hint}</span>}
       {it.checked !== undefined && <Icon name="check" size={13} stroke={2.5} className={cx("shrink-0", it.checked ? "text-ink" : "invisible")} />}
-      {accel && !working && <span aria-hidden className={cx("w-3.5 shrink-0 text-center text-[11px]", dangerNow ? "" : "text-ink-3")}>{accel}</span>}
+      {accel && !working && <span aria-hidden className={cx("w-3.5 shrink-0 text-center text-submeta", dangerNow ? "" : "text-ink-3")}>{accel}</span>}
       {(it.submenu || it.children) && <Icon name="chevron" size={12} className="-rotate-90 text-ink-3" />}
     </button>
   );
@@ -1244,9 +1261,9 @@ function MenuRow({ item: it, embedded, asking, working, refCb, onHover, onChoose
 /** A line to read (#4054): the label wraps at word breaks, the hint (a number, a unit) stays whole at its end. */
 function NoteRow({ item: it, refCb }: { item: MenuItem; refCb: (el: HTMLElement | null) => void }) {
   return (
-    <div ref={refCb} data-menu-note className="relative z-10 flex items-baseline gap-2 px-2 py-1.5 text-[12.5px] leading-relaxed text-ink">
+    <div ref={refCb} data-menu-note className="relative z-10 flex items-baseline gap-2 px-2 py-1.5 text-meta leading-relaxed text-ink">
       <span className="min-w-0 flex-1 break-words">{it.label}</span>
-      {it.hint && <span className="shrink-0 text-[11px] whitespace-nowrap text-ink-3 tabular-nums">{it.hint}</span>}
+      {it.hint && <span className="shrink-0 text-submeta whitespace-nowrap text-ink-3 tabular-nums">{it.hint}</span>}
     </div>
   );
 }
@@ -1288,7 +1305,7 @@ function RenameRow({ item, busy, onCommit, onCancel, refCb }: { item: MenuItem; 
         } else e.stopPropagation();
       }}
       className={cx(
-        "h-7 min-w-0 flex-1 rounded-[6px] bg-inset px-2 text-[12.5px] text-ink outline-none placeholder:text-ink-3 pointer-coarse:h-9",
+        "h-7 min-w-0 flex-1 rounded-[6px] bg-inset px-2 text-meta text-ink outline-none placeholder:text-ink-3 pointer-coarse:h-9",
         rename.validate && "font-mono placeholder:font-sans",
         // one ring or the other: both set the same shadow, and the hairline would win
         problem ? "shadow-[0_0_0_1px_var(--red)]" : "shadow-hairline",
@@ -1542,7 +1559,7 @@ export function Dialog({
       >
         {shown.title && (
           <div className="flex shrink-0 items-center justify-between gap-3 px-4 pt-3.5 pb-1">
-            <h2 id={titleId} className="text-[14px] font-semibold text-ink">{shown.title}</h2>
+            <h2 id={titleId} className="text-body font-semibold text-ink">{shown.title}</h2>
             <IconButton icon="x" label={t("ui-atoms.close")} onClick={onClose} size={26} iconSize={14} />
           </div>
         )}
@@ -1719,7 +1736,7 @@ export function Toasts({ lift: Lift }: { lift?: ComponentType<ToastLiftProps> })
           onPointerLeave={(e) => e.pointerType === "mouse" && setHovered((h) => (h === item.id ? null : h))}
           onFocus={() => setFocused(item.id)}
           onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setFocused((f) => (f === item.id ? null : f))}
-          className="pointer-events-auto flex max-w-md items-center gap-2 rounded-[10px] border border-tooltip-border bg-tooltip-bg px-3 py-2 text-[12.5px] text-tooltip-fg shadow-overlay"
+          className="pointer-events-auto flex max-w-md items-center gap-2 rounded-[10px] border border-tooltip-border bg-tooltip-bg px-3 py-2 text-meta text-tooltip-fg shadow-overlay"
           style={{ animation: `slide-up 140ms ${EASE} both` }}
         >
           {item.tone === "error" && <Icon name="warning" size={13} stroke={2.2} className="shrink-0 text-red" />}

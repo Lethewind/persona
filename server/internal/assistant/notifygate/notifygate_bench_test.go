@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/attentiondecay"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -235,8 +236,8 @@ func BenchmarkRapidDecayEventsBounds(b *testing.B) {
 		b.Fatal(err)
 	}
 	st := &platformtest.MemStore{}
-	st.SetRaw(decayEventsSetting, raw)
-	store := decayEventStore{st}
+	st.SetRaw(attentiondecay.EventsSetting, raw)
+	store := attentiondecay.NewSettingsStore(st)
 	ctx := context.Background()
 	since, until := base.Add(-30*time.Minute), base.Add(30*time.Minute)
 	b.ReportAllocs()
@@ -263,7 +264,7 @@ func BenchmarkRapidDecodeDecayEvents(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		got, err := decodeDecayEvents(raw)
+		got, err := attentiondecay.DecodeEvents(raw)
 		if err != nil || len(got) != len(events) {
 			b.Fatalf("decoded %d, %v", len(got), err)
 		}

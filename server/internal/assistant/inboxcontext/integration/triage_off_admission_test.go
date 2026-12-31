@@ -17,6 +17,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
@@ -119,10 +120,10 @@ func (a *admission) round(things ...connector.InboxThing) {
 	assistant.WaitInbox(a.svc)
 }
 
-func (a *admission) status() assistant.InboxTriage {
+func (a *admission) status() assist.TriageStatus {
 	a.t.Helper()
 	var out struct {
-		Triage assistant.InboxTriage `json:"triage"`
+		Triage assist.TriageStatus `json:"triage"`
 	}
 	a.call(http.MethodGet, "/api/v1/inbox?sources=all", "", &out)
 	return out.Triage

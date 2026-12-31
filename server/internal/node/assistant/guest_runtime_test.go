@@ -1,27 +1,24 @@
-package assistant_test
+package assistant
 
-import (
-	"testing"
-
-	"github.com/nwverse/persona/server/internal/node/assistant"
-)
+import "testing"
 
 type codexVisitorFlags struct {
 	listed                     bool
-	state, direct, provisional assistant.W122GuestFlagView
+	state, direct, provisional flagView
 }
 
-func (f codexVisitorFlags) StateFlagView(string) (assistant.W122GuestFlagView, bool) {
-	return f.state, f.state != (assistant.W122GuestFlagView{})
+func (f codexVisitorFlags) stateFlagView(string) (flagView, bool) {
+	return f.state, f.state != (flagView{})
 }
-func (f codexVisitorFlags) ProcFlagView(id string) (assistant.W122GuestFlagView, assistant.W122GuestFlagView, bool, bool, bool) {
-	empty := assistant.W122GuestFlagView{}
+
+func (f codexVisitorFlags) procFlagView(id string) (flagView, flagView, bool, bool, bool) {
+	empty := flagView{}
 	return f.direct, f.provisional, f.direct != empty, f.provisional != empty, f.listed && id == "reserved"
 }
 
 func TestCodexVisitorPrebindingOnlyIdentifiesVisitor(t *testing.T) {
-	visitor := assistant.NewW122GuestFlagView(true, false)
-	router := assistant.NewW122GuestFlagView(false, true)
+	visitor := newFlagView(true, false)
+	router := newFlagView(false, true)
 	for _, tc := range []struct {
 		name                    string
 		flags                   codexVisitorFlags
@@ -40,8 +37,8 @@ func TestCodexVisitorPrebindingOnlyIdentifiesVisitor(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, id := range []string{"reserved", "reserved/child"} {
-				v := assistant.W122GuestSessionFlag(tc.flags, "/", id, true)
-				r := assistant.W122GuestSessionFlag(tc.flags, "/", id, false)
+				v := sessionFlag(tc.flags, "/", id, true)
+				r := sessionFlag(tc.flags, "/", id, false)
 				if v != tc.wantVisitor || r != tc.wantRouter {
 					t.Errorf("%q visitor=%v router=%v, want visitor=%v router=%v", id, v, r, tc.wantVisitor, tc.wantRouter)
 				}

@@ -30,29 +30,15 @@ import (
 // question, including one raised by a direction lead or the main conversation.
 func TestInternalAskUserSourceMatrix(t *testing.T) {
 	for _, wait := range []bool{true, false} {
-		for _, source := range []string{"worker-1", "lead1", "conv1"} {
+		for source, to := range map[string]string{"worker-1": "lead1", "lead1": "conv1", "conv1": "bg1"} {
 			t.Run(fmt.Sprintf("wait=%t/%s", wait, source), func(t *testing.T) {
 				e := newRouteEnv(t, nil, true)
-				setSettings(t, e.s, func(v *Settings) { v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "bg1", "server" })
-				e.f.mu.Lock()
-				e.f.known["bg1"] = true
-				e.f.mu.Unlock()
-				convs := []proto.Session{{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+				withBackgroundBG1(t, e.s, e.f)
+				e.listed("server", []proto.Session{{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
 					{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
-					{SessionID: "bg1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}}
-				e.sessions("server", convs...)
-				e.f.setSessions("server", convs...)
+					{SessionID: "bg1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}}...)
 				ix, done := e.ask("mac", source, fmt.Sprintf(`{"decision_scope":"internal","wait":%t,"questions":[{"question":"Which verification shard?","options":[{"label":"Affected"},{"label":"All"}]}]}`, wait))
-				to := "conv1"
-				if source == "worker-1" {
-					to = "lead1"
-				}
-				if source == "conv1" {
-					to = "bg1"
-				}
-				waitFor(t, "active internal route", func() bool {
-					return hasRelayFrom(e.s, to, cardAskUser, "interaction_id="+ix.ID)
-				})
+				waitFor(t, "active internal route", func() bool { return hasRelayFrom(e.s, to, cardAskUser, "interaction_id="+ix.ID) })
 				e.noticeWith(to, "interaction_id="+ix.ID)
 				if !wait {
 					e.returned(done)
@@ -68,47 +54,68 @@ func TestInternalAskUserSourceMatrix(t *testing.T) {
 				if _, err := runJSON(t, e.s, source, "interaction_answer", args); err == nil {
 					t.Fatal("source answered its own internal question")
 				}
-				if _, err := runJSON(t, e.s, to, "interaction_answer", args); err != nil {
-					t.Fatal(err)
-				}
+				_, err := runJSON(t, e.s, to, "interaction_answer", args)
+				requireSupervisionOK(t, err)
 				if wait {
 					e.returned(done)
 				}
 				waitFor(t, "question reached terminal state", func() bool { return len(e.s.pendingQuestions()) == 0 })
-				if e.pushesOf(ix.ID) != 0 {
-					t.Fatal("internal source pushed to owner")
-				}
+				requireSupervisionEqual(t, e.pushesOf(ix.ID), 0, "internal source pushed %d times")
 			})
 		}
 	}
 }
 
+func TestInternalAskReviewHoldEnds(t *testing.T) {
+	e := newRouteEnv(t, nil, true)
+	held, done := e.ask("server", "lead1", fmt.Sprintf(unclassifiedAsk, `"decision_scope":"internal",`, false))
+	e.returned(done)
+	failSupervisionIf(t, !held.Delegating || held.Delegate != nil, "held card: delegating=%t delegate=%+v", held.Delegating, held.Delegate)
+	e.s.askTick(time.Now().Add(askHoldFor + time.Second))
+	shown := e.lastShown(held.ID)
+	if shown.Delegating || shown.Delegate == nil || shown.Delegate.Reason == "" || e.pushesOf(held.ID) != 0 {
+		t.Errorf("released: delegating=%t delegate=%+v pushes=%d", shown.Delegating, shown.Delegate, e.pushesOf(held.ID))
+	}
+}
+
 func TestAskUserOwnerDecisionSources(t *testing.T) {
+	const priority = `"why_owner":"priority","prior_decision":"none","new_context":"new case"`
 	for _, wait := range []bool{true, false} {
 		for _, tc := range []struct {
-			meta   string
-			source string
+			meta, source string
+			input        proto.Item
+			private      bool
 		}{
-			{`"owner_action":"personal_unlock"`, cardSecretForm},
-			{`"owner_action":"login"`, cardSecretForm},
-			{`"owner_action":"spending"`, cardPlanMoney},
-			{`"why_owner":"visible_to_others","prior_decision":"none","new_context":"new case"`, cardDecisionOutward},
-			{`"why_owner":"irreversible","prior_decision":"none","new_context":"new case"`, cardDecisionIrreversible},
-			{`"why_owner":"priority","prior_decision":"none","new_context":"new case"`, cardDecisionDirection},
-			{`"why_owner":"only_owner_knows","prior_decision":"none","new_context":"new case"`, cardDecisionOwnerKnows},
+			{`"owner_action":"personal_unlock"`, cardSecretForm, ownerInput(), false},
+			{`"owner_action":"login"`, cardSecretForm, ownerInput(), false},
+			{`"owner_action":"spending"`, cardPlanMoney, ownerInput(), false},
+			{`"why_owner":"visible_to_others","prior_decision":"none","new_context":"new case"`, cardDecisionOutward, ownerInput(), false},
+			{`"why_owner":"irreversible","prior_decision":"none","new_context":"new case"`, cardDecisionIrreversible, ownerInput(), false},
+			{`"why_owner":"irreversible","reversible":false,"prior_decision":"none","new_context":"new case"`, cardDecisionIrreversible, supervisionInput(), false},
+			{priority, cardDecisionDirection, supervisionInput(), false},
+			{priority, cardDecisionDirection, ownerInput(), false},
+			{priority, cardDecisionDirection, proto.Item{}, false},
+			{priority, cardDecisionDirection, supervisionInput(), true},
+			{`"why_owner":"only_owner_knows","prior_decision":"none","new_context":"new case"`, cardDecisionOwnerKnows, ownerInput(), false},
 		} {
-			t.Run(fmt.Sprintf("wait=%t/%s", wait, tc.meta), func(t *testing.T) {
+			t.Run(fmt.Sprintf("wait=%t/%s/%s/private=%t", wait, tc.meta, tc.input.ID, tc.private), func(t *testing.T) {
 				e := newRouteEnv(t, nil, true)
+				withTurn(t, e, tc.input)
+				if tc.private {
+					e.s.meetingHooks().JustMeSent("server", "lead1")
+					e.s.meetingHooks().JustMeStarted("server", "lead1", true, false)
+				}
 				ix, done := e.ask("server", "lead1", fmt.Sprintf(`{%s,"wait":%t,"questions":[{"question":"Owner action required","recommend":"Done","options":[{"label":"Done"},{"label":"Cancel"}]}]}`, tc.meta, wait))
 				waitFor(t, "owner action remains visible", func() bool { return len(e.s.pendingQuestions()) == 1 && e.pushesOf(ix.ID) == 1 })
-				if got := e.s.inputCardSource(ix, false); got != tc.source || e.s.internalCard(ix) {
-					t.Fatalf("owner source = %q, want %q", got, tc.source)
+				wantReason := tc.input.Source != nil && !tc.private
+				if ix.Private != tc.private || ix.Delegating || (ix.Delegate != nil) != wantReason || wantReason && ix.Delegate.Reason == "" {
+					t.Errorf("private=%t delegating=%t delegate=%+v pushes=%d, want reason=%t", ix.Private, ix.Delegating, ix.Delegate, e.pushesOf(ix.ID), wantReason)
 				}
-				if err := e.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
-					t.Fatal(err)
-				}
+				failSupervisionIf(t, e.s.inputCardSource(ix, false) != tc.source || e.s.internalCard(ix), "want owner source %q", tc.source)
+				requireSupervisionOK(t, e.s.resolve(ix.ID, proto.Resolution{Cancel: true}))
 				e.returned(done)
 				waitFor(t, "owner cancellation delivered", func() bool { return len(e.s.pendingQuestions()) == 0 })
+				failSupervisionIf(t, e.pushesOf(ix.ID) != 1, "got %d pushes, want one", e.pushesOf(ix.ID))
 			})
 		}
 	}
@@ -1011,13 +1018,7 @@ func (e *routeEnv) ask(machine, session, args string) (ix proto.Interaction, got
 
 func (e *routeEnv) returned(got <-chan string) string {
 	e.t.Helper()
-	select {
-	case text := <-got:
-		return text
-	case <-time.After(10 * time.Second):
-		e.t.Fatal("the call still holds the turn")
-		return ""
-	}
+	return recvWithin(e.t, got, 10*time.Second, "the call still holds the turn")
 }
 
 // unreadableGuests is a store whose guest book cannot be read.

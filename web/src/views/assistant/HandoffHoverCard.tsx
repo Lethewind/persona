@@ -28,6 +28,8 @@ export interface HandoffHoverData {
   agentName?: string;
   deviceName?: string;
   deviceOffline?: boolean;
+  rerouteFrom?: string;
+  rerouteReason?: string;
   word?: string;
   state: StatusMarkState;
   avatarStatus?: CodingAgentAvatarStatus;
@@ -184,6 +186,11 @@ export default function HandoffHoverCard({ anchor, data, onClose }: { anchor: HT
               <span key={i} className="inline-flex items-center whitespace-nowrap">{item}</span>
             ))}
           </span>
+          {data.rerouteFrom && (
+            <p data-handoff-hover-reroute className="mt-1 text-label leading-snug text-ink-3 wrap-anywhere">
+              {data.rerouteReason || t("assistant-tasks.card_preview_rerouted_from", { from: data.rerouteFrom })}
+            </p>
+          )}
         </Section>
       )}
 

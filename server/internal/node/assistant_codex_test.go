@@ -1403,7 +1403,7 @@ func TestAssistantCodexResumeUnarchivesArchivedThreadOnce(t *testing.T) {
 	})
 
 	t.Run("unarchives mapped c0de session using raw Codex threadId", func(t *testing.T) {
-		customHome := sessionScopePathIn(t.TempDir(), nil)
+		customHome := nodeassistant.ScopePath(t.TempDir())
 		n := codexTestNode(t)
 		cwd := t.TempDir()
 		p, c, f := newFakeCodexOn(t, n, cwd, agentexec.CodexLink{ResumeHome: customHome, ResumeThread: testThread})

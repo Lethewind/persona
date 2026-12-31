@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"debug/pe"
 	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -56,6 +58,95 @@ func TestSetSubsystem(t *testing.T) {
 			t.Errorf("%s: changed", name)
 		}
 	}
+}
+
+func TestCrossCompiledWindowsLinkAndServiceSubsystems(t *testing.T) {
+	if testing.Short() {
+		t.Skip("cross-compiles the real Windows connector")
+	}
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go toolchain not available")
+	}
+
+	dir := t.TempDir()
+	link := filepath.Join(dir, "persona-link.exe")
+	cmd := exec.Command("go", "build", "-buildvcs=false", "-trimpath", "-ldflags=-s -w", "-o", link, ".")
+	cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cross-build persona-link: %v\n%s", err, out)
+	}
+
+	if got := peSubsystemOf(t, link); got != peSubsystemConsole {
+		t.Fatalf("persona-link.exe subsystem = %d, want %d (CUI)", got, peSubsystemConsole)
+	}
+
+	service := filepath.Join(dir, serviceExe)
+	if err := guiCopy(link, service); err != nil {
+		t.Fatalf("guiCopy: %v", err)
+	}
+	if got := peSubsystemOf(t, service); got != peSubsystemGUI {
+		t.Fatalf("persona-link-service.exe subsystem = %d, want %d (GUI)", got, peSubsystemGUI)
+	}
+	if got := peSubsystemOf(t, link); got != peSubsystemConsole {
+		t.Fatalf("persona-link.exe changed to subsystem %d", got)
+	}
+}
+
+func TestEnsureGUIServiceExecutableRepairsConsoleCopy(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "persona-link.exe")
+	service := filepath.Join(dir, serviceExe)
+	image := append(fakePE(peSubsystemConsole), []byte("same build bytes")...)
+	if err := os.WriteFile(link, image, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(service, image, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureGUIServiceExecutable(service, link); err != nil {
+		t.Fatal(err)
+	}
+	serviceBytes, err := os.ReadFile(service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subsystemOf(t, serviceBytes); got != peSubsystemGUI {
+		t.Fatalf("repaired service subsystem = %d, want %d", got, peSubsystemGUI)
+	}
+	linkBytes, err := os.ReadFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subsystemOf(t, linkBytes); got != peSubsystemConsole {
+		t.Fatalf("link changed to subsystem %d", got)
+	}
+
+	// A valid GUI copy is untouched, and a missing link is not required when the service copy is already GUI.
+	guiImage := append(fakePE(peSubsystemGUI), []byte("same build bytes")...)
+	if err := os.WriteFile(service, guiImage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureGUIServiceExecutable(service, filepath.Join(dir, "missing.exe")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(service); err != nil || !bytes.Equal(got, guiImage) {
+		t.Fatalf("valid GUI service changed: err=%v", err)
+	}
+}
+
+func peSubsystemOf(t *testing.T, path string) uint16 {
+	t.Helper()
+	file, err := pe.Open(path)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	defer file.Close()
+	optional, ok := file.OptionalHeader.(*pe.OptionalHeader64)
+	if !ok {
+		t.Fatalf("%s is not PE32+", path)
+	}
+	return optional.Subsystem
 }
 
 func TestGUICopy(t *testing.T) {

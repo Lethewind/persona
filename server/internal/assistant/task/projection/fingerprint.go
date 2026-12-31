@@ -3,25 +3,146 @@ package projection
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"sync"
 	"time"
 
 	todoview "github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
+var fingerprintBufPool = sync.Pool{
+	New: func() any {
+		buf := make([]byte, 0, 512)
+		return &buf
+	},
+}
+
+var fingerprintJSONBufPool = sync.Pool{
+	New: func() any {
+		buf := new(bytes.Buffer)
+		buf.Grow(256)
+		return buf
+	},
+}
+
 // Fingerprint is the stable digest of one Core summary together with its contribution to the list counts. The task
 // revision and the live push change marker use it so a field or count change invalidates the cached revision.
+//
+// Scalar fields are encoded directly without reflection (zero allocations on cold closed rows where optional
+// sub-objects are nil); non-nil nested pointer structs are JSON-encoded so any subfield change inside them is
+// automatically covered. TestFingerprintCoversAllTaskSummaryFields enforces exhaustive coverage of every
+// TaskSummary top-level field.
 func Fingerprint(task assistantwire.TaskSummary) [32]byte {
 	var counts assistantwire.TaskListCounts
 	Count(&counts, task.Phase)
-	raw, _ := json.Marshal(struct {
-		assistantwire.TaskSummary
-		assistantwire.TaskListCounts
-	}{task, counts})
-	return sha256.Sum256(raw)
+
+	bp := fingerprintBufPool.Get().(*[]byte)
+	b := (*bp)[:0]
+	b = append(b, 'v', '2')
+	b = appendFPInt64(b, int64(counts.Open))
+	b = appendFPInt64(b, int64(counts.Closed))
+	b = appendFPInt64(b, int64(counts.NeedsYou))
+
+	b = appendFPString(b, string(task.ID))
+	b = appendFPString(b, string(task.Manager))
+	b = appendFPString(b, string(task.Title))
+	b = appendFPString(b, string(task.Phase))
+	b = appendFPTime(b, task.UpdatedAt)
+	b = appendFPOptJSON(b, task.Wait)
+	b = appendFPOptJSON(b, task.Idle)
+	b = appendFPOptJSON(b, task.Working)
+	b = appendFPOptJSON(b, task.Needs)
+	b = appendFPString(b, task.Freshness)
+	b = appendFPString(b, task.FreshnessReason)
+	b = appendFPTime(b, task.FreshnessCheckedAt)
+	b = appendFPOptJSON(b, task.StoryProgress)
+	b = appendFPOptJSON(b, task.RolePipeline)
+	b = appendFPTime(b, task.CreatedAt)
+	b = appendFPString(b, task.DoneBy)
+	b = appendFPString(b, task.DoneReason)
+	b = appendFPString(b, task.CancelledReason)
+	b = appendFPTime(b, task.ReopenedAt)
+	b = appendFPTime(b, task.DoneAt)
+	b = appendFPTime(b, task.CancelledAt)
+	b = appendFPTime(b, task.DueAt)
+	b = appendFPTime(b, task.SeenAt)
+	b = appendFPString(b, string(task.PartOf))
+	b = appendFPString(b, task.Project)
+	b = appendFPString(b, string(task.EffectiveDirectionID))
+	b = appendFPString(b, task.EffectiveDirectionName)
+	b = appendFPString(b, string(task.DirectionID))
+	b = appendFPInt64(b, task.StateRevision)
+	b = appendFPBool(b, task.OwnerRequested)
+	b = appendFPString(b, string(task.Kind))
+	b = appendFPString(b, string(task.InboxItem))
+	b = appendFPString(b, string(task.SplitFrom))
+	b = appendFPString(b, string(task.MergedInto))
+	b = appendFPString(b, string(task.Origin))
+	b = appendFPString(b, string(task.Supervisor))
+	b = appendFPBool(b, task.AskPending)
+	b = appendFPBool(b, task.Quiet)
+	b = appendFPString(b, string(task.Priority))
+	b = append(b, byte(task.FailedStartSuperseded))
+	b = appendFPOptJSON(b, task.CloseGuard)
+	b = appendFPOptJSON(b, task.Planning)
+
+	sum := sha256.Sum256(b)
+	if cap(b) <= 16<<10 {
+		*bp = b[:0]
+		fingerprintBufPool.Put(bp)
+	}
+	return sum
+}
+
+func appendFPString(b []byte, s string) []byte {
+	b = binary.AppendUvarint(b, uint64(len(s)))
+	return append(b, s...)
+}
+
+func appendFPInt64(b []byte, v int64) []byte {
+	return binary.LittleEndian.AppendUint64(b, uint64(v))
+}
+
+func appendFPBool(b []byte, v bool) []byte {
+	if v {
+		return append(b, 1)
+	}
+	return append(b, 0)
+}
+
+func appendFPTime(b []byte, t time.Time) []byte {
+	if t.IsZero() {
+		return append(b, 0)
+	}
+	_, off := t.Zone()
+	b = append(b, 1)
+	b = binary.LittleEndian.AppendUint64(b, uint64(t.Unix()))
+	b = binary.LittleEndian.AppendUint32(b, uint32(t.Nanosecond()))
+	b = binary.LittleEndian.AppendUint32(b, uint32(off))
+	return b
+}
+
+func appendFPOptJSON[T any](b []byte, v *T) []byte {
+	if v == nil {
+		return append(b, 0)
+	}
+	b = append(b, 1)
+	jb := fingerprintJSONBufPool.Get().(*bytes.Buffer)
+	jb.Reset()
+	enc := json.NewEncoder(jb)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	raw := jb.Bytes()
+	b = binary.AppendUvarint(b, uint64(len(raw)))
+	b = append(b, raw...)
+	if jb.Cap() <= 16<<10 {
+		fingerprintJSONBufPool.Put(jb)
+	}
+	return b
 }
 
 // CollectFingerprints gathers per-row task fingerprints, reusing already-computed non-zero digests.
@@ -61,11 +182,29 @@ func Revision(instance string, writes uint64, settings any, stale bool, labels m
 	return RevisionDigest(meta, views)
 }
 
+// RevisionSorted is Revision for pre-sorted immutable fingerprint slices (such as revision.View's cached slice),
+// avoiding redundant slice cloning and sorting on steady-state 304 checks.
+func RevisionSorted(instance string, writes uint64, settings any, stale bool, labels map[string]string, views [][32]byte) string {
+	meta, _ := json.Marshal(struct {
+		Instance string
+		Writes   uint64
+		Settings any
+		Stale    bool
+		Labels   map[string]string
+	}{instance, writes, settings, stale, labels})
+	return RevisionDigestSorted(meta, views)
+}
+
 // RevisionDigest builds the opaque Core task revision token from the already-encoded revision metadata and the
 // per-row fingerprints. The metadata carries the instance, write counter, settings and live direction labels; the
 // fingerprints carry the projected rows. Sorting the views keeps the token independent of map iteration.
 func RevisionDigest(meta []byte, views [][32]byte) string {
 	slices.SortFunc(views, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+	return RevisionDigestSorted(meta, views)
+}
+
+// RevisionDigestSorted hashes meta and already-sorted views without mutating or re-sorting views.
+func RevisionDigestSorted(meta []byte, views [][32]byte) string {
 	digest := sha256.New()
 	digest.Write(meta)
 	for _, view := range views {

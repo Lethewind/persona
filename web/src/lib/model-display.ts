@@ -57,6 +57,25 @@ export function sameModelId(picked: string | undefined, answered: string | undef
   return p === a || tierOf(p, a) || tierOf(a, p) || (Boolean(n) && n === named(answered)) || longer(p, a) || longer(a, p);
 }
 
+/** Only for reply attribution. `aliases`: the IDs of the catalog row the request names (replyAliases), absent when
+ *  the catalog does not list it. Catalog aliases are exact IDs, not tier wildcards. Without a mapping, accept a
+ *  multi-word gateway route after a complete, versioned tier ID on the request side only, and only for a listed
+ *  row: a longer spelling the catalog does not list (typed, passed through, not read yet) may be a model of its own.
+ *  Never trim an arbitrary model to a common prefix: variants and shorter versions must still warn. */
+export function matchesReplyAlias(picked: string, answered: string, aliases?: readonly string[]): boolean {
+  const base = key(answered);
+  if (!base || !aliases) return false;
+  const request = key(picked);
+  const ids = aliases.map(key);
+  if (ids.includes(base)) return true;
+  // A folded tier shorthand is not a different target. A different concrete mapping is stronger than spelling.
+  if (ids.some((id) => id !== request && !TIERS.has(id))) return false;
+  if (!request.startsWith(`${base}-`) || !/\d$/.test(base) || !claude(base)) return false;
+  const route = request.slice(base.length + 1).split("-");
+  return route.length >= 2 && route.every((part) => /^[a-z]+$/.test(part) && !TIERS.has(part) &&
+    !/^(?:thinking|minimal|low|medium|high|xhigh|max|mini|pro|lite|preview)$/.test(part));
+}
+
 function key(id: string | undefined): string {
   const s = cleanModelRef(id);
   return !s || placeholder(s) ? "" : joined(core(s).toLowerCase(), /[\s_]+/);

@@ -219,20 +219,26 @@ For the same role, each end uses its own platform's values; the purpose of the t
 
 ### 4.1 Font sizes
 
-| Role | iOS `Theme.Font` | iOS default pt | Web today | Suggested Web class |
+| Role | iOS `Theme.Font` | iOS default pt | Web class (`@theme`, `web/src/styles.css`) | Web px / line height |
 | --- | --- | --- | --- | --- |
-| Card title | `bodyStrong` (body semibold) | 17 | `text-[14.5px] font-semibold` | `text-card-title` (14.5) |
-| Body / summary | `body` / `secondary` | 17 / 15 | `--chat-body` 15 / `--chat-secondary` 14 | Keep as-is |
-| Row title | `secondaryMedium` | 15 medium | `text-[14.5px] font-semibold` | `text-row-title` |
-| Meta (time, location) | `caption` | 13 | `text-[12px]` / `[12.5px]` / `[13px]` mixed | `text-meta` (13); merge 12 / 12.5 into it |
-| chip / label / count | `label` | 12 | `text-[12px]` | `text-label` (12) |
-| Secondary meta (the Inbox event page's state lines, times and section labels) | `label` / `caption` | 12 / 13 | `text-[11.5px]` | `text-submeta` (11.5; font size only, no line height) |
-| Emphasized small text (button-style links) | `captionStrong` | 13 semibold | `font-semibold text-[12.5px]` | `text-meta font-semibold` |
-| Code / path | `code` | 13 | `font-mono` | Keep as-is |
+| Card title, top-bar page title | `bodyStrong` (body semibold) | 17 | `text-card-title font-semibold` | 15 / 22 |
+| Body / summary | `body` / `secondary` | 17 / 15 | `text-body` (interface copy); `--chat-body` 15 / `--chat-secondary` 14 in the transcript | 14 / 20 |
+| Row title, button, menu and palette row | `secondaryMedium` | 15 medium | `text-meta` (`font-medium` for a row title) | 13 / 20 |
+| Tree row (sidebar, file trees) | `secondary` | 15 | `text-tree-row` | 13 / 18 |
+| Meta (time, location), chip, label, secondary line | `caption` / `label` | 13 / 12 | `text-label` | 12 / 16 |
+| Count, key cap, uppercase section heading (the floor) | `label` | 12 | `text-submeta` | 11 / 16 |
+| Emphasized small text (button-style links) | `captionStrong` | 13 semibold | `text-meta font-semibold` | 13 / 20 |
+| Code / path | `code` | 13 | `font-mono` at the surrounding size | inherits |
 
-Hard-coded px font sizes (`text-[13px]` and the like, about 3400 occurrences) are not changed right away, but their number may only fall, never rise: `scripts/ci/web_font_ratchet.py` (its baseline is
-`scripts/ci/web_font_baseline.json`; it runs from `scripts/ci/guards.sh`, and `docs/operations/testing.md` explains it). The aliases such as `text-card-title` in the table above
-have not yet been added to `styles.css`; only this check has landed so far. Adding the aliases and replacing the sizes step by step is later work.
+Every step is an integer on the 11 / 12 / 13 / 14 / 15 px ladder, with unitless line heights so the text size setting
+(`--text-scale`) scales leading too; nothing is under 11 px (`docs/design/DESIGN_SYSTEM.md` 2.2). `text-sm` (14 px) and
+`text-xs` (12 px) remain Tailwind's own sizes for older code; new code names the role.
+
+Hard-coded font sizes may only fall, never rise: `scripts/ci/web_font_ratchet.py` counts arbitrary px sizes per file
+(`scripts/ci/web_font_baseline.json`, 1,286 after #51485, down from 1,881), and, in
+`scripts/ci/web_font_strict_baseline.json`, the sizes under 11 px and the `rem` font sizes; it refuses any `text-*`
+class nothing defines. It runs from `scripts/ci/guards.sh`; `docs/operations/testing.md` explains it. Each failure
+lists the `@theme` sizes above.
 
 ### 4.2 Spacing
 
@@ -250,7 +256,7 @@ have not yet been added to `styles.css`; only this check has landed so far. Addi
 | --- | --- | --- |
 | badge / chip (capsule) | `badge` 6 / capsule | `rounded-full` |
 | Controls, small inline blocks | `control` 10 | `--radius-control` 8 |
-| Card | `card` 14 | `--radius-card` 10 |
+| Card | `card` 14 | `--radius-card` 14 (`rounded-card`) |
 | Bubble | `bubble` 20 | `rounded-[12px]` (user bubbles), `[18px]` (Web's routing bubbles) |
 
 ### 4.4 Role colors (light / dark)

@@ -1,19 +1,20 @@
-"""The bilingual README: reciprocal switches, the same shape in both languages, and reproducible assets."""
+"""The bilingual README: reciprocal switches, the same shape in both languages, and valid local links."""
 from pathlib import Path
 import importlib.util
 import re
 import unittest
-import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/assets/make_readme_assets.py"
 SPEC = importlib.util.spec_from_file_location("readme_assets", SCRIPT)
 ASSETS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ASSETS)
-SVG = "{http://www.w3.org/2000/svg}"
-README_ASSETS = ROOT / "docs/assets/readme"
 READMES = {"en": ROOT / "README.md", "zh-CN": ROOT / "README.zh-CN.md"}
 FEATURES = 8
+ROW_LABELS = {
+    "en": ("Clients:", "Agents:", "Engines:"),
+    "zh-CN": ("客户端：", "Agent：", "引擎："),
+}
 
 
 def read(lang):
@@ -23,6 +24,14 @@ def read(lang):
 def section(text, index):
     """The body of the index-th "## " section."""
     return re.split(r"^## .*$", text, flags=re.M)[index + 1]
+
+
+def details_rows(text, labels):
+    rows = []
+    for label in labels:
+        matches = [ln for ln in text.splitlines() if ln.startswith(f"- **{label}** ")]
+        rows.append(matches)
+    return rows
 
 
 class ReadmeLanguageTests(unittest.TestCase):
@@ -42,56 +51,37 @@ class ReadmeLanguageTests(unittest.TestCase):
                 features = re.findall(r"^- \*\*", features, re.M)
                 self.assertEqual(FEATURES, len(features), "the section after the video tour lists the eight features")
 
-    def test_each_language_uses_its_own_pictures(self):
-        for lang, suffix in ASSETS.LANGS.items():
-            text = read(lang)
-            pictures = re.findall(r'(?:src|srcset)="docs/assets/readme/((?:banner|hero)-[^"]+)"', text)
+    def test_readmes_do_not_reference_docs_assets(self):
+        for lang in READMES:
             with self.subTest(lang=lang):
-                self.assertEqual(4, len(pictures))
-                for name in pictures:
-                    self.assertTrue(name.endswith(f"{suffix}.svg") or name.endswith(f"{suffix}.webp"), name)
-                    if not suffix:
-                        self.assertNotIn(".zh-CN.", name)
+                self.assertNotIn("docs/assets/", read(lang))
 
-    def test_badges_form_one_row_per_kind(self):
+    def test_clients_agents_and_engines_list_one_row_per_kind(self):
         kinds = list(dict.fromkeys(kind for _, kind, _ in ASSETS.BADGES))  # client, agent, engine
         for lang in READMES:
-            lines = [ln for ln in read(lang).splitlines() if "docs/assets/readme/badge-" in ln]
+            text = read(lang)
+            grouped = details_rows(text, ROW_LABELS[lang])
             with self.subTest(lang=lang):
-                self.assertEqual(len(kinds), len(lines), "one source line per row: clients, agents, engines")
-                for kind, line in zip(kinds, lines):
-                    found = re.findall(r"\[!\[([a-z]+): [^\]]+\]\(docs/assets/readme/badge-([a-z-]+)\.svg\)", line)
-                    self.assertEqual([(kind, name) for name, k, _ in ASSETS.BADGES if k == kind], found)
-                for line in lines[:-1]:
-                    self.assertTrue(line.endswith("<br>"), "end each row but the last with <br>")
+                self.assertEqual(len(kinds), len(grouped))
+                for kind, lines in zip(kinds, grouped):
+                    self.assertEqual(1, len(lines), f"expected one {kind} row in {lang}")
+                    found = re.findall(r"\[([^\]]+)\]\(([^)]+)\)", lines[0])
+                    expected_products = [product for _, k, product in ASSETS.BADGES if k == kind]
+                    self.assertEqual(expected_products, [label for label, _ in found])
+                    for label, target in found:
+                        path = target.split("#", 1)[0]
+                        self.assertTrue(path.startswith("docs/"), label)
+                        self.assertNotRegex(path, r"^docs/(plans|archive)/", label)
+                        self.assertTrue((ROOT / path).is_file(), target)
 
-    def test_badges_link_to_maintained_docs_with_matching_labels(self):
-        expected = [(name, f"{kind}: {product}") for name, kind, product in ASSETS.BADGES]
-        for lang in READMES:
-            badges = re.findall(
-                r"\[!\[([^\]]+)\]\(docs/assets/readme/badge-([a-z-]+)\.svg\)\]\(([^)]+)\)",
-                read(lang),
+    def test_clients_agents_and_engines_links_match_across_languages(self):
+        en_rows = [lines[0] for lines in details_rows(read("en"), ROW_LABELS["en"])]
+        zh_rows = [lines[0] for lines in details_rows(read("zh-CN"), ROW_LABELS["zh-CN"])]
+        for en_line, zh_line in zip(en_rows, zh_rows):
+            self.assertEqual(
+                re.findall(r"\[([^\]]+)\]\(([^)]+)\)", en_line),
+                re.findall(r"\[([^\]]+)\]\(([^)]+)\)", zh_line),
             )
-            with self.subTest(lang=lang):
-                self.assertEqual(expected, [(name, label) for label, name, _ in badges])
-                for _, name, target in badges:
-                    path = target.split("#", 1)[0]
-                    self.assertTrue(path.startswith("docs/"), name)
-                    self.assertNotRegex(path, r"^docs/(plans|archive)/", name)
-                    self.assertTrue((ROOT / path).is_file(), target)
-
-    def test_badges_keep_the_existing_pill_style(self):
-        for name, kind, product in ASSETS.BADGES:
-            with self.subTest(badge=name):
-                root = ET.fromstring(ASSETS.badge(kind, product))
-                self.assertEqual("24", root.attrib["height"])
-                self.assertEqual(f"{kind}: {product}", root.attrib["aria-label"])
-                pill = root.find(SVG + "rect")
-                self.assertEqual("6", pill.attrib["rx"])
-                self.assertEqual("#26211e", pill.attrib["fill"])
-                self.assertEqual("#4a413a", pill.attrib["stroke"])
-                labels = root.findall(f"{SVG}g/{SVG}text")
-                self.assertEqual(["#b3a79b", "#ffffff"], [node.attrib["fill"] for node in labels])
 
     def test_superagent_is_spelled_superagent(self):
         for lang in READMES:
@@ -110,33 +100,6 @@ class ReadmeLanguageTests(unittest.TestCase):
                     continue
                 with self.subTest(lang=lang, target=target):
                     self.assertTrue((ROOT / target).exists(), target)
-
-    def test_every_readme_asset_is_used(self):
-        used = read("en") + read("zh-CN")
-        for path in README_ASSETS.iterdir():
-            if path.is_file():
-                with self.subTest(asset=path.name):
-                    self.assertIn(f"docs/assets/readme/{path.name}", used, "delete assets the README no longer shows")
-
-    def test_generated_svgs_match_the_committed_files(self):
-        for lang, suffix in ASSETS.LANGS.items():
-            for theme in ASSETS.THEMES:
-                with self.subTest(lang=lang, theme=theme):
-                    actual = ASSETS.banner(theme, lang)
-                    committed = README_ASSETS / f"banner-{theme}{suffix}.svg"
-                    self.assertEqual(actual, committed.read_text(encoding="utf-8"), "regenerate the README SVG assets")
-                    root = ET.fromstring(actual)
-                    self.assertEqual(lang, root.attrib["lang"])
-                    text = " ".join("".join(node.itertext()) for tag in ("title", "text")
-                                    for node in root.iter(SVG + tag))
-                    if lang == "en":
-                        self.assertNotRegex(text, r"[一-鿿]")
-                    else:
-                        self.assertRegex(text, r"[一-鿿]")
-        for name, kind, product in ASSETS.BADGES:
-            with self.subTest(badge=name):
-                committed = README_ASSETS / f"badge-{name}.svg"
-                self.assertEqual(ASSETS.badge(kind, product), committed.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

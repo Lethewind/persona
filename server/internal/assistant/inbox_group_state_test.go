@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/settings/timezone"
@@ -231,7 +232,7 @@ func TestInboxGroupStateRepliedOnceAfterChainEviction(t *testing.T) {
 	requireInboxGroupStateChange(t, rest, changed, h.Service.inbox.inboxRef(it))
 	requireInboxGroupStatePending(t, it, prompts.NoteSelfReplied, "2026-11-13 06:30")
 	h.Service.deliverPending(ctx)
-	if _, _, err := h.Service.suggest(ctx, "session-1", suggestIn{Recap: "Synthetic recap after the source reply", ProcessingTurn: inboxTestProcessingTurn(h, "session-1")}); err != nil {
+	if _, _, err := h.Service.suggest(ctx, "session-1", assist.SuggestIn{Recap: "Synthetic recap after the source reply", ProcessingTurn: inboxTestProcessingTurn(h, "session-1")}); err != nil {
 		t.Fatal(err)
 	}
 	if notes := notesOf(h.f, "session-1"); len(notes) != 1 {

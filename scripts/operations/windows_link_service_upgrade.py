@@ -537,9 +537,12 @@ def perform_upgrade(
 
     # 1. Validate target and candidate binaries before touching any service state.
     old_info = inspect_pe(target_exe, expected_arch=expected_arch)
-    if old_info.subsystem != PE_SUBSYSTEM_GUI:
+    if old_info.subsystem != PE_SUBSYSTEM_GUI and not (
+        convert_gui and old_info.subsystem == PE_SUBSYSTEM_CONSOLE
+    ):
         raise UpgradeError(
             f"Current target {target_exe} is not a GUI-subsystem service executable (subsystem={old_info.subsystem})"
+            + ("; pass --convert-gui to repair a console-subsystem copy" if convert_gui else "")
         )
     cand_info = inspect_pe(candidate_exe, expected_arch=expected_arch or old_info.arch)
     if cand_info.subsystem != PE_SUBSYSTEM_GUI and not (convert_gui and cand_info.subsystem == PE_SUBSYSTEM_CONSOLE):
@@ -574,12 +577,14 @@ def perform_upgrade(
     report.steps.append(f"backed up existing executable to {backup_path} (verified sha256={backup_sha[:12]})")
 
     install_source = candidate_exe
-    if cand_info.subsystem == PE_SUBSYSTEM_CONSOLE and convert_gui:
+    if convert_gui and cand_info.subsystem == PE_SUBSYSTEM_CONSOLE:
         staged_gui = backup_dir / f"persona-link-service.{stamp}.candidate-gui.exe"
         gui_info = convert_console_to_gui_pe(candidate_exe, staged_gui)
         install_source = staged_gui
         report.candidate_sha256 = gui_info.sha256
         report.steps.append(f"converted console candidate to GUI subsystem (sha256={gui_info.sha256[:12]})")
+    elif convert_gui and old_info.subsystem == PE_SUBSYSTEM_CONSOLE:
+        report.steps.append("target was a console-subsystem service copy; backed it up before GUI repair")
 
     journal_data: dict[str, Any] = {
         "schema": 1,

@@ -237,12 +237,14 @@
   }
 }
 
-/* Fullscreen Figma-style zero-scroll side-by-side shell
- * z-index 45 sits cleanly above Settings v2 (z-10) while remaining BELOW portaled Menu (z-50) and FloatBar (z-130). */
+/* Fullscreen Figma-style zero-scroll side-by-side shell.
+ * Layer 39 (docs/design/DESIGN_SYSTEM.md 2.6, "Web layers"): above the page, Settings v2 (z-10), the sidebar drawer and
+ * side panel (z-30), and below every modal layer: a Dialog or an extension sheet opened from the workbench (z-40), a
+ * portaled Menu (z-50) and the FloatBar (z-130). At 45 it covered the dialogs it opened. */
 .uil-root[data-uil-fullscreen="true"] {
   position: fixed;
   inset: 0;
-  z-index: 45;
+  z-index: 39;
   width: 100vw;
   height: 100dvh;
   overflow: hidden;

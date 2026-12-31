@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -57,10 +58,10 @@ func (n *Node) claudeCommandLine(spec claudeLaunch, args string, q func(string) 
 			launcher = "& " + q(n.bin) + " launch " + q(spec.Launcher)
 		}
 		if spec.ConfigDir != "" {
-			launcher = commandInProfile(launcher, spec.ConfigDir, q)
+			launcher = nodeassistant.CommandInProfile(launcher, spec.ConfigDir, q)
 		}
 	case spec.ConfigDir != "":
-		launcher = n.launcherCommandIn(spec.Launcher, spec.ConfigDir, q)
+		launcher = n.profiles().LauncherCommand(spec.Launcher, spec.ConfigDir, q)
 	default:
 		launcher = n.launcherCommandQ(spec.Launcher, q)
 	}
@@ -464,7 +465,7 @@ func (n *Node) backfillResume(agents []host.Agent) {
 // claudeDrift is the profile a running Claude's transcript is in and the directory to resume it from, "" for neither.
 func (n *Node) claudeDrift(u herdr.Unreported) (configDir, resumeCwd string) {
 	spec, _ := u.Launch()
-	return claude.DriftResumeInfo(n.claudeTranscript(spec.ID, true), n.home, spec.Launcher, spec.Cwd, u.Cwd(), n.isAssistantSession(spec.ID), n.transcriptMeta, n.claudePinsOtherProfile, nodeassistant.W122GuestClaudeProjectName, sameScopePath)
+	return claude.DriftResumeInfo(n.claudeTranscript(spec.ID, true), n.home, spec.Launcher, spec.Cwd, u.Cwd(), n.isAssistantSession(spec.ID), n.transcriptMeta, n.claudePinsOtherProfile, sessionassistant.ClaudeProjectName, nodeassistant.SameScopePath)
 }
 
 // resolveClaudeResume makes the settings a running Claude's resume command needs, as its start would now. On an error
@@ -488,7 +489,7 @@ func (n *Node) resolveClaudeResume(ctx context.Context, u herdr.Unreported, spec
 	spec.Model, spec.Plugins = n.claudeModelArg(st.Launcher, st.Model), n.claudeLoadsPlugins(ctx) && !st.Visitor
 	if spec.Visitor {
 		spec.Mode, spec.PlanThen, spec.MCPPolicy = proto.ModeDefault, "", mcpcatalog.VisitorPolicy()
-		if spec.Settings, err = n.visitorSettingsFile(spec.ID, st.Cwd, spec.ConfigDir, spec.Settings, spec.Hooks == ""); err != nil {
+		if spec.Settings, err = n.isolatedSettingsFile(spec.ID, st.Cwd, spec.ConfigDir, spec.Settings, spec.Hooks == "", true); err != nil {
 			return spec, fmt.Errorf("visitor settings could not be prepared for %s: %w", spec.ID, err)
 		}
 	} else if spec.Settings, spec.AdditionalDirs, err = n.localWorkspace().ApplySpaceClaudeLaunch(ctx, localWorkspaceHost{n: n}, spaceLaunchSettings(n), st.Launcher, st.Cwd, spec.Settings, nil); err != nil {

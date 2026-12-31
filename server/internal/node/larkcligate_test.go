@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -229,7 +230,7 @@ func TestAssistantLarkEnvWrapperCleanup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n := &Node{dir: t.TempDir()}
 			n.setPolicy(proto.AssistantLark{CLI: tc.cli}, time.Now())
-			cwd := n.assistantDirOf(".persona/assistant")
+			cwd := assistantguest.AssistantDirOf(n.dir, n.home, ".persona/assistant")
 			path := filepath.Join(n.assistantBin(cwd), "lark-cli")
 			writeFile(t, path, tc.content)
 			_, release := n.assistantLarkEnv(cwd, "")

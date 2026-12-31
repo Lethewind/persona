@@ -499,6 +499,59 @@ func TestExtensionSourceRowsAreNotMerged(t *testing.T) {
 	}
 }
 
+func TestExtensionSourceKeepsSampleTimesUntilRecovery(t *testing.T) {
+	now := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
+	answer := func(at time.Time, first, second int) json.RawMessage {
+		// The first seat reports its own sample time. The second uses the poll time.
+		return json.RawMessage(fmt.Sprintf(`{"accounts":[
+			{"provider":"claude","name":"First","sampled_at":%q,"windows":[
+				{"label":"5h","group":"seat","used_percent":%d},
+				{"label":"7d","group":"seat","used_percent":15}]},
+			{"provider":"claude","name":"Second","windows":[
+				{"label":"5h","group":"pool","used_percent":%d}]}]}`,
+			at.Add(-time.Minute).Format(time.RFC3339), first, second))
+	}
+	var g usageGateways
+	raw := answer(now, 20, 40)
+	g.fetchExtension = func(context.Context, string, string) (json.RawMessage, error) {
+		return raw, nil
+	}
+	g.init(UsageConfig{Sources: []UsageSourceConfig{{ID: "s1", Name: "Pool", Type: "extension", Extension: "example-usage", Launcher: "pool"}}}, func() {}, func(string, ...any) {})
+	check := func(at, lastGood time.Time, first, second float64, problem string) {
+		t.Helper()
+		g.pollDue(context.Background(), at)
+		rows := mergeUsageAccounts(g.accounts(at), at)
+		if len(rows) != 2 || rows[0].Name != "First" || rows[1].Name != "Second" {
+			t.Fatalf("seats at %v: %+v", at, rows)
+		}
+		a, b := rows[0].Windows, rows[1].Windows
+		if len(a) != 2 || a[0].Group != "seat" || a[0].UsedPercent != first || a[1].Group != "seat" || a[1].UsedPercent != 15 ||
+			len(b) != 1 || b[0].Group != "pool" || b[0].UsedPercent != second {
+			t.Fatalf("grouped windows at %v: %+v, %+v", at, a, b)
+		}
+		for i, sampled := range []time.Time{lastGood.Add(-time.Minute), lastGood} {
+			row := rows[i]
+			if row.Stale != (problem != "") || row.Problem != problem {
+				t.Fatalf("%s at %v: stale=%v problem=%q, want problem %q", row.Name, at, row.Stale, row.Problem, problem)
+			}
+			expiry := sampled.Add(usageGatewayStaleAfter)
+			if !row.SampledAt.Equal(sampled) || row.StaleAt == nil || !row.StaleAt.Equal(expiry) {
+				t.Fatalf("%s at %v: sampled_at=%v stale_at=%v, want %v and %v", row.Name, at, row.SampledAt, row.StaleAt, sampled, expiry)
+			}
+		}
+	}
+
+	check(now, now, 20, 40, "")
+	raw = json.RawMessage(`{"accounts":"invalid"}`)
+	check(now.Add(6*time.Minute), now, 20, 40, "failed")
+	if st := g.status("s1"); st.Error != usagesource.CodeBadResponse {
+		t.Fatalf("malformed response: %+v", st)
+	}
+	recovered := now.Add(12 * time.Minute)
+	raw = answer(recovered, 30, 50)
+	check(recovered, recovered, 30, 50, "")
+}
+
 func TestExtensionSourceAccountIDsSurviveReordering(t *testing.T) {
 	now := time.Now()
 	var g usageGateways

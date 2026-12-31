@@ -6,11 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"strings"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
@@ -18,7 +13,12 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
 )
 
 func newMemConvSwitchTerminalStore(base *memStore) *memConvSwitchTerminalStore {
@@ -62,7 +62,7 @@ func newConvSwitchTerminalFixture(t *testing.T) (*Service, *fakeHub, *memConvSwi
 		if p["launcher"] == "sub" || p["launcher"] == "claude" {
 			engine = "claude"
 		}
-		return segmentTarget{Registered: true, Engine: engine, SupervisionPolicy: true, Prepare: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: engine, SupervisionPolicy: true, Prepare: true}, nil
 	})
 	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
 		toSeq := 1
@@ -275,7 +275,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 	setupPreparing := func(t *testing.T, opID string, clear bool) (*Service, *fakeHub, *memConvSwitchTerminalStore, *db.LogicalConversation) {
 		t.Helper()
 		s, f, st := newConvSwitchTerminalFixture(t)
-		request := logicalSwitchRequest{
+		request := convswitch.LogicalSwitchRequest{
 			OperationID:   opID,
 			ExpectedEpoch: 1,
 			MachineID:     "server",
@@ -312,7 +312,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 		setSettings(t, s, func(cfg *Settings) { cfg.Leaders = []string{"fresh-chat"} })
 		base := st.Store.(*memStore)
 		base.FailKey(guestsKey, errors.New("guest registry unavailable"))
-		err := s.advanceLogicalSwitch(context.Background(), st, c, nil)
+		err := s.logicalHistory().AdvanceLogicalSwitch(context.Background(), st, c, nil)
 		if err == nil || !strings.Contains(err.Error(), "guest registry unavailable") {
 			t.Fatalf("expected supervisionInstructions policy error, got %v", err)
 		}
@@ -325,7 +325,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 				t.Fatalf("%s expected 1 rejected notice, got %q", conv, notices)
 			}
 		}
-		s.logicalSwitchRejectedNotice(context.Background(), c, st.switches["op-policy-err"], "preparation unavailable")
+		s.logicalHistory().LogicalSwitchRejectedNotice(context.Background(), c, st.switches["op-policy-err"], "preparation unavailable")
 		for _, conv := range []string{"main-chat", "fresh-chat"} {
 			if got := st.rejectedNotices(conv); len(got) != 1 {
 				t.Fatalf("%s duplicate rejected notice written: %q", conv, got)
@@ -342,7 +342,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 			}
 		}
 		f.mu.Unlock()
-		err := s.advanceLogicalSwitch(context.Background(), st, c, nil)
+		err := s.logicalHistory().AdvanceLogicalSwitch(context.Background(), st, c, nil)
 		if err == nil || !strings.Contains(err.Error(), "has no directory") {
 			t.Fatalf("expected prepareSpace error, got %v", err)
 		}
@@ -356,7 +356,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 			}
 		}
 		// Re-calling logicalSwitchRejectedNotice must stay idempotent via appendFeedOnce.
-		s.logicalSwitchRejectedNotice(context.Background(), c, st.switches["op-space-err"], "preparation unavailable")
+		s.logicalHistory().LogicalSwitchRejectedNotice(context.Background(), c, st.switches["op-space-err"], "preparation unavailable")
 		for _, conv := range []string{"main-chat", "fresh-chat"} {
 			if got := st.rejectedNotices(conv); len(got) != 1 {
 				t.Fatalf("%s duplicate rejected notice written: %q", conv, got)
@@ -371,7 +371,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 		f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
 			return nil, apierr.ErrOffline
 		})
-		mustDo(t, s.advanceLogicalSwitch(t.Context(), st, c, nil))
+		mustDo(t, s.logicalHistory().AdvanceLogicalSwitch(t.Context(), st, c, nil))
 		if op := st.switches["op-prepare-refused"]; op.Phase != "rejected" || op.Error != "preparation refused" {
 			t.Fatalf("unexpected switch state: %+v", op)
 		}
@@ -382,7 +382,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 			}
 		}
 		// Idempotency check.
-		s.logicalSwitchRejectedNotice(context.Background(), c, st.switches["op-prepare-refused"], "preparation refused")
+		s.logicalHistory().LogicalSwitchRejectedNotice(context.Background(), c, st.switches["op-prepare-refused"], "preparation refused")
 		for _, conv := range []string{"main-chat", "fresh-chat"} {
 			if got := st.rejectedNotices(conv); len(got) != 1 {
 				t.Fatalf("%s duplicate rejected notice: %q", conv, got)
@@ -396,7 +396,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 		f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
 			return nil, apierr.ErrOffline
 		})
-		if err := s.advanceLogicalSwitch(context.Background(), st, c, nil); !errors.Is(err, db.ErrConversationEpoch) {
+		if err := s.logicalHistory().AdvanceLogicalSwitch(context.Background(), st, c, nil); !errors.Is(err, db.ErrConversationEpoch) {
 			t.Fatalf("expected ErrConversationEpoch, got %v", err)
 		}
 		for _, conv := range []string{"main-chat", "fresh-chat"} {
@@ -412,7 +412,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 		f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
 			return nil, apierr.ErrOffline
 		})
-		if err := s.advanceLogicalSwitch(context.Background(), st, c, clear); err != nil {
+		if err := s.logicalHistory().AdvanceLogicalSwitch(context.Background(), st, c, clear); err != nil {
 			t.Fatalf("direction clear prepare refusal: %v", err)
 		}
 		for _, conv := range []string{"main-chat", "fresh-chat"} {
@@ -424,7 +424,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 
 	t.Run("line 1267 terminal first-turn rejection posts idempotent notice naming source launcher", func(t *testing.T) {
 		s, f, st, _ := setupPreparing(t, "op-first-turn-rejected", false)
-		reqPayload, _ := json.Marshal(logicalSwitchRequest{
+		reqPayload, _ := json.Marshal(convswitch.LogicalSwitchRequest{
 			OperationID:   "op-first-turn-rejected",
 			ExpectedEpoch: 1,
 			MachineID:     "server",
@@ -469,7 +469,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.drainLogicalInput(context.Background(), st, snap); !errors.Is(err, apierr.ErrOffline) {
+		if err := s.logicalHistory().DrainLogicalInput(context.Background(), st, snap); !errors.Is(err, apierr.ErrOffline) {
 			t.Fatalf("expected ErrOffline from first-turn send, got %v", err)
 		}
 		for _, conv := range []string{"main-chat", "fresh-chat"} {
@@ -478,7 +478,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 				t.Fatalf("%s expected 1 first-turn rejected notice naming source & target, got %q", conv, notices)
 			}
 		}
-		s.logicalSwitchRejectedNotice(context.Background(), c, op, "retry")
+		s.logicalHistory().LogicalSwitchRejectedNotice(context.Background(), c, op, "retry")
 		for _, conv := range []string{"main-chat", "fresh-chat"} {
 			if got := st.rejectedNotices(conv); len(got) != 1 {
 				t.Fatalf("%s duplicate notice after retry: %q", conv, got)
@@ -488,7 +488,7 @@ func TestLogicalSwitchNonTimeoutRejectedNoticesAreIdempotent(t *testing.T) {
 
 	t.Run("reconcileLogicalInput rejected receipt posts idempotent notice", func(t *testing.T) {
 		s, f, st, _ := setupPreparing(t, "op-receipt-rejected", false)
-		reqPayload, _ := json.Marshal(logicalSwitchRequest{
+		reqPayload, _ := json.Marshal(convswitch.LogicalSwitchRequest{
 			OperationID:   "op-receipt-rejected",
 			ExpectedEpoch: 1,
 			MachineID:     "server",

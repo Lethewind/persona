@@ -27,5 +27,6 @@
   "open_in_app": "そのコンピューターのアプリ内ブラウザーで開く",
   "open_in_app_hint": "{machine} の Persona 管理のブラウザーでページを表示します。",
   "open_in_app_unavailable": "アプリ内ブラウザーを使うには {machine} の Persona を更新してください。",
+  "open_in_app_tunnel_hint": "このデスクトップでは、可能な場合は {machine} へのローカルループバックトンネルをブラウザーで開き、それ以外はアプリ内ブラウザーで表示します。",
   "node_offline": "{machine} はオフラインです。オンラインに戻してから再試行してください。"
 }

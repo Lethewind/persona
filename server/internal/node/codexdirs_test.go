@@ -5,6 +5,8 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"io"
 	"log"
 	"os"
@@ -423,9 +425,9 @@ func TestPruneStaleCodexHomesClosesRemoteAndClearsState(t *testing.T) {
 	id := "c0de-thread"
 	r.threads[id] = codexSource{home: missing}
 	r.lastRows = map[string]proto.Session{id: {}}
-	r.appThreadsGen = map[string]codexAppThreadsCursor{missing: {}}
+	r.appThreadsGen = map[string]appdb.Cursor{missing: {}}
 	r.rolloutSnaps = map[string]*rolloutSnapshot{missing: {}}
-	r.index.homes = map[string]*codexHomeScan{missing: {}}
+	r.index = codexhome.NewHomeIndex(0, 0, 0)
 	_, _, _, _ = codexNativeQueueCache.ReadDB(missing, filepath.Join(missing, "queue_1.sqlite"), time.Minute,
 		func(string) string { return "stamp" }, func(context.Context, string, string, any) error { return nil })
 	t.Cleanup(func() { codexNativeQueueCache.Delete(missing) })
@@ -440,7 +442,9 @@ func TestPruneStaleCodexHomesClosesRemoteAndClearsState(t *testing.T) {
 	testhome.RequireNoMapKey(t, r.appThreadsGen, missing)
 	testhome.RequireNoMapKey(t, r.rolloutSnaps, missing)
 	testhome.RequireNoMapKey(t, r.autoHomes, missing)
-	testhome.RequireNoMapKey(t, r.index.homes, missing)
+	if r.index.KnownAbsent(missing) {
+		t.Fatal("removed home still has fresh absent state")
+	}
 	testhome.RequireNotContains(t, r.foundHomes, missing)
 	if len(r.config.Joined)+len(r.config.Homes)+len(r.config.Servers) != 0 || codexNativeQueueCache.Has(missing) {
 		t.Fatal("inventory, joins or native queue cache still contain the pruned home")

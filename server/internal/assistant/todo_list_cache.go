@@ -64,7 +64,10 @@ func (s *Service) serveCachedTodoList(w http.ResponseWriter, r *http.Request, ke
 	key.language = i18n.From(r.Context())
 	cache := &s.todoListResponses
 	source := s.todoListSource(r.Context())
-	source.Serve(w, r, r.Header.Get(RoleHeader), !key.paged, cache.replies.Stats(), s.logf,
+	source.ServeWithPeek(w, r, r.Header.Get(RoleHeader), !key.paged, cache.replies.Stats(), s.logf,
+		func() *todolist.Reply {
+			return cache.replies.Peek(key)
+		},
 		func(ctx context.Context) (*todolist.Reply, func(*todolist.Reply)) {
 			return cache.replies.Begin(ctx, key)
 		}, build)

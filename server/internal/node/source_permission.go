@@ -108,7 +108,7 @@ type workerWitness interface {
 }
 
 func (c agyCLI) workerMode(h *runtimeConn, session string) (acknowledged, asked string, inbox, ok bool) {
-	guest, _, _, _, _ := c.n.guestSessionInfo(session, "")
+	guest, _, _, _, _ := c.n.guests(nil).Resolve(session, "")
 	ack := c.n.runtimeModeAckOf(session)
 	return ack.Mode(), c.n.runtimePermissionMode(h, session), c.n.assistantOrigin(session) == originInbox, !guest && ack.By(h)
 }

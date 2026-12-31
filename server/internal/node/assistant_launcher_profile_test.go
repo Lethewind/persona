@@ -4,6 +4,7 @@ package node
 
 import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 
 	"context"
 	"errors"
@@ -79,10 +80,10 @@ func TestAssistantLauncherProfileSwitchBoundaries(t *testing.T) {
 	private := filepath.Join(n.dir, "profiles", "gateway")
 	writeProfileTranscript(t, private, cwd, id)
 	putSessionState(t, n, id, map[string]any{"launcher": "gateway", "cwd": cwd, "config_dir": private})
-	if got, err := n.assistantProfileSelection(context.Background(), id, "gateway", "", true); err != nil || got != private {
+	if got, err := n.selectProfile(context.Background(), id, "gateway", "", true); err != nil || got != private {
 		t.Fatalf("same launcher: %q %v", got, err)
 	}
-	if _, err := n.assistantProfileSelection(context.Background(), id, "claude", "default", true); err == nil {
+	if _, err := n.selectProfile(context.Background(), id, "claude", "default", true); err == nil {
 		t.Fatal("explicit directory bypassed profile ownership")
 	}
 	ageTranscript(t, private, id)
@@ -91,7 +92,7 @@ func TestAssistantLauncherProfileSwitchBoundaries(t *testing.T) {
 	n.localTranscripts.Paths().ForgetFresh(id)
 	n.localTranscripts.Paths().Delete(id)
 	n.mu.Unlock()
-	if got, err := n.assistantProfileSelection(context.Background(), id, "claude", "", true); err != nil || got != "default" {
+	if got, err := n.selectProfile(context.Background(), id, "claude", "", true); err != nil || got != "default" {
 		t.Fatalf("moved transcript: %q %v", got, err)
 	}
 }
@@ -110,7 +111,7 @@ func TestAssistantLauncherProfileOwnershipWithoutCurrentLauncher(t *testing.T) {
 			writeProfileTranscript(t, profile, cwd, id)
 			putSessionState(t, n, id, map[string]any{"launcher": recorded, "cwd": cwd, "config_dir": profile})
 			for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-				_, err := n.assistantProfileSelection(i18n.With(context.Background(), lang), id, "claude", "", true)
+				_, err := n.selectProfile(i18n.With(context.Background(), lang), id, "claude", "", true)
 				var message *rpc.Error
 				if !errors.As(err, &message) || message.Code != "assistant_launcher_profile_switch" || message.Message != i18n.T(lang, "rpc-errors.assistant_launcher_profile_switch") {
 					t.Fatalf("locale %s: got %v, want localized profile refusal", lang, err)
@@ -145,11 +146,11 @@ func TestAssistantLauncherSwitchAllowsSameProtocolManagedAPIKeyChannels(t *testi
 	putSessionState(t, n, id, map[string]any{"launcher": "gw-a", "cwd": cwd, "config_dir": profileA, "model": "claude-sonnet-5-5"})
 
 	// Same-protocol managed API-key -> managed API-key reuses gw-a's configDir so --resume finds the transcript.
-	got, err := n.assistantProfileSelection(context.Background(), id, "gw-b", "", true)
+	got, err := n.selectProfile(context.Background(), id, "gw-b", "", true)
 	if err != nil {
 		t.Fatalf("gw-a -> gw-b profile selection failed: %v", err)
 	}
-	if !sameScopePath(got, profileA) {
+	if !nodeassistant.SameScopePath(got, profileA) {
 		t.Fatalf("configDir = %q, want original transcript profile %q", got, profileA)
 	}
 
@@ -161,13 +162,13 @@ func TestAssistantLauncherSwitchAllowsSameProtocolManagedAPIKeyChannels(t *testi
 		t.Fatalf("assistant.send across same-protocol managed API-key channels failed: %v", err)
 	}
 	f.idle(t, id)
-	if st, ok := recordtest.Get(n.state, id); !ok || st.Launcher != "gw-b" || !sameScopePath(st.ConfigDir, profileA) {
+	if st, ok := recordtest.Get(n.state, id); !ok || st.Launcher != "gw-b" || !nodeassistant.SameScopePath(st.ConfigDir, profileA) {
 		t.Fatalf("state after cross-channel resume = %+v (want launcher=gw-b, config_dir=%q)", st, profileA)
 	}
 
 	// Isolation boundaries still refuse non-managed, OAuth-only, and custom-config-dir launchers.
 	for _, target := range []string{"claude", "gw-oauth", "gw-custom-dir"} {
-		_, err := n.assistantProfileSelection(context.Background(), id, target, "", true)
+		_, err := n.selectProfile(context.Background(), id, target, "", true)
 		var message *rpc.Error
 		if !errors.As(err, &message) || message.Code != "assistant_launcher_profile_switch" {
 			t.Fatalf("gw-a -> %s: got %v, want assistant_launcher_profile_switch", target, err)
@@ -178,7 +179,7 @@ func TestAssistantLauncherSwitchAllowsSameProtocolManagedAPIKeyChannels(t *testi
 	if err := os.WriteFile(filepath.Join(profileA, ".credentials.json"), []byte(`{"oauth":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = n.assistantProfileSelection(context.Background(), id, "gw-b", "", true)
+	_, err = n.selectProfile(context.Background(), id, "gw-b", "", true)
 	var message *rpc.Error
 	if !errors.As(err, &message) || message.Code != "assistant_launcher_profile_switch" {
 		t.Fatalf("oauth-tainted profile -> gw-b: got %v, want assistant_launcher_profile_switch", err)

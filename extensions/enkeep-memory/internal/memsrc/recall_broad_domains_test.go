@@ -4,9 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/store"
 )
 
 func TestBroadDomains_AllEightTaskTypesAdmittedByDefault(t *testing.T) {
@@ -841,6 +845,8 @@ func TestRecallSourceReflection_HealthPhraseNeverLeaks(t *testing.T) {
 		case isStr, isStrSlice:
 		case f.Type.Kind() == reflect.Int, f.Type.Kind() == reflect.Bool:
 			continue
+		case f.Name == "SpaceDomains" && f.Type.Kind() == reflect.Map:
+			continue
 		default:
 			t.Fatalf("unsupported RecallSource field %s of type %s: update reflection privacy test and ClassifyRecallSourcePrivacy", f.Name, f.Type)
 		}
@@ -888,5 +894,79 @@ func TestRecallSourceReflection_HealthPhraseNeverLeaks(t *testing.T) {
 	}
 	if checkedFields < 20 {
 		t.Fatalf("reflection test unexpectedly checked too few RecallSource fields: %d", checkedFields)
+	}
+}
+
+func TestHubSpaceDomainResolutionAndOlderHubFallback(t *testing.T) {
+	// 1. ClassifyRecallPrivacy honors Hub-resolved SpaceDomains over slug guessing,
+	// while keeping legacy slug fallback when SpaceDomains omits the space.
+	privacyCases := []struct {
+		name         string
+		space        string
+		spaceDomains map[string]string
+		want         RecallPrivacyClass
+	}{
+		{name: "hub work overrides life-space slug", space: "life-space", spaceDomains: map[string]string{"life-space": WireDomainWork}, want: RecallPrivacyPublicOrWork},
+		{name: "hub work overrides exact life slug", space: "life", spaceDomains: map[string]string{"life": WireDomainWork}, want: RecallPrivacyPublicOrWork},
+		{name: "hub explicit life on neutral slug", space: "team-ops", spaceDomains: map[string]string{"team-ops": WireDomainLife}, want: RecallPrivacyOwnerPrivate},
+		{name: "hub explicit health on neutral slug", space: "clinic-notes", spaceDomains: map[string]string{"clinic-notes": WireDomainHealth}, want: RecallPrivacyBlock},
+		{name: "builtin health always blocks even with work override", space: "health", spaceDomains: map[string]string{"health": WireDomainWork}, want: RecallPrivacyBlock},
+		{name: "older hub omitting domain keeps legacy life-space fallback", space: "life-space", spaceDomains: nil, want: RecallPrivacyOwnerPrivate},
+	}
+	for _, tc := range privacyCases {
+		t.Run("privacy/"+tc.name, func(t *testing.T) {
+			got := ClassifyRecallPrivacy(RecallPrivacyInput{
+				Domain:       WireDomainWork,
+				OriginSpaces: []string{tc.space},
+				SpaceDomains: tc.spaceDomains,
+				Texts:        []string{"quarterly planning checklist"},
+			})
+			if got != tc.want {
+				t.Fatalf("ClassifyRecallPrivacy(%q, %v) = %v, want %v", tc.space, tc.spaceDomains, got, tc.want)
+			}
+		})
+	}
+
+	// 2. HubPageWithContext reflects Hub-resolved SpaceDomains on wire Domain and track tags,
+	// and preserves legacy fallback when SpaceDomains is nil.
+	st := &store.State{Entries: map[string]*entry.Entry{
+		"e-life-slug": {
+			ID: "e-life-slug", Facet: entry.World, Status: entry.Stable,
+			Domain: entry.Work, OriginSpace: "life-space",
+			Text: "Review weekly milestone checklist.", ActiveDays: []string{"2026-12-20"}, Count: 2,
+			Last: "2026-12-20", Updated: "2026-12-20T09:00:00Z",
+		},
+	}}
+	resWork, _, err := HubPageWithContext(t.Context(), st, nil, nil, Params{
+		Contribution: "memory", Limit: 20, Space: "life-space", Domain: WireDomainWork,
+		SpaceDomains: map[string]string{"life-space": WireDomainWork},
+		Views:        NewViewSet(),
+	})
+	if err != nil {
+		t.Fatalf("HubPageWithContext work: %v", err)
+	}
+	if len(resWork.Entries) != 1 || resWork.Entries[0].Domain != WireDomainWork || slices.Contains(resWork.Entries[0].Subjects, TrackLife) {
+		t.Fatalf("Hub work space_domain entries = %+v, want domain=work without track:life", resWork.Entries)
+	}
+	resLife, _, err := HubPageWithContext(t.Context(), st, nil, nil, Params{
+		Contribution: "memory", Limit: 20, Space: "life-space", Domain: WireDomainLife,
+		SpaceDomains: map[string]string{"life-space": WireDomainLife},
+		Views:        NewViewSet(),
+	})
+	if err != nil {
+		t.Fatalf("HubPageWithContext life: %v", err)
+	}
+	if len(resLife.Entries) != 1 || resLife.Entries[0].Domain != WireDomainLife {
+		t.Fatalf("Hub life space_domain entries = %+v, want domain=life", resLife.Entries)
+	}
+	resLegacy, _, err := HubPageWithContext(t.Context(), st, nil, nil, Params{
+		Contribution: "memory", Limit: 20,
+		Views: NewViewSet(),
+	})
+	if err != nil {
+		t.Fatalf("HubPageWithContext legacy: %v", err)
+	}
+	if len(resLegacy.Entries) != 1 || !slices.Contains(resLegacy.Entries[0].Subjects, TrackLife) {
+		t.Fatalf("older hub omitting SpaceDomains entries = %+v, want legacy track:life tag", resLegacy.Entries)
 	}
 }

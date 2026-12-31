@@ -50,6 +50,11 @@
   "message_preview_truncated": "消息正文不完整，无法批准。请重新准备完整内容。",
   "message_preview_missing": "未收到正文，无法批准。",
   "message_preview_subject": "主题",
+  "message_preview_reply": "回复",
   "message_preview_attachments": "附件",
-  "message_preview_no_body": "无正文，仅发送主题和附件。"
+  "message_preview_no_body": "无正文，仅发送主题和附件。",
+  "message_preview_truncated_meta": "预览已截断（{reason}）；全文共 {original} 字。",
+  "message_preview_truncated_meta_unknown_length": "预览已截断（{reason}）；完整长度未知。",
+  "message_preview_truncated_editable": "将发送你修改后的正文。",
+  "message_preview_truncated_reason_unknown": "长度限制"
 }

@@ -109,7 +109,7 @@ func (f *modelFields) acceptPicked(model, effort string) bool {
 func (f *modelFields) confirmEffort(effort string) bool { return setIf(&f.modelEffort, effort, true) }
 
 // resumeFrom keeps, for a resume, what later writers own as the record has it now: a switch to another launcher still
-// waits for the next message (launcher_switch.go), and a newer pick wins.
+// waits for the next message (switchflow/launcher.go), and a newer pick wins.
 func (f *modelFields) resumeFrom(prev modelFields) {
 	f.pendingSwitch, f.pendingHandoff, f.engineHistory = prev.pendingSwitch, prev.pendingHandoff, prev.engineHistory
 	f.pendingModel = prev.pendingModel

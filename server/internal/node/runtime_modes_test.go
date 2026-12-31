@@ -91,7 +91,7 @@ func TestRuntimeSessionModesLauncher(t *testing.T) {
 							t.Errorf("the refusal calls a session that may write a read-only dispatch: %s", re.Data)
 						}
 						after, _ := recordtest.Get(n.state, id)
-						if len(forwarded) != 0 || after.AppMode != before.AppMode || after.AppEffort != before.AppEffort || n.pendingSwitch(id) != nil {
+						if len(forwarded) != 0 || after.AppMode != before.AppMode || after.AppEffort != before.AppEffort || n.switching().Pending(id) != nil {
 							t.Errorf("refusal forwarded %s or changed session settings", forwarded)
 						}
 						return

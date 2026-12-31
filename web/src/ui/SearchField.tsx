@@ -62,7 +62,7 @@ export function SearchField({
         autoFocus={autoFocus}
         placeholder={placeholder}
         aria-label={label ?? placeholder}
-        className={cx("min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-ink-3", size === "sm" ? "text-[12.5px]" : "text-[13px]")}
+        className={cx("min-w-0 flex-1 bg-transparent text-ink outline-none placeholder:text-ink-3", size === "sm" ? "text-label" : "text-meta")}
       />
       {value && <IconButton icon="x" label={t("ui-searchfield.clear")} size={size === "sm" ? 20 : 22} iconSize={size === "sm" ? 11 : 12} onClick={() => onChange("")} />}
     </label>

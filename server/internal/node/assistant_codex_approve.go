@@ -65,11 +65,11 @@ func (g codexApprovals) Mode(id string) string {
 }
 func (g codexApprovals) Title(id, cwd string) string { return g.node().assistantTitle(id, cwd) }
 func (g codexApprovals) WritePolicy(ctx context.Context) (proto.AssistantWriteBoundary, int64, bool) {
-	return g.node().currentWritePolicy(ctx)
+	return g.node().policySnapshot(ctx).Boundary()
 }
 func (g codexApprovals) Bounded(ctx context.Context, id string, launched proto.AssistantWriteBoundary) bool {
 	_, main := g.node().writeBoundaryMain(id)
-	return (main || !launched.IsZero()) && g.node().codexBoundaryApplies(ctx, launched)
+	return (main || !launched.IsZero()) && g.node().writes().CodexApplies(ctx, launched)
 }
 func (g codexApprovals) GateFiles(ctx context.Context, cwd string, ix proto.Interaction, targets []string) (proto.Resolution, bool, bool) {
 	n := g.node()

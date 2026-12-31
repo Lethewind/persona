@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 )
 
@@ -22,10 +23,9 @@ func (n *Node) codexOwnEffort(ctx context.Context, argv, pane []string, cwd stri
 // codexstart core; the node supplies its config, project walk and CLI ports.
 func (n *Node) codexEffortInherited(ctx context.Context, argv, pane []string, cwd, effort string) bool {
 	return codexstart.EffortInherited(ctx, argv, pane, cwd, effort, codexstart.EffortPorts{
-		ConfigPath: n.codexConfigPath,
+		ConfigPath: func() string { return codexhome.ConfigPath(n.codexHome()) },
 		ConfigEffort: func(text string) (string, bool) {
-			v, ok := tomlTopLevel(text)["model_reasoning_effort"].(string)
-			return v, ok
+			return codexhome.TopLevelString(text, "model_reasoning_effort")
 		},
 		NoProjectEffort: n.noProjectEffort,
 		CodexHome:       n.codexHome,

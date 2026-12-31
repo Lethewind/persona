@@ -91,6 +91,25 @@ func TestMeetingManagerFeatureDecls(t *testing.T) {
 	}
 }
 
+func TestChannelProxyPreserveManagerFeatureDecl(t *testing.T) {
+	const feature = CapabilityChannelProxyPreserve
+	if !ManagerOnlyFeature(feature) {
+		t.Fatal("channel proxy preservation must be reserved for the default manager's hello capability")
+	}
+	if got := ManagerFeatures(true, []string{feature}, BeforeDefaultManager); !slices.Equal(got, []string{feature}) {
+		t.Fatalf("live capable manager features = %v, want [%s]", got, feature)
+	}
+	for _, connected := range []bool{false, true} {
+		caps := []string(nil)
+		if connected {
+			caps = []string{"channel_proxy_preserve_unrelated"}
+		}
+		if got := ManagerFeatures(connected, caps, BeforeDefaultManager); slices.Contains(got, feature) {
+			t.Fatalf("connected=%t derived %s without its exact capability: %v", connected, feature, got)
+		}
+	}
+}
+
 // Health rows stay on the after-default anchor and are derived separately from the meeting rows.
 func TestHealthManagerFeatureAnchor(t *testing.T) {
 	caps := []string{CapabilityHealthIntake, CapabilityHealthTell, CapabilityHealthStrength, CapabilityHealthItems}

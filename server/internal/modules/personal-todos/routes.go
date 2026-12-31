@@ -1,19 +1,16 @@
 package personaltodos
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"slices"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -116,11 +113,11 @@ func (s service) list(w http.ResponseWriter, r *http.Request) {
 	dayBucket := listDayBucket(now, loc)
 
 	portRev, hasRev := s.listRevision(ctx)
-	writeRev := s.etags.writeRev()
+	writeRev := s.etags.WriteRev()
 	var baseKey string
 	if hasRev && portRev != "" {
-		baseKey = listBaseKey(scope, portRev, writeRev, dayBucket)
-		if tag, ok := s.etags.match(scope, baseKey, now); ok &&
+		baseKey = reqbody.ListETagBaseKey(scope, portRev, writeRev, dayBucket)
+		if tag, ok := s.etags.Match(scope, baseKey, now); ok &&
 			assistantwire.WeakETagMatches(r.Header.Values("If-None-Match"), tag) {
 			writeNotModified(w, tag)
 			return
@@ -137,9 +134,9 @@ func (s service) list(w http.ResponseWriter, r *http.Request) {
 
 	var tag string
 	if hasRev && portRev != "" {
-		if afterRev, afterOK := s.listRevision(ctx); afterOK && afterRev == portRev && s.etags.writeRev() == writeRev {
+		if afterRev, afterOK := s.listRevision(ctx); afterOK && afterRev == portRev && s.etags.WriteRev() == writeRev {
 			tag = listRevisionETag(baseKey, due.NextBoundary)
-			s.etags.store(scope, baseKey, due.NextBoundary, tag)
+			s.etags.Store(scope, baseKey, due.NextBoundary, tag)
 			if assistantwire.WeakETagMatches(r.Header.Values("If-None-Match"), tag) {
 				writeNotModified(w, tag)
 				return
@@ -147,7 +144,7 @@ func (s service) list(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	raw, err := marshalJSON(result)
+	raw, err := reqbody.MarshalJSONLine(result)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -214,76 +211,23 @@ func (s service) fromSource(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.etags.bumpWrite()
+	s.etags.BumpWrite()
 	writeJSON(w, http.StatusOK, reply)
 }
 
-// singleExtensionHeader mirrors assistantwire.SingleRoleHeader across canonical
-// and non-canonical keys, failing closed on duplicate, empty, comma-joined,
-// whitespace-containing, or control-character values.
-func singleExtensionHeader(r *http.Request) (value string, present, valid bool) {
-	total := 0
-	var raw string
-	for k, vals := range r.Header {
-		if !strings.EqualFold(k, assistantwire.ExtensionHeader) {
-			continue
-		}
-		total += len(vals)
-		if total > 1 {
-			return "", true, false
-		}
-		if len(vals) == 1 {
-			raw = vals[0]
-		}
-	}
-	if total == 0 {
-		return "", false, true
-	}
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", true, false
-	}
-	for _, ch := range trimmed {
-		if ch <= 0x20 || ch == 0x7f || ch == ',' {
-			return "", true, false
-		}
-	}
-	return trimmed, true, true
-}
-
-// sourceScope derives idempotency scope only from the authenticated role and extension identity.
-func sourceScope(r *http.Request) (string, bool) {
-	role, present, valid := assistantwire.SingleRoleHeader(r)
-	if !valid {
-		return "", false
-	}
-	extension, extPresent, extValid := singleExtensionHeader(r)
-	if !extValid {
-		return "", false
-	}
-	if !present || role == "full" {
-		if extPresent {
-			return "", false
-		}
-		return "owner", true
-	}
-	if role != "extension" || !extPresent || extension == "" {
-		return "", false
-	}
-	return "extension:" + extension, true
-}
+func sourceScope(r *http.Request) (string, bool) { return reqbody.SourceScope(r) }
 
 func (s service) edit(w http.ResponseWriter, r *http.Request) {
 	var patch struct {
 		modapi.PersonalTodoEdit
-		Version expectedVersionInput `json:"expected_version"`
+		Version reqbody.ExpectedVersion `json:"expected_version"`
 	}
 	if err := decodeBody(w, r, &patch); err != nil {
 		writeDecodeError(w, err)
 		return
 	}
 	in := patch.PersonalTodoEdit
-	in.ExpectedVersion = patch.Version.value
+	in.ExpectedVersion = patch.Version.Value()
 	ctx := r.Context()
 	if role, _, valid := assistantwire.SingleRoleHeader(r); valid && role == "extension" {
 		ctx = modapi.WithPersonalTodoExtensionScope(ctx)
@@ -298,7 +242,7 @@ func (s service) delegate(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.etags.bumpWrite()
+	s.etags.BumpWrite()
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -329,7 +273,7 @@ func (s service) handoff(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.etags.bumpWrite()
+	s.etags.BumpWrite()
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -338,7 +282,7 @@ func (s service) delete(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.etags.bumpWrite()
+	s.etags.BumpWrite()
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -377,13 +321,13 @@ func (s service) importReminders(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	s.etags.bumpWrite()
+	s.etags.BumpWrite()
 	writeJSON(w, http.StatusOK, res)
 }
 
 func (s service) answerMutation(w http.ResponseWriter, status int, item modapi.PersonalTodo, err error) {
 	if err == nil {
-		s.etags.bumpWrite()
+		s.etags.BumpWrite()
 	}
 	s.answerItem(w, status, item, err)
 }
@@ -416,54 +360,10 @@ func (s service) fail(w http.ResponseWriter, err error) {
 	http.Error(w, http.StatusText(status), status)
 }
 
-type expectedVersionInput struct {
-	value *int64
-	seen  bool
-}
-
-// UnmarshalJSON rejects duplicate keys, explicit null, negative zero, and non-integer values.
-func (v *expectedVersionInput) UnmarshalJSON(raw []byte) error {
-	if v.seen {
-		return modapi.ErrPersonalTodoInvalid
-	}
-	v.seen = true
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || trimmed[0] < '0' || trimmed[0] > '9' {
-		return modapi.ErrPersonalTodoInvalid
-	}
-	version, err := strconv.ParseInt(string(trimmed), 10, 64)
-	if err != nil {
-		return modapi.ErrPersonalTodoInvalid
-	}
-	v.value = &version
-	return nil
-}
-
 func decodeBody(w http.ResponseWriter, r *http.Request, out any) error {
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(out); err != nil {
-		return err
-	}
-	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
-		if err != nil {
-			return err
-		}
-		return modapi.ErrPersonalTodoInvalid
-	}
-	return nil
+	return reqbody.DecodeStrict(w, r, out, 4<<20, modapi.ErrPersonalTodoInvalid)
 }
 
-func writeDecodeError(w http.ResponseWriter, err error) {
-	status := http.StatusBadRequest
-	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-		status = http.StatusRequestEntityTooLarge
-	}
-	http.Error(w, http.StatusText(status), status)
-}
+func writeDecodeError(w http.ResponseWriter, err error) { reqbody.WriteDecodeStatus(w, err) }
 
-func writeJSON(w http.ResponseWriter, status int, out any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(out)
-}
+func writeJSON(w http.ResponseWriter, status int, out any) { reqbody.WriteJSONStatus(w, status, out) }

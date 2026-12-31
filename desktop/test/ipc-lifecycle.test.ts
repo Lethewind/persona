@@ -1303,3 +1303,85 @@ test("desktop:close-request-reply requires foreground hub authorization and life
 
   cleanup();
 });
+
+test("port tunnel IPC validates input, requires the foreground Hub frame, and cleans up on navigation and quit", async (t) => {
+  const { state, installDesktopIPC, DesktopNotifications } = await loadIPCWithStubs(t);
+  const hubUrl = "https://hub.example/";
+  const win = createFakeWindow(hubUrl);
+  const opened: unknown[] = [];
+  const closed: unknown[] = [];
+  const closedIfUnused: unknown[] = [];
+  let closeAllCalls = 0;
+  let foreground = true;
+  const portTunnel = {
+    open: async (value: unknown) => {
+      opened.push(value);
+      return { ok: true as const, localPort: 43210, reused: false };
+    },
+    close: (value: unknown) => { closed.push(value); },
+    closeIfUnused: (value: unknown) => { closedIfUnused.push(value); },
+    closeAll: () => { closeAllCalls += 1; },
+  };
+  const cleanup = installDesktopIPC(win as unknown as BrowserWindow, {
+    ...makeDeps(hubUrl, new DesktopNotifications(() => {})),
+    foreground: () => foreground,
+    portTunnel,
+  });
+
+  assert.deepEqual(await invoke(state, win, "desktop:port-tunnel-open", { machineId: "m1", port: 5173 }), { ok: true, localPort: 43210, reused: false });
+  assert.deepEqual(opened, [{ machineId: "m1", port: 5173 }]);
+  assert.deepEqual(await invoke(state, win, "desktop:port-tunnel-open", { machineId: "m1", port: 0 }), { ok: false, reason: "invalid" });
+  assert.deepEqual(await invoke(state, win, "desktop:port-tunnel-open", { machineId: "m1", port: 5173, url: "https://example.com/secret" }), { ok: false, reason: "invalid" });
+  assert.equal(opened.length, 1);
+
+  const handler = win.webContents.ipc.handlers.get("desktop:port-tunnel-open")!;
+  const other = createFakeWindow(hubUrl);
+  assert.deepEqual(
+    await handler({ sender: other.webContents, senderFrame: other.webContents.mainFrame }, { machineId: "m1", port: 5173 }),
+    { ok: false, reason: "denied" },
+  );
+  assert.deepEqual(
+    await handler({ sender: win.webContents, senderFrame: { url: "https://evil.example/", detached: false } }, { machineId: "m1", port: 5173 }),
+    { ok: false, reason: "denied" },
+  );
+
+  // Background Hub views may not create listeners.
+  foreground = false;
+  assert.deepEqual(await invoke(state, win, "desktop:port-tunnel-open", { machineId: "m1", port: 5173 }), { ok: false, reason: "denied" });
+  foreground = true;
+
+  await invoke(state, win, "desktop:port-tunnel-close", { machineId: "m1", port: 5173 });
+  assert.deepEqual(closed, [{ machineId: "m1", port: 5173 }]);
+  await invoke(state, win, "desktop:port-tunnel-close", { machineId: "m1", port: 0 });
+  await invoke(state, win, "desktop:port-tunnel-close", "bad");
+  assert.equal(closed.length, 1);
+
+  const closeIfUnusedHandler = win.webContents.ipc.handlers.get("desktop:port-tunnel-close-if-unused")!;
+  await invoke(state, win, "desktop:port-tunnel-close-if-unused", { machineId: "m1", port: 5173 });
+  assert.deepEqual(closedIfUnused, [{ machineId: "m1", port: 5173 }]);
+  await invoke(state, win, "desktop:port-tunnel-close-if-unused", { machineId: "m1", port: 0 });
+  await invoke(state, win, "desktop:port-tunnel-close-if-unused", { machineId: "m1", port: 5173, url: "https://example.com/secret" });
+  await invoke(state, win, "desktop:port-tunnel-close-if-unused", "bad");
+  closeIfUnusedHandler({ sender: other.webContents, senderFrame: other.webContents.mainFrame }, { machineId: "m1", port: 5173 });
+  assert.equal(closedIfUnused.length, 1);
+
+  win.webContents.emit("did-start-navigation", { url: `${hubUrl}other`, isMainFrame: true, isSameDocument: false });
+  assert.equal(closeAllCalls, 1, "main-frame navigation must release every tunnel");
+  state.app.emit("before-quit", { defaultPrevented: false });
+  assert.equal(closeAllCalls, 2, "app quit must release every tunnel");
+  await invoke(state, win, "desktop:hub-sign-in-forget", "jd_previous_session_token");
+  assert.equal(closeAllCalls, 3, "forgetting a hub sign-in must release every tunnel");
+  cleanup();
+  assert.equal(win.webContents.ipc.handlers.has("desktop:port-tunnel-open"), false);
+  assert.equal(win.webContents.ipc.handlers.has("desktop:port-tunnel-close"), false);
+  assert.equal(win.webContents.ipc.handlers.has("desktop:port-tunnel-close-if-unused"), false);
+
+  // A shell without the service fails closed as unavailable.
+  const bare = createFakeWindow(hubUrl);
+  const cleanupBare = installDesktopIPC(bare as unknown as BrowserWindow, {
+    ...makeDeps(hubUrl, new DesktopNotifications(() => {})),
+    foreground: () => true,
+  });
+  assert.deepEqual(await invoke(state, bare, "desktop:port-tunnel-open", { machineId: "m1", port: 5173 }), { ok: false, reason: "unavailable" });
+  cleanupBare();
+});

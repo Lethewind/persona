@@ -8,7 +8,7 @@ import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { getState, useStore } from "../../lib/store";
 import type { Machine } from "../../lib/types";
 import { linkRoutingBrowserID, linkRoutingProfileID, type BrowserInfo } from "../../lib/link-routing-wire";
-import { fetchMachineBrowsers, openLinkInAppBrowser, openRemoteLinkDetailed } from "../../lib/link-routing-execution";
+import { desktopPortTunnelAvailable, fetchMachineBrowsers, openLinkInAppOrTunnel, openRemoteLinkDetailed, tunnelPortForURL } from "../../lib/link-routing-execution";
 import { rememberLinkRoutingRule } from "../../lib/link-routing-store";
 import { classifyLinkURL, defaultTargetSelection, isLoopbackLinkURL, type LinkRoutingContext } from "../../lib/link-routing-engine";
 import type { UIPlacementFormFactor } from "../../lib/ui-placements-projection";
@@ -148,6 +148,7 @@ export function LinkRoutingPickerHost(
   const selectedMachine = onlineMachines.find((machine) => machine.id === machineId);
   const selectedMachineOnline = Boolean(selectedMachine);
   const inAppSupported = selectedMachine?.preview_url === true;
+  const tunnelHint = desktopPortTunnelAvailable() && tunnelPortForURL(request.url) !== undefined;
   const canOpen = Boolean(machineId) && selectedMachineOnline && !blocked && onlineMachines.length > 0 && (!inApp || inAppSupported);
 
   const open = async () => {
@@ -165,7 +166,7 @@ export function LinkRoutingPickerHost(
       const allowPrivate = classification === "private" || privateConfirmed;
       if (inApp) {
         if (!inAppSupported) return;
-        openLinkInAppBrowser({
+        await openLinkInAppOrTunnel({
           machineId: target.machineId,
           sourceMachineId: request.context.sourceMachineId || request.context.originMachineId,
           sourceSessionId: request.context.sessionId,
@@ -240,10 +241,10 @@ export function LinkRoutingPickerHost(
           <p className="rounded-md bg-orange/10 px-2.5 py-2 text-meta text-orange">{t("link-routing.private_warning")}</p>
         ) : null}
         {classification === "metadata" ? (
-          <p className="rounded-md bg-danger/10 px-2.5 py-2 text-meta text-danger">{t("link-routing.metadata_blocked")}</p>
+          <p className="rounded-md bg-red-tint px-2.5 py-2 text-meta text-red">{t("link-routing.metadata_blocked")}</p>
         ) : null}
         {classification === "invalid" ? (
-          <p className="rounded-md bg-danger/10 px-2.5 py-2 text-meta text-danger">{t("link-routing.invalid_url")}</p>
+          <p className="rounded-md bg-red-tint px-2.5 py-2 text-meta text-red">{t("link-routing.invalid_url")}</p>
         ) : null}
         {onlineMachines.length === 0 ? (
           <p className="text-meta text-ink-3">{t("link-routing.no_machines")}</p>
@@ -264,7 +265,9 @@ export function LinkRoutingPickerHost(
             {inApp && selectedMachine && !inAppSupported ? (
               <p className="text-xs text-orange">{t("link-routing.open_in_app_unavailable", { machine: selectedMachine.name })}</p>
             ) : inApp ? (
-              <p className="text-xs text-ink-3">{t("link-routing.open_in_app_hint", { machine: selectedMachine?.name ?? "" })}</p>
+              <p className="text-xs text-ink-3">
+                {t(tunnelHint ? "link-routing.open_in_app_tunnel_hint" : "link-routing.open_in_app_hint", { machine: selectedMachine?.name ?? "" })}
+              </p>
             ) : null}
           </div>
         )}

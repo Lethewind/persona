@@ -503,7 +503,7 @@ func (s *Service) relayRows(ctx context.Context, machine string, list []proto.Se
 		if s.keptMessages().HasWaiting(id) || s.logicalHistory().DirectionClearInProgress(ctx, machine, id) || s.isShadowedAssistant(cfg, machine, id) {
 			continue
 		}
-		ev := s.conversationExecutionViewWith(ctx, machine, id, c, false, pendingIx, false)
+		ev := s.logicalHistory().ConversationExecutionViewWith(ctx, machine, id, c, false, pendingIx, false)
 		row.shut, row.yieldSwitch = ev.SuppressDirectSend(), !ev.SwitchBlocked()
 		row.closed = s.refusalClosesRow(machine, c)
 		rows = append(rows, row)

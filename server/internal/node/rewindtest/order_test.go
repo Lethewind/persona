@@ -80,7 +80,7 @@ func TestARewindToTheFirstMessageKeepsWhatWent(t *testing.T) {
 			host := &branchesHost{FakeBase: platformtest.NewBase(t), c: c}
 			went := func() { c.got("the running question", "the one that waits") }
 			late := &readsLate{Devices: c.remote.(managed).d, lost: lost, before: went}
-			_, err := logicalhistory.New(&lateHost{host, late}, nil).Rewind(t.Context(), machine, devicewire.NodeCall{MachineID: machine, Method: assistantwire.DeviceSessionRewind,
+			_, err := logicalhistory.New(&lateHost{host, late}).Rewind(t.Context(), machine, devicewire.NodeCall{MachineID: machine, Method: assistantwire.DeviceSessionRewind,
 				Params: json.RawMessage(`{"session_id":"` + conversation + `","target_item_id":"u1#0","restore":"conversation","reason":"rewind","stop":true}`)})
 			if (err != nil) != lost {
 				t.Fatal(err)
@@ -94,7 +94,7 @@ func TestARewindToTheFirstMessageKeepsWhatWent(t *testing.T) {
 
 			c.restart() // whoever reads it next knows the store and the files
 			c.until("the new conversation", func() bool { return len(c.lines()) == 2 })
-			lh := logicalhistory.New(host, nil)
+			lh := logicalhistory.New(host)
 			params := json.RawMessage(`{"session_id":"` + conversation + `","limit":80}`)
 			page, err := host.PhysicalDevices().CallNode(t.Context(), machine, assistantwire.DeviceSessionItems, params)
 			if err != nil {

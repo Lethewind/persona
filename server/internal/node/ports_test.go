@@ -138,7 +138,7 @@ func TestAForwardToAGonePortAsksForAListing(t *testing.T) {
 	})
 	t.Cleanup(restore)
 	n := &Node{}
-	dialer := machineops.NewPortDialer(&n.ports, nil, nil, nil, nil, nil)
+	dialer := machineops.NewPortDialer(&n.ports, nil, nil, nil, nil, nil, nil)
 	_, err := dialer.Dial(context.Background(), json.RawMessage(`{"id":"st1","port":3000}`))
 	var re *rpc.Error
 	if !errors.As(err, &re) || re.Code != "port_gone" {

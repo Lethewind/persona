@@ -37,7 +37,7 @@ func (s *Service) HiddenAgentDirsChanged(machine string) {
 	s.snapshotStale()
 	s.sessionsChanged(machine)
 	s.refreshPendingCards()
-	s.boardChanged()
+	s.todosChanged(context.Background()) // the board too: a saved run title goes by the rules, also of a task that is done and reads no list
 }
 
 // Active supervised tasks stay visible: hiding ambient activity must never sever

@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/toolnodewait"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -15,6 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
+	"slices"
+	"time"
 )
 
 func CheckReservedWebBundleSessions(ids ...string) error {
@@ -56,19 +55,19 @@ func (s *Component) Tool(ctx context.Context, call assistantwire.ToolCall) proto
 	if extwire.IsWebBundleReviewSession(call.SessionID) {
 		return proto.TextResult(i18n.T(s.host.Lang(ctx), "web-bundle.restricted_session"), true)
 	}
-	ctx = toolnodewait.AsToolCall(s.w.ModuleRuntime().Capture(ctx)) // a model waits on it: its node calls are bounded
+	ctx = toolnodewait.AsToolCall(s.devices.ModuleRuntime().Capture(ctx)) // a model waits on it: its node calls are bounded
 	if caller, ok := ctx.Value(LogicalAuthenticatedKey{}).(LogicalAuthenticated); ok && caller.Machine == call.MachineID && caller.Session == call.SessionID {
 		if caller.Current() {
-			return s.w.Tool(ctx, call)
+			return s.devices.Tool(ctx, call)
 		}
 		call.MachineID, call.SessionID = caller.PhysicalMachine, caller.PhysicalSession
 	}
-	machine, session, c, err := s.w.LogicalCaller(ctx, call.MachineID, call.SessionID)
+	machine, session, c, err := s.devices.LogicalCaller(ctx, call.MachineID, call.SessionID)
 	if err != nil {
 		return proto.TextResult(err.Error(), true)
 	}
 	if c == nil {
-		return s.w.Tool(ctx, call)
+		return s.devices.Tool(ctx, call)
 	}
 	st := s.host.Store().(LogicalConversationStore)
 	current, err := CheckLogicalEpoch(ctx, st, machine, session, c.Epoch)
@@ -76,7 +75,7 @@ func (s *Component) Tool(ctx context.Context, call assistantwire.ToolCall) proto
 		return proto.TextResult(err.Error(), true)
 	}
 	active, ok := current.Active()
-	if !ok || !s.w.PhysicalSameMachine(active.MachineID, call.MachineID) || active.SessionID != call.SessionID {
+	if !ok || !s.devices.PhysicalSameMachine(active.MachineID, call.MachineID) || active.SessionID != call.SessionID {
 		return proto.TextResult(s.host.Refusal(ctx, "retired").Error(), true)
 	}
 	// No transaction stays open while the tool runs: its node calls take their own leases at the boundary.
@@ -84,7 +83,7 @@ func (s *Component) Tool(ctx context.Context, call assistantwire.ToolCall) proto
 	defer close(live)
 	verified := LogicalAuthenticated{machine, session, call.MachineID, call.SessionID, current.Epoch, live}
 	call.MachineID, call.SessionID = machine, session
-	return s.w.Tool(context.WithValue(ctx, LogicalAuthenticatedKey{}, verified), call)
+	return s.devices.Tool(context.WithValue(ctx, LogicalAuthenticatedKey{}, verified), call)
 }
 
 type LogicalNodeHandler func(context.Context, string, string, json.RawMessage) (any, bool, error)
@@ -110,7 +109,7 @@ func (s *Component) LogicalNodeRequest(ctx context.Context, machine, method stri
 	if session == "" {
 		return next(ctx, machine, method, raw)
 	}
-	rootMachine, rootSession, c, err := s.w.LogicalCaller(ctx, machine, session)
+	rootMachine, rootSession, c, err := s.devices.LogicalCaller(ctx, machine, session)
 	if err != nil {
 		return nil, true, err
 	}
@@ -150,7 +149,7 @@ func (s *Component) LogicalNodeRequest(ctx context.Context, machine, method stri
 				verified := LogicalAuthenticated{rootMachine, rootSession, machine, session, current.Epoch, live}
 				authorized := context.WithValue(ctx, LogicalAuthenticatedKey{}, verified)
 				if method == "assistant.context" && current.ClearFloorSeq != nil {
-					if seat, _ := s.w.ActiveSupervisor(ctx, rootSession); !seat.IsSpace() {
+					if seat, _ := s.supervision.ActiveSupervisor(ctx, rootSession); !seat.IsSpace() {
 						authorized, err = s.directionClearContext(authorized, st, current)
 					}
 				}
@@ -186,14 +185,14 @@ func (c *Component) LogicalInteractionStillPending(id string, out any) bool {
 	if id == "" {
 		return false
 	}
-	return c.w.FleetInteractionLive(id)
+	return c.supervision.FleetInteractionLive(id)
 }
 
 // LogicalSegmentCurrent refuses unless (machine, session) is still c's active segment and, when switching matters,
 // no switch is under way.
 func (s *Component) LogicalSegmentCurrent(ctx context.Context, c *db.LogicalConversation, machine, session string, noSwitch bool) error {
 	active, ok := c.Active()
-	if !ok || !s.w.PhysicalSameMachine(active.MachineID, machine) || active.SessionID != session {
+	if !ok || !s.devices.PhysicalSameMachine(active.MachineID, machine) || active.SessionID != session {
 		return s.host.Refusal(ctx, "retired")
 	}
 	if noSwitch && c.Switch != nil && c.Switch.Phase != "active" {
@@ -209,7 +208,7 @@ func (c *Component) logicalProjectNodeRequest(ctx context.Context, current *db.L
 		return err
 	}
 	if method == "interaction.create" {
-		if err := c.w.ReservedCardError(*ix); err != nil {
+		if err := c.supervision.ReservedCardError(*ix); err != nil {
 			return err
 		}
 		if current.Switch != nil && current.Switch.Phase != "active" {
@@ -293,12 +292,12 @@ func (c *Component) AnswerNode(ctx context.Context, machine, method string, para
 }
 
 func (c *Component) NodeAnswer(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
-	return c.LogicalNodeRequest(ctx, machine, method, params, c.w.NodeAnswer)
+	return c.LogicalNodeRequest(ctx, machine, method, params, c.devices.NodeAnswer)
 }
 
 func (c *Component) NodeRequest(ctx context.Context, machine, method string, params json.RawMessage) (any, bool, error) {
 	if method == assistantwire.NodeTerminalReclaim {
-		return c.w.NodeRequest(ctx, machine, method, params)
+		return c.devices.NodeRequest(ctx, machine, method, params)
 	}
 	if method == assistantwire.NodeHeldRefused {
 		return c.heldRefused(ctx, machine, params)
@@ -308,9 +307,9 @@ func (c *Component) NodeRequest(ctx context.Context, machine, method string, par
 	// remapped or refused as a logical caller.
 	if method == "direction.create" || method == "direction.progress" || method == "direction.file" ||
 		method == assistantwire.MethodDirectionFiling || method == "conversation.quiet_send" || method == assistantwire.MethodConversationDaemonAlert {
-		return c.w.NodeRequest(ctx, machine, method, params)
+		return c.devices.NodeRequest(ctx, machine, method, params)
 	}
-	return c.LogicalNodeRequest(ctx, machine, method, params, c.w.NodeRequest)
+	return c.LogicalNodeRequest(ctx, machine, method, params, c.devices.NodeRequest)
 }
 
 // heldRefused names a refused message's conversation as the owner knows it, also when the segment it was sent to is retired: that
@@ -320,7 +319,7 @@ func (c *Component) heldRefused(ctx context.Context, machine string, params json
 	if err := json.Unmarshal(params, &q); err != nil {
 		return nil, true, err
 	}
-	_, _, logical, err := c.w.LogicalCaller(ctx, machine, string(q.SessionID))
+	_, _, logical, err := c.devices.LogicalCaller(ctx, machine, string(q.SessionID))
 	if logical != nil {
 		machine, q.SessionID = logical.MachineID, wireids.SessionID(logical.SessionID)
 	} else if err != nil {
@@ -330,7 +329,7 @@ func (c *Component) heldRefused(ctx context.Context, machine string, params json
 	if err != nil {
 		return nil, true, err
 	}
-	return c.w.NodeRequest(ctx, machine, assistantwire.NodeHeldRefused, raw)
+	return c.devices.NodeRequest(ctx, machine, assistantwire.NodeHeldRefused, raw)
 }
 
 // Publication occurs after the ordinary card pipeline has validated and cleaned
@@ -351,11 +350,11 @@ func (s *Component) LogicalPublishInteraction(ctx context.Context, ix proto.Inte
 	if err != nil || route == nil {
 		return false, err
 	}
-	if !s.w.PhysicalSameMachine(caller.PhysicalMachine, route.PhysicalMachine) || caller.PhysicalSession != route.PhysicalSession || caller.Epoch != route.Epoch {
+	if !s.devices.PhysicalSameMachine(caller.PhysicalMachine, route.PhysicalMachine) || caller.PhysicalSession != route.PhysicalSession || caller.Epoch != route.Epoch {
 		return false, s.host.Refusal(ctx, "retired")
 	}
 	sameOwnerOperation := func(other proto.Interaction) bool {
-		return s.w.PersistentOwnerProposal(ix) && s.w.PersistentOwnerProposal(other) &&
+		return s.supervision.PersistentOwnerProposal(ix) && s.supervision.PersistentOwnerProposal(other) &&
 			ix.MachineID == other.MachineID && ix.SessionID == other.SessionID &&
 			ix.ApprovalBatchID == other.ApprovalBatchID && ix.ApprovalItemID == other.ApprovalItemID
 	}
@@ -363,7 +362,7 @@ func (s *Component) LogicalPublishInteraction(ctx context.Context, ix proto.Inte
 		// Legacy zero-time non-resumable duplicates retain ID-only joining.
 		return (!ix.Detachable && ix.CreatedAt.IsZero()) || askround.SameOccurrence(ix, other) || sameOwnerOperation(other)
 	}
-	liveIX, liveLocal, liveGraceEnded, live := s.w.FleetInteraction(ix.ID)
+	liveIX, liveLocal, liveGraceEnded, live := s.supervision.FleetInteraction(ix.ID)
 	if live {
 		if liveLocal || !sameOccurrence(liveIX) {
 			return false, fmt.Errorf("%w: %s", askround.ErrInteractionIDReused, ix.ID)
@@ -407,7 +406,7 @@ func (s *Component) LogicalPublishInteraction(ctx context.Context, ix proto.Inte
 		if record != nil && record.Status == "pending" && !sameOccurrence(record.Interaction) {
 			return fmt.Errorf("%w: %s", askround.ErrInteractionIDReused, ix.ID)
 		}
-		if ix.Kind == proto.IxElicitation && !s.w.ElicitationReachable(ix) {
+		if ix.Kind == proto.IxElicitation && !s.supervision.ElicitationReachable(ix) {
 			if live {
 				// The fleet resolver participates in the live answer claim and owns
 				// legacy zero-time resolution; never contradict it with a DB write.

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,35 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import pr_watch_repair
+
+_BWRAP_OK = None
+
+
+def require_working_bwrap(test):
+    """Skip real-bwrap integration tests when the container/kernel refuses bwrap's mount or /proc setup."""
+    global _BWRAP_OK
+    if _BWRAP_OK is None:
+        sandbox = shutil.which("bwrap")
+        if not sandbox:
+            _BWRAP_OK = (False, "bwrap is not installed")
+        else:
+            probe = subprocess.run(
+                [sandbox, "--unshare-all", "--share-net", "--die-with-parent", "--new-session",
+                 "--ro-bind", "/usr", "/usr", "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib",
+                 "--ro-bind-try", "/lib64", "/lib64", "--proc", "/proc", "--tmpfs", "/dev",
+                 "--dev-bind", "/dev/null", "/dev/null", "--tmpfs", "/tmp", "--", "/usr/bin/true"],
+                capture_output=True, text=True, timeout=15,
+            )
+            if probe.returncode == 0:
+                _BWRAP_OK = (True, "")
+            else:
+                detail = (probe.stderr or probe.stdout or "").strip()
+                if "Permission denied" in detail or "Operation not permitted" in detail:
+                    _BWRAP_OK = (False, "bwrap sandbox unavailable in this environment: " + detail)
+                else:
+                    _BWRAP_OK = (True, "")
+    if not _BWRAP_OK[0]:
+        test.skipTest(_BWRAP_OK[1])
 
 
 def real_dir(directory):
@@ -432,6 +462,7 @@ class RepairIntegrationTests(unittest.TestCase):
             self.assertNotIn(["--ro-bind", str(root / "conflicted.txt"), str(root / "conflicted.txt")],
                              [argv[i:i + 3] for i in range(len(argv) - 2)])
     def test_large_mount_vector_reaches_the_worker_without_execve_overflow(self):
+        require_working_bwrap(self)
         with tempfile.TemporaryDirectory() as directory:
             root = real_dir(directory)
             (root / "conflicted.txt").write_text("conflict\n")
@@ -555,6 +586,7 @@ class RepairIntegrationTests(unittest.TestCase):
         self.assertEqual(self.git("ls-remote", "origin", "refs/heads/fix/example").split()[0], self.head)
 
     def test_nested_conflict_directory_stays_writable_in_real_bwrap(self):
+        require_working_bwrap(self)
         with tempfile.TemporaryDirectory() as directory:
             root = real_dir(directory)
             nested = root / "src" / "deep"
@@ -577,6 +609,7 @@ class RepairIntegrationTests(unittest.TestCase):
             self.assertEqual((nested / "file.txt").read_text(), "base\n")
 
     def test_pr_symlink_cannot_mount_an_external_sentinel_into_the_worker(self):
+        require_working_bwrap(self)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo = root / "repo"

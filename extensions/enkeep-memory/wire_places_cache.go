@@ -80,11 +80,12 @@ func (f hubWireSessionPlacesFetcher) FetchSessionPlaces(ctx context.Context, ids
 			continue
 		}
 		out[it.ID] = memsrc.WireSessionPlace{
-			Found:     it.Found,
-			LogicalID: it.LogicalID,
-			Main:      it.Main,
-			Space:     it.Space,
-			Project:   it.Project,
+			Found:       it.Found,
+			LogicalID:   it.LogicalID,
+			Main:        it.Main,
+			Space:       it.Space,
+			SpaceDomain: it.SpaceDomain,
+			Project:     it.Project,
 		}
 	}
 	return out, nil
@@ -288,8 +289,9 @@ func loadWirePlacesSidecarStatusAt(dir string, now time.Time) (*wirePlacesSideca
 				continue
 			}
 			clean.Conversations[k] = memsrc.WireConversationPlace{
-				Space:   v.Space,
-				Project: v.Project,
+				Space:       v.Space,
+				SpaceDomain: v.SpaceDomain,
+				Project:     v.Project,
 			}
 		}
 	}
@@ -300,11 +302,12 @@ func loadWirePlacesSidecarStatusAt(dir string, now time.Time) (*wirePlacesSideca
 				continue
 			}
 			clean.Sessions[k] = memsrc.WireSessionPlace{
-				Found:     v.Found,
-				LogicalID: v.LogicalID,
-				Main:      v.Main,
-				Space:     v.Space,
-				Project:   v.Project,
+				Found:       v.Found,
+				LogicalID:   v.LogicalID,
+				Main:        v.Main,
+				Space:       v.Space,
+				SpaceDomain: v.SpaceDomain,
+				Project:     v.Project,
 			}
 		}
 	}
@@ -430,6 +433,10 @@ func (a *app) publishWirePlaceIndexGuard(gen, passCancelGen uint64, checkCancel 
 	}
 	changed := idx.Reconcile(prev)
 	a.setWirePlaceIndex(idx)
+	if domains := idx.SpaceDomains(); len(domains) > 0 {
+		// Release wirePlaces.mu before merging space domains (which may invalidate caches).
+		defer a.mergeHubSpaceDomains(domains)
+	}
 	return changed
 }
 
@@ -945,8 +952,9 @@ func (a *app) executeWirePlacesRefresh(
 				continue
 			}
 			next := memsrc.WireConversationPlace{
-				Space:   cp.Space,
-				Project: cp.Project,
+				Space:       cp.Space,
+				SpaceDomain: cp.SpaceDomain,
+				Project:     cp.Project,
 			}
 			if prev, exists := a.wirePlaces.cache.Conversations[cp.ID]; !exists || prev != next {
 				a.wirePlaces.cache.Conversations[cp.ID] = next

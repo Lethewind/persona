@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Code that moved out of the Apple host into a Swift package does not flow back (#7891, #7895, #49263, #49264, #50042, #49348, #49349).
+"""Code that moved out of the Apple host into a Swift package does not flow back (#7891, #7895, #49263, #49264, #50042, #49348, #49349, #51112).
 
 Each group of files that moves adds its names here: the file may not reappear in its original directory,
 and no Swift file in the app or extensions may define the moved types again.
@@ -27,9 +27,9 @@ MOVED = {
     ),
     ("PersonaAssistant", "PersonaAssistant"): (
         "Persona/Views/Assistant",
-        ["AssistantStartDecision.swift"],
+        ["AssistantStartDecision.swift", "ConversationOrder.swift"],
         [],
-        ["AssistantStartDecision"],
+        ["AssistantStartDecision", "ConversationOrder"],
     ),
     ("PersonaChat", "PersonaChat"): (
         "Persona/Views/Chat",
@@ -140,16 +140,56 @@ class MovedCodeStaysMoved(unittest.TestCase):
             code = blank(source.read_text())
             imports = set(re.findall(r'\bimport\s+(\w+)', code))
             self.assertFalse(imports - {'Foundation', 'Swift'}, f'{source.name} imports {imports}')
-            self.assertNotRegex(code, r'\b(?:AppModel|PendingStart|Haptics)\b')
+            self.assertNotRegex(code, r'\b(?:AppModel|PendingStart|Haptics|Session|APIClient|ConversationArrange)\b')
+            self.assertNotRegex(code, r'@_exported\b')
+
+    def test_conversation_order_keeps_the_session_adapter_in_the_host(self):
+        source = APPLE / 'Packages/PersonaAssistant/Sources/PersonaAssistant/ConversationOrder.swift'
+        order = blank(source.read_text())
+        self.assertIn('public nonisolated enum ConversationOrder', order)
+        for method in ('sorted<Row>', 'afterMove', 'afterStep', 'move'):
+            self.assertIn(f'public static func {method}(', order)
+        self.assertIn('private static func keeping(', order)
+        host = blank((APPLE / 'Persona/Views/Assistant/ConversationArrange.swift').read_text())
+        self.assertIn('extension ConversationOrder', host)
+        self.assertIn('static func sorted(_ rows: [Session], by order: [String]) -> [Session]', host)
+        self.assertIn(r'sorted(rows, by: order, id: \.sessionID)', host)
+        self.assertIn('class ConversationArrange', host)
+
+    def test_conversation_order_tests_split_at_the_session_boundary(self):
+        tests = APPLE / 'Packages/PersonaAssistant/Tests/PersonaAssistantTests/ConversationOrderTests.swift'
+        pure = blank(tests.read_text())
+        hosted = blank((APPLE / 'PersonaTests' / tests.name).read_text())
+        self.assertIn('struct ConversationOrderTests', pure)
+        self.assertEqual(set(re.findall(r'\bimport\s+(\w+)', pure)), {'Foundation', 'PersonaAssistant', 'Testing'})
+        self.assertNotRegex(pure, r'@testable\b|@_exported\b|\b(?:Session|ConversationArrange|APIClient)\b')
+        self.assertIn('@testable import Persona', hosted.splitlines())
+        self.assertIn('struct ConversationOrderTests', hosted)
+        self.assertIn('struct ConversationArrangeTests', hosted)
+        self.assertIn('ConversationOrder.sorted(', hosted)
+        for here, elsewhere, names in (
+            (pure, hosted, ('noOrderLeavesTheActivityOrder', 'namedRowsComeFirstAndTheRestKeepTheirOrder',
+                            'aMoveKeepsIdsAnotherDeviceListed', 'menuStepsUseTheSameRule',
+                            'aStepInAFilteredListKeepsTheHiddenRowsInPlace', 'listOffsetsNameTheRowWhosePlaceItTakes')),
+            (hosted, pure, ('savedOrderUsesSessionIDs', 'recentFollowsTheOrder', 'theOrderDecodesAndWritesAlone',
+                            'aMoveShowsAtOnceAndKeepsTheHubsAnswer', 'aFailedWriteShowsTheHubsOrderAgain',
+                            'anAnswerWithoutTheOrderIsAnOldHub', 'rapidMovesWriteOneAtATimeAndTheNewestStaysShown',
+                            'anOlderFailedWriteLeavesTheNewerMoveShown')),
+        ):
+            for name in names:
+                self.assertRegex(here, rf'@Test\s+func\s+{name}\(')
+                self.assertNotIn(f'func {name}(', elsewhere)
 
     def test_assistant_callers_import_the_owner_directly(self):
+        types = MOVED['PersonaAssistant', 'PersonaAssistant'][3]
+        reference = re.compile(r'\b(?:' + '|'.join(types) + r')\b')
         for f in swift_files():
             text = f.read_text(encoding='utf-8')
-            if 'PersonaAssistant' not in text and 'AssistantStartDecision' not in text:
+            if 'PersonaAssistant' not in text and not any(name in text for name in types):
                 continue
             code = blank(text)
             self.assertNotRegex(code, r'@_exported\s+import\s+PersonaAssistant\b', str(f))
-            if re.search(r'\bAssistantStartDecision\b', code):
+            if reference.search(code):
                 self.assertRegex(code, r'(?m)^import PersonaAssistant$', str(f))
 
     def test_types_are_not_defined_again(self):

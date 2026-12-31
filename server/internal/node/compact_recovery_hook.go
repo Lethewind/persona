@@ -21,7 +21,7 @@ func (n *Node) compactRecoveryStart(parent context.Context, req sockRequest, in 
 		return nil
 	}
 	st, ok := n.state.Get(string(in.SessionID))
-	isGuest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd)
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(string(in.SessionID), in.Cwd)
 	if !ok || isGuest {
 		return nil
 	}

@@ -101,7 +101,7 @@ func (n *Node) workerReportAllowed(session string) bool {
 	if session == "" || n.isAssistantSession(session) || n.assistantOrigin(session) != "" {
 		return false
 	}
-	guest, _, _, _, _ := n.guestSessionInfo(session, "")
+	guest, _, _, _, _ := n.guests(nil).Resolve(session, "")
 	return !guest
 }
 

@@ -28,6 +28,7 @@ import type { Machine } from "../lib/types";
 import { AgentMark } from "../ui/AgentMark";
 import { Button, cx, useNow } from "../ui/atoms";
 import { Icon } from "../ui/icons";
+import { Empty } from "../ui/Empty";
 import { StatusMark } from "../ui/StatusMark";
 import { tipHandlers, useTips, type TipApi } from "./TodoRequestGraphTip";
 
@@ -160,7 +161,7 @@ export default function TodoRequestGraph({ todos, lookup, machines, selectedId, 
       <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain" data-graph-zone="">
         {/* as wide as the widest request, so every request's rule runs the whole way when the page scrolls sideways */}
         <div className="w-max min-w-full">
-          {graph.active.length === 0 && graph.done.length === 0 && graph.cancelled.length === 0 ? <Empty />
+          {graph.active.length === 0 && graph.done.length === 0 && graph.cancelled.length === 0 ? <GraphEmpty />
             : graph.active.length === 0 && graph.cancelled.length === 0 ? <AllDone /> : null}
           {graph.active.map((req) => (
             <RequestBlock key={req.key} req={req} shared={shared} hot={hot?.req === req.key ? hot.key : null}
@@ -176,14 +177,8 @@ export default function TodoRequestGraph({ todos, lookup, machines, selectedId, 
   );
 }
 
-function Empty() {
-  return (
-    <div className="flex flex-col items-center justify-center gap-2 px-6 py-16 text-center" data-graph-empty="">
-      <span className="flex size-9 items-center justify-center rounded-control bg-canvas text-ink-3"><Icon name="workflow" size={18} /></span>
-      <h3 className="text-sm font-semibold text-ink">{t("request-graph.empty_title")}</h3>
-      <p className="max-w-sm text-xs leading-5 text-ink-3">{t("request-graph.empty_body")}</p>
-    </div>
-  );
+function GraphEmpty() {
+  return <Empty icon="workflow" title={t("request-graph.empty_title")} detail={t("request-graph.empty_body")} className="px-6 py-16" data-graph-empty="" />;
 }
 
 function AllDone() {

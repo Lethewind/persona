@@ -32,7 +32,9 @@ func (s *Service) RoutineFacts(ctx context.Context, request wire.RoutineFactsPar
 		out.Facts = append(out.Facts, words.count("brief_count", brief.Sensitive))
 	}
 	if lines := filedLines(words, brief); len(lines) > 0 {
-		out.Sections = []wire.RoutineReportSection{{Title: words.text("title"), Body: strings.Join(lines, "\n")}}
+		// The window is explicit in the report: filed items cover the last 24 hours, at most five named rows.
+		body := append([]string{words.text("brief_window")}, lines...)
+		out.Sections = []wire.RoutineReportSection{{Title: words.text("title"), Body: strings.Join(body, "\n")}}
 	}
 	return out, nil
 }

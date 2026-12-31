@@ -1845,7 +1845,9 @@ describe("sidebar waiting counts and cross-surface agreement", () => {
     const railMain = [...host.querySelectorAll("[data-sidebar-rail] a")]
       .find((link) => link.getAttribute("aria-label") === t("sidebar.main_waiting_badge_title", { count: 7 }));
     expect(railMain).toBeDefined();
-    expect(railMain?.querySelector('[data-state="working"][data-shape="arc"]')).not.toBeNull();
+    // one mark on the 28 px icon (#51485): the waiting dot while something waits, no working arc beside it
+    expect(railMain?.querySelector("[data-rail-waiting]")).not.toBeNull();
+    expect(railMain?.querySelector('[data-state="working"][data-shape="arc"]')).toBeNull();
 
     act(() => { writeSidebarConversationTreeEnabled(false); });
     expect(railMain?.querySelector('[data-state="working"][data-shape="arc"]')).toBeNull();

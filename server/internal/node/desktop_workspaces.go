@@ -145,7 +145,7 @@ func (n *Node) desktopWorkspaces() ([]proto.Workspace, int, []proto.WorkspaceSou
 			if _, saved := index.Environments[about.Environment]; saved {
 				continue
 			}
-			root := claudeDesktopProjectRoot(firstNonEmpty(about.OriginCwd, about.Cwd), projects)
+			root := n.claudeDesktopProjectRoot(firstNonEmpty(about.OriginCwd, about.Cwd), projects)
 			if root == "" || identity.InICloud(root) || n.claudeDirsOwner().CwdBlocked(root) {
 				continue
 			}
@@ -174,11 +174,11 @@ func codexDesktopProjectID(home, id string) string {
 	return "codex-project:" + codexhome.CodexHomeTag(home) + ":" + id
 }
 
-func claudeDesktopProjectRoot(cwd string, projects map[string]string) string {
+func (n *Node) claudeDesktopProjectRoot(cwd string, projects map[string]string) string {
 	if !filepath.IsAbs(cwd) || identity.InICloud(cwd) {
 		return ""
 	}
-	return codexProjectRoot(cwd, projects)
+	return n.codexProjectRoot(cwd, projects)
 }
 
 // Directory-only projects share Codex's space and the session list's home/ancestor exclusions. Native saved
@@ -219,10 +219,10 @@ func (n *Node) decorateClaudeDesktop(s *proto.Session, index desktop.ClaudeDeskt
 	if index.Scheduled[s.SessionID] {
 		s.SetAgentIntroduced(true)
 	}
-	root := claudeDesktopProjectRoot(firstNonEmpty(about.OriginCwd, about.Cwd, s.Cwd), projects)
+	root := n.claudeDesktopProjectRoot(firstNonEmpty(about.OriginCwd, about.Cwd, s.Cwd), projects)
 	if environment, saved := index.Environments[about.Environment]; saved {
 		if root == "" {
-			root = claudeDesktopProjectRoot(environment.Cwd, projects)
+			root = n.claudeDesktopProjectRoot(environment.Cwd, projects)
 		}
 		s.RepoRoot = root
 		s.SpaceKind, s.SpaceID, s.SpaceName = proto.SourceClaudeDesktop, about.Environment, environment.Name
@@ -235,7 +235,7 @@ func (n *Node) decorateClaudeDesktop(s *proto.Session, index desktop.ClaudeDeskt
 	// worktree then identifies the repository even if the index only kept a plain directory.
 	if about.OriginCwd == "" && about.Cwd != s.Cwd && filepath.IsAbs(s.Cwd) && !identity.InICloud(s.Cwd) &&
 		!codexhierarchy.RepositoryMarker(root) && codexhierarchy.RepositoryMarker(s.Cwd) {
-		root = claudeDesktopProjectRoot(s.Cwd, projects)
+		root = n.claudeDesktopProjectRoot(s.Cwd, projects)
 	}
 	s.RepoRoot = root
 	if id, name := claudeDesktopDirectoryProject(root, n.home); id != "" {

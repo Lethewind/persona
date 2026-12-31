@@ -6,10 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -20,6 +16,9 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"slices"
+	"strings"
+	"time"
 )
 
 // Automatic cross-machine failover (#15119): moves main, leaders, and default routines when a computer stays offline.
@@ -126,7 +125,7 @@ func (s *Service) machineFallbackEvidence(ctx context.Context, machine, id strin
 	return mf, true
 }
 
-func (s *Service) machineFallbackValid(ctx context.Context, machine, id string, c *db.LogicalConversation, p logicalSwitchRequest) bool {
+func (s *Service) machineFallbackValid(ctx context.Context, machine, id string, c *db.LogicalConversation, p convswitch.LogicalSwitchRequest) bool {
 	mf := p.MachineFallback
 	onTarget := func(name string) bool { return s.physicalSameMachine(name, p.MachineID) }
 	if mf == nil || mf.TargetMachine != p.MachineID || !s.isFailoverEligibleOffline(ctx, machine, id) ||
@@ -142,7 +141,7 @@ func (s *Service) machineFallbackValid(ctx context.Context, machine, id string, 
 		current.History == mf.History && current.TailSeq == mf.TailSeq
 }
 
-func (s *Service) machineFallbackReady(ctx context.Context, c *db.LogicalConversation, p logicalSwitchRequest) bool {
+func (s *Service) machineFallbackReady(ctx context.Context, c *db.LogicalConversation, p convswitch.LogicalSwitchRequest) bool {
 	target, err := s.logicalTarget(ctx, p.MachineID, p.Launcher)
 	if err != nil || !target.SupervisionPolicy {
 		return false
@@ -155,7 +154,7 @@ func (s *Service) cancelMachineFallback(ctx context.Context, st logicalhistory.L
 	op := c.Switch
 	cancelled, err := st.CancelConversationSwitch(ctx, c.MachineID, c.SessionID, op.OperationID, op.ExpectedEpoch, "machine failover conditions changed")
 	if cancelled {
-		s.afterLogicalSwitchCancel(ctx, st, c.MachineID, c.SessionID)
+		s.logicalHistory().AfterLogicalSwitchCancel(ctx, st, c.MachineID, c.SessionID)
 	}
 	return err
 }

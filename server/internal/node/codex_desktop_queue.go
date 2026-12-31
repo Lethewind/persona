@@ -3,6 +3,8 @@ package node
 import (
 	"context"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"os/exec"
 	"strings"
 	"time"
@@ -29,7 +31,7 @@ func codexHistoryLastTurnsIn(home string, pass *listFS) map[string]string {
 			names, hasNames = dir, true
 		}
 	}
-	return codexHistoryLastTurnsCache.ReadHome(home, names, hasNames, codexNumberedDBGlob, codexSQLiteStamp(), codexAppDBRefresh, querySQLite)
+	return codexHistoryLastTurnsCache.ReadHome(home, names, hasNames, codexNumberedDBGlob, codexhistory.SQLiteStamp(), appdb.Refresh, querySQLite)
 }
 
 func codexHistoryTurnKey(src codexSource, pass *rolloutRound) string {
@@ -99,7 +101,7 @@ func (n *Node) codexDesktopTurnState(ctx context.Context, src codexSource) (bool
 // codexHistoryLastTurn reads the last turn of src's thread in the App's history database (chats whose rollout the App
 // deleted, codex_apphistory.go): its id and status ("inProgress" while it runs).
 var codexHistoryLastTurn = func(ctx context.Context, src codexSource) (id, status string, ok bool) {
-	db := codexHistoryDBPath(src.home)
+	db := codexhistory.HistoryDBPath(src.home, codexNumberedDBGlob)
 	sqlite, err := exec.LookPath("sqlite3")
 	if db == "" || err != nil || !validID(src.thread) {
 		return "", "", false

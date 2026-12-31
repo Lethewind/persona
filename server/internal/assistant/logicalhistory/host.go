@@ -14,8 +14,6 @@ package logicalhistory
 import (
 	"context"
 	"encoding/json"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/contextbudget"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
@@ -25,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"time"
 )
 
 // Host is what logical history takes from the rest of the assistant: the platform's base and routes, and what it asks
@@ -123,12 +122,59 @@ func WithReplyMarks(folds, detaches OwnerSettingFunc) Option {
 	}
 }
 
+// WithDeviceServices supplies the device, physical-call and machine-identity port.
+func WithDeviceServices(d DeviceServices) Option {
+	return func(c *Component) { c.devices = d }
+}
+
+// WithDeliveryServices supplies the relay, wake and execution-snapshot port.
+func WithDeliveryServices(d DeliveryServices) Option {
+	return func(c *Component) { c.delivery = d }
+}
+
+// WithHistoryFeedServices supplies the history wake, feed and node-session projection port.
+func WithHistoryFeedServices(d HistoryFeedServices) Option {
+	return func(c *Component) { c.historyFeed = d }
+}
+
+// WithModelServices supplies the model-selection and execution-target port.
+func WithModelServices(d ModelServices) Option {
+	return func(c *Component) { c.models = d }
+}
+
+// WithSupervisionServices supplies the supervision-role, visitor and authoritative pending-interaction port.
+func WithSupervisionServices(d SupervisionServices) Option {
+	return func(c *Component) { c.supervision = d }
+}
+
+// WithSpaceDirectionServices supplies the direction, space, process-policy and fallback port.
+func WithSpaceDirectionServices(d SpaceDirectionServices) Option {
+	return func(c *Component) { c.spaces = d }
+}
+
+// WithScheduleServices supplies the schedule wake and follow-up guard port.
+func WithScheduleServices(d ScheduleServices) Option {
+	return func(c *Component) { c.schedule = d }
+}
+
+// WithSwitchPlatformServices supplies switch settings, enablement and shared error sentinels.
+func WithSwitchPlatformServices(d SwitchPlatformServices) Option {
+	return func(c *Component) { c.platform = d }
+}
+
 // Component is logical history and the logical write core, with the branches' book: the edit groups a send names for a
 // while, the branches kept in memory when the assistant runs without a database, and the logical device state (the
 // cached index, running switches, watches and follow handoffs) this component alone writes.
 type Component struct {
 	host                Host
-	w                   WritePort
+	devices             DeviceServices
+	delivery            DeliveryServices
+	historyFeed         HistoryFeedServices
+	models              ModelServices
+	supervision         SupervisionServices
+	spaces              SpaceDirectionServices
+	schedule            ScheduleServices
+	platform            SwitchPlatformServices
 	branches            branchBook
 	rewound             rewoundMessages
 	logical             LogicalDeviceState
@@ -140,11 +186,16 @@ type Component struct {
 	events              eventQueue
 }
 
-// New is logical history on h and the write port w, with empty books. A history-only test may pass a nil w.
-func New(h Host, w WritePort, opts ...Option) *Component {
-	c := &Component{host: h, w: w}
+// New is logical history on h with empty books; write/switch ports are injected per domain via With*Services options.
+func New(h Host, opts ...Option) *Component {
+	c := &Component{host: h}
 	for _, opt := range opts {
 		opt(c)
 	}
 	return c
+}
+
+func (sw *Component) switchStore() LogicalSwitchStore {
+	st, _ := sw.host.Store().(LogicalSwitchStore)
+	return st
 }

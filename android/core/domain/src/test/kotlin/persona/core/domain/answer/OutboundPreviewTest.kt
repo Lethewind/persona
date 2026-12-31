@@ -8,8 +8,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import persona.core.contracts.CoreText
 import persona.core.contracts.Interaction
+import persona.core.contracts.JsonCodec
 import persona.core.contracts.MessagePreview
 import persona.core.contracts.MessagePreviewReply
+import persona.core.contracts.Resolution
 import persona.core.contracts.SenderOption
 
 class OutboundPreviewTest {
@@ -484,5 +486,316 @@ class OutboundPreviewTest {
             ),
         )
         assertTrue(card.outboundMentionsEveryone())
+    }
+
+    // ---- An2: eight outward channels aligned with server proto.IsOutwardCard / proto.OutwardMessageChannel ----
+
+    @Test
+    fun allEightOutwardChannelsInToolNameMarkCardOutboundAfterNormalization() {
+        val channels = listOf(
+            "message_send", "larkx_send", "larkx_send_dm", "larkx_edit",
+            "mail_send", "collab_send", "mcp_outward", "larkcli",
+        )
+        assertEquals(channels.toSet(), OutboundChannels)
+        for (channel in channels) {
+            for (variant in listOf(
+                channel,
+                "  $channel  ",
+                channel.uppercase(),
+                " ${channel.replaceFirstChar(Char::uppercase)} ",
+            )) {
+                val card = Interaction(id = "channel-$variant", kind = "permission", toolName = variant)
+                assertTrue("$variant must be outward", card.isOutboundCard)
+                assertTrue("$variant blocks quick allow", card.blocksQuickAllow)
+                assertTrue("$variant requires full preview review", card.requiresFullPreviewReview)
+                assertTrue("$variant reason outward", "outward" in card.outboundQuickAllowBlockReasons())
+                assertFalse("$variant has no canonical body", card.hasCanonicalOutboundBody)
+                for (entry in quickEntries()) {
+                    assertFalse(
+                        "$variant Allow must be refused at $entry",
+                        AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = entry)).allowed,
+                    )
+                    assertFalse(
+                        "$variant Always must be refused at $entry",
+                        AnswerBuilder.build(card, AnswerAction.Always, AnswerDraft(), AnswerContext(entry = entry)).allowed,
+                    )
+                }
+                assertFalse(
+                    "$variant Allow must fail closed without a canonical body",
+                    AnswerBuilder.build(
+                        card, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+                    ).allowed,
+                )
+            }
+        }
+        // Remembered degraded channels use the same normalized predicate.
+        val remembered = Interaction(id = "remembered", kind = "permission", toolName = "custom", degradedPreviewChannel = "  LARKCLI ")
+        assertTrue(remembered.isOutboundCard)
+        assertTrue(remembered.blocksQuickAllow)
+    }
+
+    @Test
+    fun ordinaryShellAndFilePermissionCardsAreNeverOutward() {
+        val ordinaryTools = listOf(
+            "Bash", "Read", "Edit", "Write", "MultiEdit", "NotebookEdit", "Glob", "Grep", "bash", "read",
+            "lark_send", "message_send_v2", "mail_sender", "larkcli2", "mcp_outward_read", "",
+        )
+        for (tool in ordinaryTools) {
+            val card = Interaction(
+                id = "plain-$tool", machineId = "m1", sessionId = "s1", kind = "permission",
+                toolName = tool, summary = "Run ls",
+            )
+            assertFalse("$tool must not be outward", card.isOutboundCard)
+            assertFalse("$tool must not block quick allow", card.blocksQuickAllow)
+            assertFalse("$tool must not require full preview review", card.requiresFullPreviewReview)
+            assertTrue("$tool has no outward reason", "outward" !in card.outboundQuickAllowBlockReasons())
+            assertTrue(
+                "$tool quick Allow stays available",
+                AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Notification)).allowed,
+            )
+        }
+        // Blank editable text on an ordinary shell card is not an edited outward draft.
+        val blankEditable = Interaction(id = "plain-blank", kind = "permission", toolName = "Bash", editableText = "  \n\t ")
+        assertFalse(blankEditable.hasNonBlankEditableText)
+        assertFalse(blankEditable.isOutboundCard)
+        assertFalse(blankEditable.blocksQuickAllow)
+    }
+
+    @Test
+    fun emptyMessagePreviewObjectMarksCardOutboundAndFailsClosed() {
+        val card = Interaction(
+            id = "empty-preview", kind = "permission", toolName = "custom_tool", messagePreview = MessagePreview(),
+        )
+        assertTrue(card.isOutboundCard)
+        assertTrue(card.blocksQuickAllow)
+        assertTrue(card.requiresFullPreviewReview)
+        assertFalse(card.hasCanonicalOutboundBody)
+        assertEquals(OutboundPreviewState.Absent, card.outboundPreviewSummary().previewState)
+        assertEquals(OutboundPreviewSource.Summary, card.outboundPreviewSummary().previewSource)
+        assertFalse(
+            AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation)).allowed,
+        )
+    }
+
+    // ---- An3: server string reply_preview reaches the canonical preview projection ----
+
+    @Test
+    fun serverStringReplyPreviewDecodesIntoVisibleQuotedReply() {
+        val raw = """
+            {
+              "id": "ix-reply-string",
+              "machine_id": "m1",
+              "session_id": "s1",
+              "kind": "permission",
+              "tool_name": "message_send",
+              "outward_write": true,
+              "message_preview": {
+                "channel": "message_send",
+                "target_name": "Ops room",
+                "body": "Deploy is done.",
+                "reply_preview": "Quoted original message",
+                "editable": true
+              }
+            }
+        """.trimIndent()
+        val card = JsonCodec.decodeFromString<Interaction>(raw)
+        assertEquals(MessagePreviewReply(text = "Quoted original message"), card.messagePreview?.replyPreview)
+        val summary = card.outboundPreviewSummary()
+        assertEquals("Quoted original message", summary.replyPreview)
+        assertTrue(summary.replyVisible)
+        assertTrue(card.isOutboundCard)
+    }
+
+    // ---- An5: edited outward cards always bind approved_text_sha256 ----
+
+    @Test
+    fun editedOutwardCardWithoutDraftSha256OrLintReportSubmitsNormalizedApprovedTextSha256() {
+        val card = Interaction(
+            id = "edited-no-meta", machineId = "m1", sessionId = "s1", kind = "permission",
+            toolName = "message_send", outwardWrite = true, editableText = "Original draft",
+            messagePreview = MessagePreview(channel = "message_send", body = "Original draft", editable = true),
+        )
+        assertFalse(card.hasVoiceGateMetadata)
+        assertTrue(card.isOutboundCard)
+
+        // Unedited allow keeps its existing behavior: no digest is required by the server.
+        val unedited = AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(), AnswerContext())
+        assertTrue(unedited.allowed)
+        assertNull(unedited.resolution?.approvedTextSha256)
+
+        // Edited allow binds the LF-normalized edited text even without draft_sha256 or lint_report.
+        val editedRaw = "First line\r\nSecond line\rThird line"
+        val edited = AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(editedText = editedRaw), AnswerContext())
+        assertTrue(edited.allowed)
+        assertEquals(editedRaw, edited.resolution?.editedText)
+        val expected = OutboundDraftHash.sha256Hex("First line\nSecond line\nThird line")
+        assertEquals(expected, edited.resolution?.approvedTextSha256)
+        val editedLf = AnswerBuilder.build(
+            card, AnswerAction.Allow, AnswerDraft(editedText = "First line\nSecond line\nThird line"), AnswerContext(),
+        )
+        assertTrue(editedLf.allowed)
+        assertEquals(expected, editedLf.resolution?.approvedTextSha256)
+
+        // A CRLF-only change is not an edit: no edited_text and no digest.
+        val crlfNoop = AnswerBuilder.build(
+            card.copy(editableText = "First line\r\nSecond line\rThird line"),
+            AnswerAction.Allow, AnswerDraft(editedText = "First line\nSecond line\nThird line"), AnswerContext(),
+        )
+        assertTrue(crlfNoop.allowed)
+        assertNull(crlfNoop.resolution?.editedText)
+        assertNull(crlfNoop.resolution?.approvedTextSha256)
+
+        // Editing to a blank body stays blocked and never resolves.
+        for (blank in listOf("   ", "\n\t\r\n", "")) {
+            val refused = AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(editedText = blank), AnswerContext())
+            assertFalse("blank edited body '$blank' must stay blocked", refused.allowed)
+            assertNull(refused.resolution)
+        }
+
+        // No unaligned wire revision field is ever added to the resolution.
+        val encoded = JsonCodec.encodeToString(Resolution.serializer(), edited.resolution!!)
+        assertFalse(encoded, encoded.contains("revision"))
+        assertTrue(encoded, encoded.contains("approved_text_sha256"))
+    }
+
+    @Test
+    fun editedOutwardCardSubmitsDigestAcrossEveryOutwardSignal() {
+        val signals = listOf(
+            Interaction(id = "sig-flag", kind = "permission", toolName = "custom", outwardWrite = true, editableText = "Draft"),
+            Interaction(id = "sig-tool", kind = "permission", toolName = "  LARKCLI ", editableText = "Draft"),
+            Interaction(
+                id = "sig-preview-channel", kind = "permission", toolName = "custom", editableText = "Draft",
+                messagePreview = MessagePreview(channel = "collab_send", body = "Draft"),
+            ),
+            Interaction(
+                id = "sig-preview-editable", kind = "permission", toolName = "custom", editableText = "Draft",
+                messagePreview = MessagePreview(body = "Draft", editable = true),
+            ),
+            Interaction(id = "sig-decision", kind = "permission", toolName = "custom", decisionClass = "outward", editableText = "Draft"),
+        )
+        for (card in signals) {
+            assertTrue(card.id, card.isOutboundCard)
+            assertFalse(card.id, card.hasVoiceGateMetadata)
+            val editedText = "  Revised\r\nbody  "
+            val result = AnswerBuilder.build(card, AnswerAction.Allow, AnswerDraft(editedText = editedText), AnswerContext())
+            assertTrue(card.id, result.allowed)
+            assertEquals(card.id, editedText, result.resolution?.editedText)
+            assertEquals(card.id, OutboundDraftHash.sha256Hex("  Revised\nbody  "), result.resolution?.approvedTextSha256)
+        }
+    }
+
+    // ---- An7: blank body/editable are Absent (fail-closed) and degradeOutboundPreview stays fail-closed ----
+
+    @Test
+    fun whitespacePreviewBodyIsAbsentAndWhitespaceEditableFallsBackToCanonicalPreview() {
+        val whitespaceBody = Interaction(
+            id = "ws-body", machineId = "m1", sessionId = "s1", kind = "permission",
+            toolName = "message_send", outwardWrite = true,
+            messagePreview = MessagePreview(channel = "message_send", body = "  \n\t "),
+        )
+        val bodySummary = whitespaceBody.outboundPreviewSummary()
+        assertEquals(OutboundPreviewState.Absent, bodySummary.previewState)
+        assertEquals(OutboundPreviewSource.Summary, bodySummary.previewSource)
+        assertNull(bodySummary.body)
+        assertEquals(OutboundBodySource.Absent, bodySummary.bodySource)
+        assertFalse(bodySummary.bodyAvailable)
+        assertEquals("preview_absent", whitespaceBody.outboundQuickAllowBlockReasons().first())
+        assertFalse(
+            AnswerBuilder.build(
+                whitespaceBody, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+            ).allowed,
+        )
+
+        // Blank editable_text is no edited draft: the canonical message_preview body is shown and approved (U1-V3).
+        val whitespaceEditable = whitespaceBody.copy(
+            editableText = "   ",
+            messagePreview = MessagePreview(channel = "message_send", body = "Canonical preview body", editable = false),
+        )
+        assertFalse(whitespaceEditable.hasNonBlankEditableText)
+        val editableSummary = whitespaceEditable.outboundPreviewSummary()
+        assertEquals(OutboundPreviewState.Full, editableSummary.previewState)
+        assertEquals(OutboundPreviewSource.Canonical, editableSummary.previewSource)
+        assertEquals("Canonical preview body", editableSummary.body)
+        assertEquals(OutboundBodySource.Preview, editableSummary.bodySource)
+        assertFalse(editableSummary.editable)
+        assertTrue(
+            AnswerBuilder.build(
+                whitespaceEditable, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+            ).allowed,
+        )
+
+        // Blank editable_text with a blank preview body stays absent and fails closed.
+        val bothBlank = whitespaceBody.copy(editableText = "\t \n")
+        assertEquals(OutboundPreviewState.Absent, bothBlank.outboundPreviewSummary().previewState)
+        assertNull(bothBlank.outboundPreviewSummary().body)
+        assertEquals(OutboundBodySource.Absent, bothBlank.outboundPreviewSummary().bodySource)
+        assertFalse(
+            AnswerBuilder.build(
+                bothBlank, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+            ).allowed,
+        )
+    }
+
+    @Test
+    fun degradeOutboundPreviewKeepsEveryOutwardCardFailClosed() {
+        // Preview-only outward card without outward_write, channel or channel tool keeps its outward marker.
+        val previewOnly = Interaction(
+            id = "preview-only-degrade", machineId = "m1", sessionId = "s1", kind = "permission",
+            toolName = "custom_tool", messagePreview = MessagePreview(targetName = "Ops", body = "Hello"),
+        )
+        assertTrue(previewOnly.isOutboundCard)
+        val degraded = previewOnly.degradeOutboundPreview()
+        assertNull(degraded.messagePreview)
+        assertTrue(degraded.isOutboundCard)
+        assertTrue(degraded.blocksQuickAllow)
+        assertTrue(degraded.requiresReview)
+        assertTrue(degraded.requiresFullPreviewReview)
+        assertEquals(OutboundPreviewState.Absent, degraded.outboundPreviewSummary().previewState)
+        assertEquals(OutboundPreviewSource.Summary, degraded.outboundPreviewSummary().previewSource)
+        assertFalse(degraded.outboundPreviewSummary().bodyAvailable)
+        assertFalse(
+            AnswerBuilder.build(
+                degraded, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+            ).allowed,
+        )
+        val twice = degraded.degradeOutboundPreview()
+        assertTrue(twice.isOutboundCard)
+        assertTrue(twice.requiresReview)
+
+        // Tool-name channel-only card keeps its channel after degrade.
+        val toolChannel = Interaction(id = "tool-channel", kind = "permission", toolName = "  LarkX_Send_DM ")
+        val degradedTool = toolChannel.degradeOutboundPreview()
+        assertNull(degradedTool.messagePreview)
+        assertTrue(degradedTool.isOutboundCard)
+        assertTrue(degradedTool.requiresReview)
+        assertFalse(
+            AnswerBuilder.build(
+                degradedTool, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Conversation),
+            ).allowed,
+        )
+
+        // Preview channel is normalized when remembered for a channel-only outward card.
+        val mixedCaseChannel = Interaction(
+            id = "mixed-channel", kind = "permission", toolName = "custom_tool",
+            messagePreview = MessagePreview(channel = "  Message_Send ", body = "Hi"),
+        )
+        val degradedMixed = mixedCaseChannel.degradeOutboundPreview()
+        assertEquals("message_send", degradedMixed.degradedPreviewChannel)
+        assertTrue(degradedMixed.isOutboundCard)
+        assertTrue(degradedMixed.requiresReview)
+
+        // Non-outward shell card stays non-outward and gains no review floor.
+        val shell = Interaction(id = "shell", kind = "permission", toolName = "Bash", summary = "Run tests")
+        val degradedShell = shell.degradeOutboundPreview()
+        assertFalse(degradedShell.isOutboundCard)
+        assertFalse(degradedShell.requiresReview)
+        assertFalse(degradedShell.blocksQuickAllow)
+        assertNull(degradedShell.degradedPreviewChannel)
+        assertFalse(degradedShell.degradedOutboundPreview)
+        assertTrue(
+            AnswerBuilder.build(
+                degradedShell, AnswerAction.Allow, AnswerDraft(), AnswerContext(entry = AnswerEntry.Notification),
+            ).allowed,
+        )
     }
 }

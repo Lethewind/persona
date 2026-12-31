@@ -6,72 +6,19 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-type agyIdleObservation struct {
-	companion int
-	at, since time.Time
-}
-
-// agyWorkerIdleSince shares the node's process snapshots. Any activity under a shared ACP worker
-// resets the observation. The companion itself also does unrelated work, so its CPU is excluded.
-func (w *bgWatch) agyWorkerIdleSince(companion, worker int, at time.Time, claudes func() []claudeProc) time.Time {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.refreshLocked(at, claudes)
-	last := w.agyIdle[worker]
-	if last.companion == companion && last.at.Equal(w.at) {
-		return last.since
+// backgroundClaudes adapts the live Claude processes the node knows to the process rows the background-wait watch
+// reads. The watch keeps its own lock and process snapshots.
+func (n *Node) backgroundClaudes() []subagentlife.Claude {
+	live := n.liveClaudes()
+	out := make([]subagentlife.Claude, 0, len(live))
+	for _, c := range live {
+		out = append(out, subagentlife.NewClaude(c.SessionID, c.pid))
 	}
-	current := agyIdleObservation{companion: companion, at: w.at}
-	if agyWorkerQuiet(companion, worker, w.now, w.prev) {
-		current.since = w.at.Add(-w.window)
-		if last.companion == companion && last.at.Equal(current.since) && !last.since.IsZero() {
-			current.since = last.since
-		}
-	}
-	if w.agyIdle == nil {
-		w.agyIdle = make(map[int]agyIdleObservation)
-	}
-	w.agyIdle[worker] = current
-	return current.since
-}
-
-func agyWorkerQuiet(companion, worker int, now, prev map[int]psRow) bool {
-	if now[worker].ppid != companion || prev[worker].ppid != companion || now[worker].age < prev[worker].age {
-		return false
-	}
-	current, previous := agyCommandProcesses(worker, now), agyCommandProcesses(worker, prev)
-	if len(current) == 0 || len(current) != len(previous) {
-		return false
-	}
-	for pid, proc := range current {
-		prior, ok := previous[pid]
-		if !ok || proc.cpu != prior.cpu || proc.age < prior.age || proc.ppid != prior.ppid || proc.args != prior.args {
-			return false
-		}
-	}
-	return true
-}
-
-func agyCommandProcesses(worker int, rows map[int]psRow) map[int]psRow {
-	children := make(map[int][]int)
-	for pid, row := range rows {
-		children[row.ppid] = append(children[row.ppid], pid)
-	}
-	procs := make(map[int]psRow)
-	queue := children[worker]
-	for len(queue) > 0 {
-		pid := queue[0]
-		queue = queue[1:]
-		if _, seen := procs[pid]; seen || pid == worker {
-			continue
-		}
-		procs[pid] = rows[pid]
-		queue = append(queue, children[pid]...)
-	}
-	return procs
+	return out
 }
 
 func (n *Node) setAgyBackgroundWait(s *proto.Session, conversation string, tasks agy.BackgroundTasks, at time.Time) {
@@ -101,7 +48,7 @@ func (n *Node) setAgyBackgroundWait(s *proto.Session, conversation string, tasks
 	if companion <= 0 || worker <= 0 || companion == worker {
 		return
 	}
-	idle := n.bgWait.agyWorkerIdleSince(companion, worker, at, n.liveClaudes)
+	idle := n.backgroundWatch.WorkerIdleSince(companion, worker, at, n.backgroundClaudes)
 	if idle.IsZero() {
 		return
 	}
@@ -120,8 +67,8 @@ func (n *Node) setAgyBackgroundWait(s *proto.Session, conversation string, tasks
 		}
 		output = latest(output, latest(info.ModTime(), task.StartedAt))
 	}
-	s.BackgroundWaiting = at.Sub(output) >= bgOutputQuiet
-	if quiet := latest(idle, output); s.BackgroundWaiting && !intentionalWait && at.Sub(quiet) >= bgStallAfter {
+	s.BackgroundWaiting = at.Sub(output) >= subagentlife.OutputQuiet
+	if quiet := latest(idle, output); s.BackgroundWaiting && !intentionalWait && at.Sub(quiet) >= subagentlife.StallAfter {
 		s.BackgroundWaiting = false
 		s.BackgroundStalledSince = proto.UnixTime32Of(quiet)
 	}

@@ -1314,6 +1314,12 @@ func (c *Component) ackNotification(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := time.Now().UTC()
 
+	var (
+		rec    assistantwire.NotificationRecord
+		acted  bool
+		status int
+		err    error
+	)
 	if runID, isRun := strings.CutPrefix(id, runNotificationPrefix); isRun {
 		if runID == "" {
 			apierr.Write(w, http.StatusNotFound, errors.New("notification not found"))
@@ -1335,22 +1341,18 @@ func (c *Component) ackNotification(w http.ResponseWriter, r *http.Request) {
 			apierr.Write(w, http.StatusNotFound, errors.New("notification not found"))
 			return
 		}
-		rec, status, err := c.applyRunAck(ctx, foundRun, runID, state, now)
-		if err != nil {
-			apierr.Write(w, status, err)
-			return
-		}
-		c.host.NotificationsChanged(ctx)
-		apierr.WriteJSON(w, assistantwire.NotificationAckResponse{Notification: rec})
-		return
+		rec, acted, status, err = c.applyRunAck(ctx, foundRun, runID, state, now)
+	} else {
+		rec, acted, status, err = c.applyNotificationAck(ctx, assistantwire.NotificationID(id), state, now)
 	}
-
-	rec, status, err := c.applyNotificationAck(ctx, assistantwire.NotificationID(id), state, now)
 	if err != nil {
 		apierr.Write(w, status, err)
 		return
 	}
 	c.host.NotificationsChanged(ctx)
+	if acted {
+		c.recordAction(ctx, rec, now)
+	}
 	apierr.WriteJSON(w, assistantwire.NotificationAckResponse{Notification: rec})
 }
 
@@ -1410,12 +1412,14 @@ func (c *Component) applyRunAck(
 	runID string,
 	state assistantwire.NotificationAckState,
 	now time.Time,
-) (assistantwire.NotificationRecord, int, error) {
+) (assistantwire.NotificationRecord, bool, int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.loadLocked(ctx); err != nil {
-		return assistantwire.NotificationRecord{}, http.StatusServiceUnavailable, err
+		return assistantwire.NotificationRecord{}, false, http.StatusServiceUnavailable, err
 	}
+	acted := state == assistantwire.NotificationAckHandled && RunEligible(foundRun) && !foundRun.Quiet &&
+		!foundRun.Phase.Unresolved() && !runToNotification(foundRun, c.ackedRuns, c.reopenedRuns, false).Ack.Handled()
 	nextAcked := maps.Clone(c.ackedRuns)
 	if nextAcked == nil {
 		nextAcked = map[string]time.Time{}
@@ -1443,9 +1447,9 @@ func (c *Component) applyRunAck(
 		}
 	}
 	if err := c.persistCandidateLocked(ctx, now, nextItems, nextAcked, nextReopened, c.backgroundSeen.Clone()); err != nil {
-		return assistantwire.NotificationRecord{}, http.StatusServiceUnavailable, err
+		return assistantwire.NotificationRecord{}, false, http.StatusServiceUnavailable, err
 	}
-	return runToNotification(foundRun, c.ackedRuns, c.reopenedRuns, false), http.StatusOK, nil
+	return runToNotification(foundRun, c.ackedRuns, c.reopenedRuns, false), acted, http.StatusOK, nil
 }
 
 func (c *Component) applyNotificationAck(
@@ -1453,15 +1457,15 @@ func (c *Component) applyNotificationAck(
 	targetID assistantwire.NotificationID,
 	state assistantwire.NotificationAckState,
 	now time.Time,
-) (assistantwire.NotificationRecord, int, error) {
+) (assistantwire.NotificationRecord, bool, int, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := c.loadLocked(ctx); err != nil {
-		return assistantwire.NotificationRecord{}, http.StatusServiceUnavailable, err
+		return assistantwire.NotificationRecord{}, false, http.StatusServiceUnavailable, err
 	}
 	idx := slices.IndexFunc(c.items, func(x assistantwire.NotificationRecord) bool { return x.ID == targetID })
 	if idx < 0 {
-		return assistantwire.NotificationRecord{}, http.StatusNotFound, errors.New("notification not found")
+		return assistantwire.NotificationRecord{}, false, http.StatusNotFound, errors.New("notification not found")
 	}
 	nextItems := append([]assistantwire.NotificationRecord(nil), c.items...)
 	nextAcked := maps.Clone(c.ackedRuns)
@@ -1472,6 +1476,7 @@ func (c *Component) applyNotificationAck(
 	if nextReopened == nil {
 		nextReopened = map[string]time.Time{}
 	}
+	acted := state == assistantwire.NotificationAckHandled && nextItems[idx].Ack.State == assistantwire.NotificationAckUnhandled
 	if state == assistantwire.NotificationAckHandled {
 		nextItems[idx].Ack = assistantwire.HandledNotificationAck(now)
 	} else {
@@ -1493,7 +1498,7 @@ func (c *Component) applyNotificationAck(
 		}
 	}
 	if err := c.persistCandidateLocked(ctx, now, nextItems, nextAcked, nextReopened, c.backgroundSeen.Clone()); err != nil {
-		return assistantwire.NotificationRecord{}, http.StatusServiceUnavailable, err
+		return assistantwire.NotificationRecord{}, false, http.StatusServiceUnavailable, err
 	}
-	return rec, http.StatusOK, nil
+	return rec, acted, http.StatusOK, nil
 }

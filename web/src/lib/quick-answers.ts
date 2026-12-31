@@ -4,6 +4,7 @@
 // are the chat card's (views/chat/Interactions.tsx sends them through the same resolve).
 import { approvalReviewMayApply, approvalRules } from "./approval-impact-load";
 import { confirmationEnabled } from "./approval-confirmation";
+import { isOutwardCard, outboundApprovalAllowed } from "./outbound-body";
 import { t } from "../i18n";
 import type { Resolution } from "./answered";
 import { isCommandInput, isSecretHandoff, isSecretRun } from "./tool-detail";
@@ -61,6 +62,8 @@ export function quickAnswers(ix: Interaction): QuickChoice[] | null {
       // protocol preserves Deny and dismissal unless another field changes them.
       if (requiresReview(ix)) return [deny];
       if (needsFieldValues(ix)) return null;
+      // U1-V2: no one-tap Allow on an outward card or an incomplete outward body; quick Deny stays.
+      if (isOutwardCard(ix) || !outboundApprovalAllowed(ix)) return [deny];
       const rules = reviewRules(ix);
       if (rules === undefined) return [];
       if (rules?.approvalImpact(ix)) return [deny];

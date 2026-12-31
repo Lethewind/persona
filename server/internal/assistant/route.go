@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
@@ -17,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -268,7 +270,7 @@ func (s *Service) directionTodoOps() convpins.DirectionTodoOps {
 		s.ensureTodosLoaded, s.isLeader,
 		func() []tododir.ClaimCandidate {
 			all := s.treeTodos()
-			owners := s.directionOwners(all)
+			owners := s.directionOwners(all, true)
 			out := make([]tododir.ClaimCandidate, 0, len(all))
 			for _, item := range all {
 				t := item.Todo
@@ -521,10 +523,10 @@ func (h directionHandoffHost) ReadContext(ctx context.Context, machine, oldID st
 	if s.settings(ctx).MainHandoffSkipsBackground {
 		params["skip_background"] = true // a node from before it ignores the flag and hands over every round
 	}
-	var raw mainHandoff
+	var raw json.RawMessage
 	err := s.call(read, machine, DeviceAssistantHandoff, params, &raw)
-	raw = boundLogicalHandoff(raw, true)
-	return raw.Summary, convpins.HandoffTurns(len(raw.Recent), func(i int) (string, string) { return raw.Recent[i].Role, raw.Recent[i].Text }), err
+	summary, turns, _ := logicalhistory.BoundHandoffContext(raw, true)
+	return summary, turns, err
 }
 
 func (h directionHandoffHost) ValidateTarget(ctx context.Context, oldID, targetID string) (string, string, string, error) {

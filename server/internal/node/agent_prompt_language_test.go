@@ -105,9 +105,11 @@ func TestGoldenAgentLanguageOutsideAnswer(t *testing.T) {
 			}
 			params := map[string]any{"session_id": sidA, "id": cards[0].ID, "prompt_language": tc.language, "resolution": proto.Resolution{Answers: map[string]string{"Which setting wins?": "Account"}}}
 			// The language alone cannot make an untrusted answer bypass the peer gate.
+			shortPeerWait(t, 500*time.Millisecond)
 			if _, err := request(t, n, "codex.answer", params); refusalCode(err) != peerHeld {
 				t.Fatalf("language granted authority: %v", err)
 			}
+			shortPeerWait(t, 3*time.Second)
 			if _, err := request(t, n, nodeproto.OwnerCardAnswer, params); err != nil {
 				t.Fatal(err)
 			}

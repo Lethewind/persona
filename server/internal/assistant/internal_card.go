@@ -87,22 +87,15 @@ type turnInput struct {
 func (s *Service) permissionTurnInput(ctx context.Context, ix proto.Interaction) turnInput {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	// Always read live turn items from the runtime: an active first turn (for example an Antigravity session whose
 	items, read := s.lastTurnItems(withLiveHistoryRead(ctx), s.canonical(ix.MachineID), ix.SessionID)
 	if !read || len(items) == 0 {
 		return turnInput{err: errors.New("unattended permission turn unavailable")}
 	}
 	owner, background, err := cardpolicy.ScanPermissionTurnItems(items)
-	if err != nil {
-		return turnInput{err: err}
+	if err == nil && !owner && !background {
+		err = errors.New("unattended permission has no current input")
 	}
-	if owner {
-		return turnInput{owner: true}
-	}
-	if !background {
-		return turnInput{err: errors.New("unattended permission has no current input")}
-	}
-	return turnInput{}
+	return turnInput{owner: owner, err: err}
 }
 
 // ownerStartedSupervisorPermission: a supervising conversation (main, background supervisor, leader) asks for a tool

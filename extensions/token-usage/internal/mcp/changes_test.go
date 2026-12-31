@@ -127,6 +127,41 @@ func TestUsageChangesOnPeakDate(t *testing.T) {
 	}
 }
 
+func TestUsageChangesHiddenTiesByDirection(t *testing.T) {
+	st := store.Open("")
+	// Two request increases tie, but the same sum of decreases has a unique leader.
+	for i, delta := range []int{10, 10, 2, -10, -6, -6} {
+		name := string(rune('a' + i))
+		if _, err := st.Merge("desk", []store.Bucket{
+			{Minute: nowAt().AddDate(0, 0, -2).Unix(), Model: name, Requests: 15},
+			{Minute: nowAt().AddDate(0, 0, -1).Unix(), Model: name, Requests: 15 + delta, Input: int64(i + 1)},
+		}, loc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.Merge("laptop", []store.Bucket{
+		{Minute: nowAt().AddDate(0, 0, -1).Unix(), Model: "outside", Requests: 10},
+	}, loc); err != nil {
+		t.Fatal(err)
+	}
+
+	const query = `{"name":"usage_changes","arguments":{"dim":"model","machine":"desk","metric":"req","days":1,`
+	short := usageReply(t, st, query+`"n":1}}`)
+	up, down := short["increases"].(map[string]any), short["decreases"].(map[string]any)
+	if up["omitted_ties"] != 1.0 || up["other_groups"] != 2.0 || down["other_groups"] != 2.0 ||
+		up["other_delta"].(map[string]any)["req"] != 12.0 || down["other_delta"].(map[string]any)["req"] != -12.0 {
+		t.Fatalf("unexpected hidden changes: %v", short)
+	}
+	if _, ok := down["omitted_ties"]; ok {
+		t.Fatalf("unique largest decrease reported as a tie: %v", down)
+	}
+	longer := usageReply(t, st, query+`"n":2}}`)
+	if _, ok := longer["increases"].(map[string]any)["omitted_ties"]; ok ||
+		longer["decreases"].(map[string]any)["omitted_ties"] != 1.0 {
+		t.Fatalf("only the second largest decrease should have a hidden tie: %v", longer)
+	}
+}
+
 func TestUsageChangesHistoricalWindow(t *testing.T) {
 	zone, err := time.LoadLocation("America/New_York")
 	if err != nil {

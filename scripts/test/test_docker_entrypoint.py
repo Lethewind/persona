@@ -737,7 +737,7 @@ esac
         self.assertNotEqual(res.returncode, 0)
         self.assertTrue(any("stop" in c and "hub-green" in c for c in calls), calls)
         self.assertTrue(any("start hub-blue" in c for c in calls), calls)
-        self.assertFalse(any("up" in c and "hub-blue" in c for c in calls), calls)
+        self.assertFalse(any(" up " in c and "hub-blue" in c for c in calls), calls)
         self.assertIn("rolled back cleanly to hub-blue", res.stderr)
 
     def test_manager_if_changed_skips_unchanged_and_rolls_on_change(self):

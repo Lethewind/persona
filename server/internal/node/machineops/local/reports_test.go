@@ -86,6 +86,18 @@ func TestHealthReportsPairRecordsNewestFirst(t *testing.T) {
 	}
 }
 
+func TestHealthReportTitlePreservesTimestampOnlyStem(t *testing.T) {
+	if got := healthReportTitle("-20261106-093000.pdf"); got != "-20261106-093000" {
+		t.Fatalf("healthReportTitle(-20261106-093000.pdf) = %q, want %q", got, "-20261106-093000")
+	}
+	dir := filepath.Join(t.TempDir(), "reports")
+	writeReports(t, dir, "-20261106-093000.pdf")
+	list, err := ListHealthReports(dir)
+	if err != nil || len(list) != 1 || list[0].Title != "-20261106-093000" {
+		t.Fatalf("timestamp-only report list = %+v, err=%v", list, err)
+	}
+}
+
 func TestDeleteHealthReportTakesItsRecord(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "reports")
 	writeReports(t, dir, "a.pdf", "a.md", "b.pdf", "c.pdf", "c.png", "c.md")

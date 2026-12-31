@@ -141,8 +141,9 @@ describe("the sidebar's assistant switcher", () => {
     await render();
     expect(head().textContent).toContain("助手");
     expect(head().textContent).toContain("在线 · server");
-    expect(head().querySelector("[data-avatar-status=green]")).not.toBeNull();
+    // one mark on the face: the waiting mark takes the green online dot's place, "online" is in the line beside it
     expect(head().querySelector("[data-avatar-waiting]")).not.toBeNull();
+    expect(head().querySelector("[data-avatar-status]")).toBeNull();
     expect(head().getAttribute("aria-label")).toContain("其他助手有事项等待你处理");
     expectDescribedStatus("在线 · server");
     // on 工作 itself: what waits is its own (its pages count it), and the default's one inbox item is another's
@@ -177,7 +178,8 @@ describe("the sidebar's assistant switcher", () => {
     await open();
     const avatar = (id: string) => document.querySelector(`[role="menu"] [data-assistant-avatar="${id}"]`)!;
     expect(avatar("assistant").querySelector('svg[viewBox="0 0 1024 1024"]')).not.toBeNull();
-    expect(avatar("assistant").querySelector('[data-avatar-status="green"]')?.className).toContain("ring-surface");
+    // the 28 px row face carries no status dot: the row's line says the status, its count is the one mark
+    expect(avatar("assistant").querySelector("[data-avatar-status]")).toBeNull();
     expect(avatar("m-1").textContent).toBe("工");
   });
 

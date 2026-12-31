@@ -3,7 +3,7 @@
 // bridge must not reopen the feed; an actual source rewrite must replace it.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { ItemsEvent, listenSession } from "../../lib/store";
 import type { Item, ItemsPage } from "../../lib/types";
 import type { Transcript } from "./useTranscript";
@@ -74,6 +74,11 @@ function Probe({ cache }: { cache?: { scope: string; manager?: string } } = {}) 
   transcript = useTranscript("public-machine", "logical-conversation", { assistant: true, cache });
   return null;
 }
+beforeAll(async () => {
+  // Preload lazy reconcile chunks outside fake timers so op 6 (reconcileCachedResponse) settles deterministically.
+  await Promise.all([import("../../lib/transcript-reconcile"), import("./carry-over")]);
+}, 30_000);
+
 beforeEach(async () => {
   vi.useFakeTimers(); phase = 1; reads = 0; urls = []; transientEmptyOnce = false; holdNextRead = false; pendingReadResolve = null;
   localStorage.clear();
@@ -184,7 +189,7 @@ it("preserves rendered items when cacheScope toggles in both directions on the s
   holdNextRead = true;
   act(() => root.render(<Probe cache={{ scope: auth, manager: "" }} />));
   expect(transcript.items.map(item => item.text)).toEqual(["source"]);
-  await act(async () => { pendingReadResolve?.(); });
+  await act(async () => { pendingReadResolve?.(); await vi.dynamicImportSettled(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
   expect(transcript.items.map(item => item.text)).toEqual(["source"]);
   expect(readFeedCache(auth)?.items.map(item => item.text)).toEqual(["source"]);
@@ -219,7 +224,7 @@ it("does not synchronously blank rendered items when enabling cacheScope over a 
   holdNextRead = true;
   act(() => root.render(<Probe cache={{ scope: auth, manager: "" }} />));
   expect(transcript.items.map(item => item.text)).toEqual(["source"]);
-  await act(async () => { pendingReadResolve?.(); });
+  await act(async () => { pendingReadResolve?.(); await vi.dynamicImportSettled(); });
   await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
   expect(transcript.items.map(item => item.text)).toEqual(["source"]);
   expect(readFeedCache(auth)?.items.map(item => item.text)).toEqual(["source"]);

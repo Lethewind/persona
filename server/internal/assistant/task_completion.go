@@ -252,7 +252,7 @@ func (s *Service) resumedAcceptError(ctx context.Context, t Todo) error {
 	lists := machineSessions{}
 	rawAgents := s.withPersonWait(s.taskAgentsIn(ctx, t, lists))
 	_, cur, _, gone, _ := settledRoundAgents(ctx, s, t, rawAgents, true)
-	active, now := activeUnsupersededAgents(t, gone), time.Now()
+	active, now := s.taskRunLinks(ctx, activeUnsupersededAgents(t, gone)), time.Now()
 	return taskapp.ResumedReviewError(t.ID, rawAgents, cur, func() taskapp.RoundStop { return s.resumedRoundStop(ctx, t, *t.Supervision.ResumedAt) }, len(active), func(i int) (string, string, string, bool) {
 		a := active[i]
 		return a.MachineID, a.SessionID, a.Title, !s.machineFresh(a.MachineID) || lists[a.MachineID].err != nil

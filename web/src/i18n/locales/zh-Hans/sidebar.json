@@ -78,6 +78,7 @@
   "exit_fullscreen": "退出全屏",
   "appearance": "外观",
   "disconnect": "断开当前浏览器…",
+  "disconnect_app": "断开当前应用…",
   "online": "在线",
   "offline": "离线",
   "needs_you_suffix_one": "个需要你",

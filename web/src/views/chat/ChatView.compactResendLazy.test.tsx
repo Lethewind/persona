@@ -86,6 +86,14 @@ vi.mock("../../ui/atoms", async (importOriginal) => ({
   toast: toastSpy,
 }));
 
+const waitForCompactionMock = vi.hoisted(() => ({
+  handler: null as (() => Promise<typeof import("../../lib/wait-for-compaction")>) | null,
+}));
+vi.mock("../../lib/wait-for-compaction", async (importOriginal) => {
+  if (waitForCompactionMock.handler) return await waitForCompactionMock.handler();
+  return await importOriginal<typeof import("../../lib/wait-for-compaction")>();
+});
+
 const { ChatView } = await import("../shell/chat/ChatView");
 const { t } = await import("../../i18n");
 const { loadPages } = await import("../../lib/lazy-page");
@@ -120,7 +128,7 @@ beforeEach(() => {
     hasMore: false,
     streaming: "",
   };
-  vi.doUnmock("../../lib/wait-for-compaction");
+  waitForCompactionMock.handler = null;
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes("/compact")) {
@@ -153,10 +161,10 @@ describe("ChatView compactAndResend lazy dynamic import guards", () => {
     process.on("unhandledRejection", onUnhandled);
     try {
       let importStarted = false;
-      vi.doMock("../../lib/wait-for-compaction", async () => {
+      waitForCompactionMock.handler = async () => {
         importStarted = true;
         throw new Error("chunk load failed");
-      });
+      };
       act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
       await flush();
 
@@ -185,11 +193,11 @@ describe("ChatView compactAndResend lazy dynamic import guards", () => {
     let releaseImport!: () => void;
     let importStarted = false;
     const importGate = new Promise<void>((resolve) => { releaseImport = resolve; });
-    vi.doMock("../../lib/wait-for-compaction", async () => {
+    waitForCompactionMock.handler = async () => {
       importStarted = true;
       await importGate;
       return await vi.importActual<typeof import("../../lib/wait-for-compaction")>("../../lib/wait-for-compaction");
-    });
+    };
 
     const draw = async () => {
       act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
@@ -200,8 +208,10 @@ describe("ChatView compactAndResend lazy dynamic import guards", () => {
     const btn = host.querySelector<HTMLButtonElement>('[data-testid="compact-and-resend"]');
     expect(btn).not.toBeNull();
     act(() => { btn!.click(); });
-    await flush();
-    expect(importStarted).toBe(true);
+    await vi.waitFor(async () => {
+      await flush();
+      expect(importStarted).toBe(true);
+    }, { timeout: 4000 });
 
     // While dynamic import() is still pending, the error disappears and a new unrelated user turn arrives.
     state.session = { ...IDLE, assistant: true, turn_error_code: undefined };

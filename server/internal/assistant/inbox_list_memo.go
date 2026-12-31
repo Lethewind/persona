@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
@@ -34,7 +35,7 @@ type inboxListResponse struct {
 	AsOf          time.Time                         `json:"as_of"`
 	Items         []record.InboxItem                `json:"items"`
 	StoredSources *assistantwire.InboxStoredSources `json:"stored_sources,omitempty"`
-	Triage        InboxTriage                       `json:"triage"`
+	Triage        assist.TriageStatus               `json:"triage"`
 	AIVisible     bool                              `json:"ai_visible,omitempty"`
 }
 

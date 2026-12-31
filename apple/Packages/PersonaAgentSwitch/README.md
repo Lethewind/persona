@@ -102,7 +102,7 @@ authority for applying a switch.
 - [Cross-client tracking](../../../spec/cross-client-tracking.yaml), `agent-engine-switch`.
 - [Protocol](../../../docs/protocol/protocol.md#switching-a-running-agent-to-another-engine-engine_switch-5054),
   [Hub modes](../../../server/internal/hub/ultracode.go), [Hub send](../../../server/internal/hub/send.go),
-  [node switch](../../../server/internal/node/engine_switch.go) and [session wire](../../../server/internal/proto/session_wire.go).
+  [node switch](../../../server/internal/node/sessionexec/switchflow/move.go) and [session wire](../../../server/internal/proto/session_wire.go).
 - [Web picker](../../../web/src/lib/session-panel.ts), [Web modes client](../../../web/src/views/chat/SessionDialogs.tsx),
   [Web send](../../../web/src/views/shell/chat/ChatView.tsx) and [Web windows](../../../web/src/lib/engine-stretches.ts).
 - [Android outbox transport](../../../android/core/hub/src/main/kotlin/persona/core/hub/HttpMessageTransport.kt) and

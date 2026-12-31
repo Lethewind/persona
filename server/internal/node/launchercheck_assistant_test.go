@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -191,7 +192,7 @@ func TestLauncherCheckAssistantTurnAfterAToolSearchRefusal(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if v, ok := settingsEnv(s)[toolSearchEnv]; ok {
+		if v, ok := assistantrecovery.SettingsEnv(s)[toolSearchEnv]; ok {
 			return v
 		}
 		return "-"

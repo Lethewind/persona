@@ -28,13 +28,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.time.Instant
 import java.time.ZoneId
 import persona.core.contracts.CoreText
-import persona.core.contracts.PaseoAgent
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
-import persona.core.contracts.TraeCliDisplayName
 import persona.core.contracts.UsageLimitWhen
-import persona.core.contracts.isTraeCliId
-import persona.core.designsystem.AgentMarkKind
+import persona.core.designsystem.JAgentAvatar
 import persona.core.designsystem.JCard
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JStatusDot
@@ -44,13 +41,9 @@ import persona.core.designsystem.Status
 import persona.core.designsystem.Tokens
 import persona.core.designsystem.currentLocale
 import persona.core.designsystem.icons.PersonaIcons
-import persona.core.designsystem.knownAgentMark
 import persona.core.designsystem.text
 import persona.core.domain.lines.ApiErrorInfo
-import persona.core.domain.lines.CollaborationCalls
-import persona.core.domain.models.ExecutionRules
 import persona.core.domain.tasks.AgentHandoff
-import persona.core.domain.tasks.AssistantLines
 import persona.core.domain.tasks.DispatchHint
 import persona.core.domain.tasks.HandoffWake
 import persona.core.domain.tasks.HandoffTodoSync
@@ -129,7 +122,7 @@ internal fun AgentHandoffCards(handoffs: List<AgentHandoff>, host: AssistantTask
     }
 }
 
-/** cindy's hand-off card: a round ↳, the title and badge, when the Agent last moved and its state, and ↗. */
+/** Hand-off card aligned with Web `HandoffCard`: 28dp Agent avatar with status badge, title + wake badge, compact metadata, status word, and open icon. */
 @Composable
 internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, modifier: Modifier = Modifier) {
     val palette = PersonaTheme.palette
@@ -158,20 +151,103 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
     val title = session?.title?.trim()?.takeIf { it.isNotEmpty() }
         ?: handoff.agentTitle?.trim()?.takeIf { it.isNotEmpty() }
         ?: handoff.title.ifBlank { stringResource(R.string.chat_tasks_default_title) }
-    JCard(modifier.heightIn(min = Tokens.MinTouch.android).semantics(mergeDescendants = true) {},
-        onClick = open, padding = Tokens.Space.l) {
+    val identity = rememberHandoffAgentIdentity(handoff, session, todo, host, hasAgent = agent)
+    val openForTurnErrors = agent && !closed && !handoff.superseded
+    val ticking = agent && (!session?.turnError.isNullOrBlank() || identity.lastActiveAt != null)
+    val now by rememberNow(60_000, ticking)
+    val nowMs = now.toEpochMilli()
+    val isUsageLimited = openForTurnErrors && session?.isUsageLimited(nowMs) == true
+    val isInterrupted = openForTurnErrors && !isUsageLimited && session?.interrupted == true
+    val over = agent && handoff.superseded && handoff.earlierAgentState(session, closed) == null
+    val sessionStatus = if (over) Status.Idle else session?.status()
+    val avatarStatus = when {
+        isInterrupted || handoff.failure != null -> Status.Error
+        isUsageLimited -> Status.NeedsYou
+        over -> Status.Idle
+        sessionStatus != null -> sessionStatus
+        agent || (!handoff.ended && handoff.placementWait == null && handoff.prerequisiteWait == null) -> Status.Working
+        else -> Status.Idle
+    }
+    val avatarWaiting = !isInterrupted && !isUsageLimited && (
+        session?.backgroundWaiting == true ||
+            (!agent && (handoff.placementWait != null || handoff.prerequisiteWait != null))
+    )
+    val avatarSpinning = !avatarWaiting && avatarStatus == Status.Working && !handoff.ended
+    val showAvatar = !handoff.ended && handoff.failure == null && identity.avatarSpec != null
+    val statusWord: Pair<String, androidx.compose.ui.graphics.Color>? = when {
+        !agent -> null
+        isUsageLimited -> stringResource(R.string.chat_usage_limit) to palette.cautionText
+        isInterrupted -> stringResource(R.string.chat_exchange_interrupted) to palette.danger.text
+        over -> CoreText.of(CoreText.Key.StateDone).text() to palette.ink2
+        sessionStatus != null -> sessionStatus.localizedLabel to if (sessionStatus == Status.NeedsYou) palette.status(Status.NeedsYou).text else palette.ink2
+        else -> null
+    }
+    val timeText = if (agent) {
+        identity.lastActiveAt?.let { formatLastActive(it, now) } ?: stringResource(R.string.chat_handoff_not_active)
+    } else {
+        null
+    }
+
+    JCard(
+        modifier.heightIn(min = Tokens.MinTouch.android).semantics(mergeDescendants = true) {},
+        onClick = open,
+        padding = Tokens.Space.l,
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.m)) {
-            Box(Modifier.size(Tokens.Size.wellXS).clip(CircleShape).background(palette.sunken), contentAlignment = Alignment.Center) {
-                JIcon(PersonaIcons.followOn, decorative = true, size = Tokens.Size.iconXS, tint = palette.ink)
+            if (showAvatar && identity.avatarSpec != null) {
+                JAgentAvatar(
+                    spec = identity.avatarSpec,
+                    status = avatarStatus,
+                    modifier = Modifier.testTag("handoff-avatar"),
+                    waiting = avatarWaiting,
+                    spinning = avatarSpinning,
+                    dimmed = session == null,
+                )
+            } else {
+                Box(Modifier.size(Tokens.Size.wellXS).testTag("handoff-mark-fallback"), contentAlignment = Alignment.Center) {
+                    when {
+                        handoff.failure != null -> JIcon(
+                            PersonaIcons.errorFilled,
+                            contentDescription = null,
+                            size = Tokens.Size.iconXS,
+                            tint = palette.danger.dot,
+                            decorative = true,
+                        )
+                        handoff.ended -> JStatusDot(Status.Idle, breathes = false)
+                        avatarWaiting -> JIcon(
+                            PersonaIcons.backgroundWaiting,
+                            contentDescription = null,
+                            size = Tokens.Size.iconXS,
+                            tint = palette.ink3,
+                            decorative = true,
+                        )
+                        else -> JStatusDot(avatarStatus, spinning = avatarSpinning, breathes = false)
+                    }
+                }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-                    Text(title, Modifier.weight(1f, fill = false), style = PersonaTheme.type.bodyStrong, color = palette.ink,
-                        maxLines = if (host.collaborationRolesEnabled) 2 else 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        title,
+                        Modifier.weight(1f, fill = false),
+                        style = PersonaTheme.type.bodyStrong,
+                        color = palette.ink,
+                        maxLines = if (host.collaborationRolesEnabled) 2 else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     HandoffBadge(handoff.wake)
                 }
-                if (host.collaborationRolesEnabled) HandoffBindingLine(handoff, session)
-                HandoffMeta(handoff, session, agent, closed)
+                ProgressAgentMetaLine(
+                    bindingText = identity.bindingText,
+                    machineName = identity.machineName,
+                    machineOffline = identity.machineOffline,
+                    timeText = timeText,
+                    modifier = Modifier.testTag("handoff-agent-meta"),
+                    bindingTag = "handoff-binding",
+                    deviceTag = "handoff-device",
+                    timeTag = "handoff-time",
+                )
+                HandoffDetailLine(handoff, session, agent, isUsageLimited, isInterrupted, nowMs)
                 if (rolePipeline != null) {
                     val pipelineStopped = MainPipelineDockLogic.stoppedState(
                         rolePipeline,
@@ -180,65 +256,18 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
                     PipelineLaunchReceipt(rolePipeline, pipelineStopped)
                 }
             }
+            if (statusWord != null) {
+                Text(
+                    text = statusWord.first,
+                    style = PersonaTheme.type.caption,
+                    color = statusWord.second,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (interactive) JIcon(PersonaIcons.open, decorative = true, size = Tokens.Size.iconXS, tint = palette.ink2)
         }
-    }
-}
-
-@Composable
-private fun HandoffBindingLine(handoff: AgentHandoff, session: Session?) {
-    val binding = handoff.binding
-    val catalogs = LocalCollaborationRoles.current?.catalog
-    val resolved = remember(binding, catalogs) {
-        binding?.let { bound ->
-            CollaborationCalls.resolveRole(CollaborationCalls.RoleIdentity(
-                handle = bound.handle,
-                displayName = bound.role?.takeIf { it != bound.handle },
-                engine = bound.agent,
-            ), catalogs)
-        }
-    }
-    // The role strings below already carry the leading "@"; a resolved unknown handle arrives as "@write".
-    val role = (resolved?.name ?: binding?.role)?.trim()?.removePrefix("@")?.takeIf(String::isNotEmpty)
-    val reportedLauncher = binding?.takeIf { it.agent == handoff.reportedAgent }?.launcher
-    val agent = when {
-        session?.isCodex == true -> "Codex"
-        else -> session?.let { executionAgentName(it.agent, it.launcher, it.agentLabelHint) }
-            ?: executionAgentName(handoff.reportedAgent, reportedLauncher)
-            ?: executionAgentName(binding?.agent, binding?.launcher, allowLauncherOnly = true)
-    }
-    val label = when {
-        role != null && agent != null -> stringResource(R.string.chat_handoff_role_and_agent, role, agent)
-        role != null -> stringResource(R.string.chat_handoff_role, role)
-        else -> agent ?: return
-    }
-    Text(label, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2,
-        maxLines = 2, overflow = TextOverflow.Ellipsis)
-}
-
-/** The reported product name, without inferring the Agent from its model or naming its hosting engine. */
-private fun executionAgentName(
-    agent: String?,
-    launcher: String?,
-    label: String? = null,
-    allowLauncherOnly: Boolean = false,
-): String? {
-    val reported = agent?.trim()?.takeUnless { it.isEmpty() || it.equals("unknown", ignoreCase = true) }
-    val provider = launcher?.trim()?.takeIf(String::isNotEmpty)
-    val named = label?.trim()?.takeUnless {
-        it.isEmpty() || it.equals(PaseoAgent, ignoreCase = true) || it.equals("unknown", ignoreCase = true)
-    }
-    val product = if (reported.equals(PaseoAgent, ignoreCase = true)) provider else reported
-    val candidate = product ?: named ?: provider.takeIf { allowLauncherOnly }
-    if (isTraeCliId(candidate)) return TraeCliDisplayName
-    return when (val mark = knownAgentMark(candidate)) {
-        AgentMarkKind.Claude -> ExecutionRules.runtimeLabel("claude")
-        AgentMarkKind.Trae -> "TRAE"
-        AgentMarkKind.Gemini -> "Gemini CLI"
-        AgentMarkKind.Dsh -> "DSH"
-        AgentMarkKind.Antigravity -> named ?: ExecutionRules.runtimeLabel("agy")
-        null -> named ?: if (candidate == "omp") ExecutionRules.runtimeLabel(candidate) else product
-        else -> mark.name
     }
 }
 
@@ -261,47 +290,38 @@ private fun HandoffBadge(wake: HandoffWake) {
 }
 
 @Composable
-private fun HandoffMeta(handoff: AgentHandoff, session: Session?, agent: Boolean, closed: Boolean) {
+private fun HandoffDetailLine(
+    handoff: AgentHandoff,
+    session: Session?,
+    agent: Boolean,
+    isUsageLimited: Boolean,
+    isInterrupted: Boolean,
+    nowMs: Long,
+) {
     val palette = PersonaTheme.palette
     if (agent) {
-        val at = AssistantLines.time(handoff.releasedAt?.takeIf { handoff.superseded } ?: session?.activityAt ?: session?.updatedAt)
-        // a later plan carried the task on: its card says what holds the task, this one only how its own Agent is (#11854)
-        val open = !closed && !handoff.superseded
-        // the minute tick, so a usage limit's line and Continue change when its grace ends
-        val ticking = !session?.turnError.isNullOrBlank()
-        val now by rememberNow(60_000, ticking || at != null)
-        val nowMs = now.toEpochMilli()
         // a usage limit, the task still open: when it resets, in the caution color, not "Interrupted" (#8237)
-        if (open && session?.isUsageLimited(nowMs) == true) {
-            Text(usageLimitCardLine(session, nowMs), Modifier.testTag("handoff-usage-limit"), style = PersonaTheme.type.caption,
-                color = palette.cautionText, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (isUsageLimited && session != null) {
+            Text(
+                usageLimitCardLine(session, nowMs),
+                Modifier.testTag("handoff-usage-limit"),
+                style = PersonaTheme.type.caption,
+                color = palette.cautionText,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
             return
         }
         // a turn the model service cut off, the task still open: said here, in the danger color (#8237)
-        if (open && session?.interrupted == true) {
-            Text(interruptedLine(session.turnError), Modifier.testTag("handoff-interrupted"), style = PersonaTheme.type.caption,
-                color = palette.danger.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            return
-        }
-        val over = handoff.superseded && handoff.earlierAgentState(session, closed) == null
-        val status = if (over) Status.Idle else session?.status()
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
-            if (at != null) {
-                JIcon(PersonaIcons.time, decorative = true, size = Tokens.Size.markXS, tint = palette.ink2)
-                Text(lastActive(at, now), Modifier.weight(1f, fill = false), style = PersonaTheme.type.caption, color = palette.ink2,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-            } else {
-                Text(stringResource(R.string.chat_handoff_not_active), Modifier.weight(1f, fill = false), style = PersonaTheme.type.caption,
-                    color = palette.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (status != null) {
-                Text("·", style = PersonaTheme.type.caption, color = palette.ink3, maxLines = 1)
-                JStatusDot(status)
-                val attention = status == Status.NeedsYou
-                Text(if (over) CoreText.of(CoreText.Key.StateDone).text() else status.localizedLabel,
-                    style = PersonaTheme.type.caption, maxLines = 1, softWrap = false,
-                    color = if (attention) palette.status(Status.NeedsYou).text else palette.ink2)
-            }
+        if (isInterrupted && session != null) {
+            Text(
+                interruptedLine(session.turnError),
+                Modifier.testTag("handoff-interrupted"),
+                style = PersonaTheme.type.caption,
+                color = palette.danger.text,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         return
     }
@@ -323,19 +343,6 @@ private fun HandoffMeta(handoff: AgentHandoff, session: Session?, agent: Boolean
 internal fun PrerequisiteWait.displayText(): String =
     if (titles.isEmpty()) stringResource(R.string.chat_tasks_waiting_for_other_tasks)
     else stringResource(R.string.chat_tasks_waiting_for_named_tasks, titles.joinToString(stringResource(R.string.chat_tasks_list_separator)))
-
-@Composable
-private fun lastActive(at: Instant, now: Instant): String {
-    val elapsed = (now.toEpochMilli() - at.toEpochMilli()).coerceAtLeast(0)
-    if (elapsed < 45_000) return stringResource(R.string.chat_handoff_active_now)
-    val minutes = elapsed / 60_000
-    val whenText = when {
-        minutes < 60 -> stringResource(R.string.chat_handoff_minutes_ago, minutes)
-        minutes < 60 * 24 -> stringResource(R.string.chat_handoff_hours_ago, minutes / 60)
-        else -> stringResource(R.string.chat_handoff_days_ago, minutes / (60 * 24))
-    }
-    return stringResource(R.string.chat_handoff_last_active, whenText)
-}
 
 /** The hand-off card's line: "Didn't start: <why>", or the one sentence that asks to open the task. */
 @Composable

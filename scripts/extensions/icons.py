@@ -14,6 +14,10 @@ import xml.etree.ElementTree as ET
 import zlib
 
 MAX_BYTES = 2 * 1024 * 1024
+# Official source-tree display icon budget enforced by validate_registry (#51767).
+# Keeps the monorepo free of uncompressed 1024x1024 placeholder copies while
+# preserving MAX_BYTES (2 MiB) as the runtime/archive protocol ceiling.
+MAX_OFFICIAL_ICON_BYTES = 64 * 1024
 MAX_DIMENSION = 4096
 MAX_SVG_ELEMENTS = 2000
 MAX_SVG_DEPTH = 32
@@ -280,11 +284,13 @@ def validate_image(data, path):
     return png_size(data) if path.endswith(".png") else svg_size(data)
 
 
-def validate_icon(root, path):
+def validate_icon(root, path, max_bytes=None):
     if not valid_path(path):
         raise ValueError("icon must be a clean assets/ PNG or SVG path (at most 240 characters)")
     file = contained_file(root, path)
     data = _read_bounded(file, "icon must be nonempty and at most 2 MiB")
+    if max_bytes is not None and len(data) > max_bytes:
+        raise ValueError("icon %s is %d bytes, exceeding the %d-byte budget" % (path, len(data), max_bytes))
     width, height = validate_image(data, path)
     return {"path": path, "sha256": hashlib.sha256(data).hexdigest(), "format": file.suffix[1:], "width": width, "height": height}
 
@@ -364,7 +370,7 @@ def validate_registry(root, manifests):
         text(record["usage"])
         if record["path"] != declared[id]:
             raise ValueError("icon registry path differs from manifest")
-        actual = validate_icon(root / "extensions" / id, record["path"])
+        actual = validate_icon(root / "extensions" / id, record["path"], max_bytes=MAX_OFFICIAL_ICON_BYTES)
         for key, value in actual.items():
             if key in ("width", "height") and (type(record[key]) not in (int, float) or not math.isfinite(record[key])):
                 raise ValueError("icon registry dimensions must be finite numbers")

@@ -5,19 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"slices"
-	"strings"
-	"sync"
-	"sync/atomic"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/cardreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/logicalhistorytest"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/sharedresources"
 	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
@@ -30,6 +24,14 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/repositorywire"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 // agyTurn is a conversation switched from Claude Code (segment one, frozen at line 6) to agy (segment two, from
@@ -179,10 +181,8 @@ func logicalPair(t *testing.T, engine string, source ...string) (*Service, *fake
 	if err := d.AdoptConversation(ctx, "server", "side-chat", "one", src, "h1"); err != nil {
 		t.Fatal(err)
 	}
-	p, _ := json.Marshal(logicalSwitchRequest{OperationID: "operation", ExpectedEpoch: 1, MachineID: "server", Launcher: engine, Model: "target-model", Effort: "medium"})
-	if err := d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "operation", ExpectedEpoch: 1, SourceSegment: "one", Request: p}); err != nil {
-		t.Fatal(err)
-	}
+	p, _ := json.Marshal(convswitch.LogicalSwitchRequest{OperationID: "operation", ExpectedEpoch: 1, MachineID: "server", Launcher: engine, Model: "target-model", Effort: "medium"})
+	mustDo(t, d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "operation", ExpectedEpoch: 1, SourceSegment: "one", Request: p}))
 	if err := d.PutConversationHandoff(ctx, "server", "side-chat", "operation", json.RawMessage(`{"summary":"fake source summary","recent":[{"role":"user","text":"same conversation"}]}`)); err != nil {
 		t.Fatal(err)
 	}
@@ -215,18 +215,18 @@ func activatePair(t *testing.T, d *db.DB) *db.LogicalConversation {
 
 func logicalSummaryTestTimeout(t *testing.T, d time.Duration) {
 	t.Helper()
-	old := logicalSummaryTimeout
-	logicalSummaryTimeout = d
-	t.Cleanup(func() { logicalSummaryTimeout = old })
+	old := logicalhistory.SummaryTimeout
+	logicalhistory.SummaryTimeout = d
+	t.Cleanup(func() { logicalhistory.SummaryTimeout = old })
 }
 
+type mainHandoff = logicalhistorytest.MainHandoff
+
 func logicalSummaryTestHandoff() mainHandoff {
-	h := mainHandoff{}
-	h.Recent = append(h.Recent, struct {
+	return mainHandoff{Recent: []struct {
 		Role string `json:"role"`
 		Text string `json:"text"`
-	}{Role: "user", Text: "fake recent turn"})
-	return h
+	}{{Role: "user", Text: "fake recent turn"}}}
 }
 
 // machineFallbackTestRig sets up a multi-machine conversation-switch fixture backed by real Postgres,
@@ -289,7 +289,7 @@ func newMachineFallbackRig(t *testing.T) *machineFallbackTestRig {
 		r.mu.Lock()
 		sup := r.supervisionOK[machine]
 		r.mu.Unlock()
-		return segmentTarget{Registered: true, Engine: engine, SupervisionPolicy: sup, Prepare: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: engine, SupervisionPolicy: sup, Prepare: true}, nil
 	})
 
 	base.f.answerNode("assistant.segment.prepare", func(machine string, raw json.RawMessage) (any, error) {

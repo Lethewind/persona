@@ -139,8 +139,13 @@ describe("BackgroundActivity focus without blocking on work chunks (#44203 P2)",
     await act(async () => {
       root.render(<BackgroundActivity open onClose={() => {}} mid={MID} sid={SID} focusTarget={{ itemId: "a1#0", nonce: 70 }} />);
     });
-    // Let every macrotask/microtask settle without pumping a frame: the chunk must not have been started.
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    // Let SupervisionTrace's lazy chunk settle so the already-mounted answer row is in the DOM before the landing frame
+    // runs (without pumping a frame); the unrelated ActionRow detail chunk must still not have been started.
+    // Poll with per-tick act() boundaries so React commits the resolved Suspense subtree inside the wait loop.
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+      expect(document.querySelector('[data-items~="a1#0"]')).not.toBeNull();
+    }, { timeout: 4000 });
     expect(rowChunk.calls).toBe(0);
 
     await pumpFrames(3);
@@ -175,9 +180,10 @@ describe("BackgroundActivity focus without blocking on work chunks (#44203 P2)",
 
     // Pump past the bounded frame window; the hung chunk never resolves, yet the round fallback must land.
     await pumpFrames(25);
-    for (let i = 0; i < 100 && rowChunk.calls === 0; i += 1) {
-      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    }
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+      expect(rowChunk.calls).toBe(1);
+    }, { timeout: 4000 });
 
     expect(rowChunk.calls).toBe(1);
     const round = document.querySelector<HTMLElement>('[data-background-round="seg:old-r#0"]');

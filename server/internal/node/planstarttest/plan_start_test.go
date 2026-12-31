@@ -209,6 +209,7 @@ type fakeHerdrServer struct {
 	screen        string
 	started       bool
 	closed        bool
+	fresh         bool // a tab was made and nothing typed into it yet: its shell is in front
 	typedCommands []string
 	resumeArgv    []string
 	resumeDone    chan struct{}
@@ -325,18 +326,20 @@ func (s *fakeHerdrServer) serveConn(c net.Conn) {
 				}
 			}
 		case "workspace.create":
+			s.fresh = true
 			result = map[string]any{
 				"workspace": map[string]any{"workspace_id": "w1", "label": "Plan"},
 				"tab":       map[string]any{"tab_id": "w1:t1"},
 				"root_pane": map[string]any{"pane_id": "w1:p1"},
 			}
 		case "tab.create":
+			s.fresh = true
 			result = map[string]any{
 				"tab":  map[string]any{"tab_id": "w1:t1"},
 				"pane": map[string]any{"pane_id": "w1:p1"},
 			}
 		case "pane.process_info":
-			if s.started && !s.closed {
+			if s.started && !s.closed && !s.fresh {
 				kind := s.agentType
 				if kind == "" {
 					kind = "claude"
@@ -354,6 +357,7 @@ func (s *fakeHerdrServer) serveConn(c net.Conn) {
 				s.onPrompt(text)
 			}
 		case "pane.send_input":
+			s.fresh = false
 			text, _ := req.Params["text"].(string)
 			cmd := readStartScriptCommand(text)
 			s.typedCommands = append(s.typedCommands, cmd)
@@ -377,7 +381,10 @@ func (s *fakeHerdrServer) serveConn(c net.Conn) {
 				}
 			}
 		case "pane.read":
-			if s.started && !s.closed {
+			if s.fresh || !s.started && !s.closed {
+				// After any error here a start types into the tab at once, instead of watching its shell come to rest.
+				failCode, failMsg = "pane_unreadable", "the pane cannot be read"
+			} else if s.started && !s.closed {
 				text := s.screen
 				if text == "" {
 					text = readyClaudeScreen

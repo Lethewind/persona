@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -42,7 +43,7 @@ func TestCodexStartAndHerdrRestoreUseEffortProbeResolver(t *testing.T) {
 			t.Setenv("PATH", filepath.Dir(sh)+":/usr/bin:/bin")
 			cwd := mkdir(t, filepath.Join(home, "project"))
 			writeFile(t, filepath.Join(cwd, ".git", "HEAD"), "ref: refs/heads/main\n")
-			writeFile(t, n.codexConfigPath(), "model_reasoning_effort = \"high\"\n")
+			writeFile(t, codexhome.ConfigPath(n.codexHome()), "model_reasoning_effort = \"high\"\n")
 
 			// codexdiscovery.IsCLIExecutable recognizes npm's official launcher by its resolved path.
 			cli := writeExecutable(t, filepath.Join(home, "node_modules/@openai/codex/bin/codex.js"), `#!/bin/sh

@@ -14,7 +14,7 @@ import { changeInteraction, interactionByID } from "./store";
 import type { Interaction, Session } from "./types";
 
 const hub = vi.hoisted(() => ({ read: () => {} }));
-vi.mock("./store", async (original) => ({ ...(await original<object>()), refresh: () => hub.read() }));
+vi.mock("./store", async (original) => ({ ...(await original<object>()), refreshCards: () => hub.read() }));
 
 const MIDS = ["m1", "m2"] as const, CHATS = ["home", "side"] as const, HAND = "bot_hand:endpoint";
 type Mid = (typeof MIDS)[number];

@@ -145,13 +145,21 @@ func (s core) feishuMessageOpt(ev botcard.MessageEvent, st FeishuStatus, action 
 	if !content.Forward && len(content.Media) == 0 && s.h.NoReplyCommand(content.Text) && s.h.ChatNoReply(ctx, ev) {
 		return // "don't report back" for a to-do taken in this chat with no topic to say it in (the core's todo_source.go)
 	}
-	if !content.Forward {
-		if _, _, slash := parseBotCommand(content.Text); slash && s.handleModel(ctx, ev, content, s.botTargetFor(msg.RootID, msg.ParentID), nil, st.Features) {
+	cmd, original, isCommand := parseBotCommand(content.Text)
+	if !content.Forward && isCommand {
+		// Only a direct command takes precedence over the chat model alias.
+		if cmd == "/agy" && len(content.Media) == 0 {
+			if st.Enabled && botcard.IsOwnerMessage(ctx, msg.MessageID) {
+				s.startAgy(ctx, st.Features, msg.MessageID, original, s.botTargetFor(msg.RootID, msg.ParentID))
+			}
+			return
+		}
+		if s.handleModel(ctx, ev, content, s.botTargetFor(msg.RootID, msg.ParentID), nil, st.Features) {
 			return
 		}
 	}
 	var target botTarget
-	if cmd, _, isCommand := parseBotCommand(content.Text); isCommand && !content.Forward && len(content.Media) == 0 {
+	if isCommand && !content.Forward && len(content.Media) == 0 {
 		handled, rest := s.botCommand(ctx, st.Features, msg.MessageID, content.Text, msg.RootID, msg.ParentID)
 		if handled {
 			return
@@ -160,7 +168,6 @@ func (s core) feishuMessageOpt(ev botcard.MessageEvent, st FeishuStatus, action 
 		if cmd == "/new" || cmd == "/新对话" { // i18n-ignore: command alias typed by the user
 			// The first message explicitly starts a conversation, even when replying to an old card.
 			// Keep the reply metadata for quoted context, but do not answer or route by that card.
-			_, original, _ := parseBotCommand(botcard.ParseContent(msg.MessageType, msg.Content, msg.Mentions).Text)
 			_, task := newTaskWords(original)
 			target = botTarget{Kind: targetPersona, Task: task}
 			if task {

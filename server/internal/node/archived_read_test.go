@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -286,8 +287,8 @@ func TestCodexOwnerThreadsWhileTheHomeCannotBeRead(t *testing.T) {
 	}
 	unreadable := func() []proto.Session {
 		pass := newListRound()
-		pass.rollouts.index = &n.codices.index
-		pass.rolloutFacts().markHomeUnavailable(src.home, codexHomeFailure{reason: "rollout_cache_busy"})
+		pass.rollouts.index = n.codices.index
+		pass.rolloutFacts().markHomeUnavailable(src.home, codexhome.NewHomeFailure("rollout_cache_busy"))
 		return n.codexSessionsIn(map[string]bool{}, pass)
 	}
 

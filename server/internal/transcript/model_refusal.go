@@ -9,6 +9,14 @@ import (
 // ModelRefusalMarkers are the byte substrings ObserveModelFallback looks for when no fallback is active.
 var ModelRefusalMarkers = [][]byte{[]byte("model_refusal_")}
 
+// An unfamiliar stop_details shape must not discard the rest of the message.
+func refusalDetails(raw []byte) bool {
+	var details struct {
+		Type string `json:"type"`
+	}
+	return len(raw) != 0 && unmarshalLine(raw, &details) == nil && details.Type == "refusal"
+}
+
 // ObserveModelFallback follows only refusal fallback state in a transcript scan that otherwise skips ordinary
 // conversation lines. Once a fallback is active, prompts and replies can clear it, so marker-only scans must read
 // those lines too. The scratch parser keeps the same command, sidechain and turn rules without changing the scan's

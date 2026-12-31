@@ -1,8 +1,10 @@
 package revision
 
 import (
+	"bytes"
 	"context"
 	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -59,6 +61,12 @@ type View struct {
 	told   map[string]projection.Class // by to-do id, since the last of them
 	listed map[string]ListedClass      // the latest stable views, kept across pushes for revision reads
 	next   map[string]time.Time        // each to-do's next_change_at, as last worked out
+	// listedMoves records the moves count observed before the latest whole-list commit so a fresh full-list
+	// read during Settle can serve early 304s until another run change advances moves.
+	listedMoves              uint64
+	listedHasMoves           bool
+	sortedTaskFPs            [][32]byte // pre-sorted immutable task fingerprints from listed
+	earliestTaskNextChangeAt time.Time  // earliest non-zero taskNextChangeAt across listed Core rows
 
 	machines   map[string]bool // the computers whose runs changed, waiting for Settle
 	differs    bool            // a list read found a row that reads differently, waiting for Settle
@@ -143,19 +151,35 @@ func (v *View) BoardRevisionViews(ctx context.Context, book *Book) (views projec
 
 func (v *View) taskFingerprintsLocked(book *Book, moves uint64) (fingerprints [][32]byte, writes uint64, stale bool) {
 	writes = book.writes.Load()
-	fingerprints = make([][32]byte, 0, len(v.listed))
-	stale = v.listed == nil || (len(v.machines) != 0 || v.rechecking) && moves != v.moves.Load()
-	now := v.clock()
+	currentMoves := v.moves.Load()
+	freshForMoves := v.listedHasMoves && v.listedMoves == currentMoves
+	stale = v.listed == nil || (len(v.machines) != 0 || v.rechecking) && moves != currentMoves && !freshForMoves
+	if !stale && !v.earliestTaskNextChangeAt.IsZero() && !v.clock().Before(v.earliestTaskNextChangeAt) {
+		stale = true
+	}
+	return v.sortedTaskFPs, writes, stale
+}
+
+func (v *View) rebuildTaskFingerprintCacheLocked() {
+	if len(v.listed) == 0 {
+		v.sortedTaskFPs = nil
+		v.earliestTaskNextChangeAt = time.Time{}
+		return
+	}
+	fps := make([][32]byte, 0, len(v.listed))
+	var earliest time.Time
 	for _, row := range v.listed {
 		if row.task == ([32]byte{}) {
 			continue
 		}
-		fingerprints = append(fingerprints, row.task)
-		if !row.taskNextChangeAt.IsZero() && !now.Before(row.taskNextChangeAt) {
-			stale = true
+		fps = append(fps, row.task)
+		if !row.taskNextChangeAt.IsZero() && (earliest.IsZero() || row.taskNextChangeAt.Before(earliest)) {
+			earliest = row.taskNextChangeAt
 		}
 	}
-	return fingerprints, writes, stale
+	slices.SortFunc(fps, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+	v.sortedTaskFPs = fps
+	v.earliestTaskNextChangeAt = earliest
 }
 
 // Stop drops the view timers once Run's context ended (and in the tests' drain); a callback already running finishes,
@@ -183,12 +207,28 @@ func (v *View) Pushed(h Host) {
 // the commit. The view lock is taken first and then the write publication lock, the fixed order.
 func (v *View) CommitSeen(h Host, book *Book, gen, writes uint64, listed map[string]ListedClass, next map[string]time.Time,
 	ids map[string]bool, failed, taskFailed, windowEnabled bool) bool {
+	return v.commitSeen(h, book, gen, writes, 0, false, listed, next, ids, failed, taskFailed, windowEnabled)
+}
+
+// CommitSeenAt is CommitSeen for a whole-list read that captured moves before reading live runs,
+// letting subsequent validator checks recognize that v.listed already reflects run changes up to moves.
+func (v *View) CommitSeenAt(h Host, book *Book, gen, writes, moves uint64, listed map[string]ListedClass, next map[string]time.Time,
+	ids map[string]bool, failed, taskFailed, windowEnabled bool) bool {
+	return v.commitSeen(h, book, gen, writes, moves, ids == nil, listed, next, ids, failed, taskFailed, windowEnabled)
+}
+
+func (v *View) commitSeen(h Host, book *Book, gen, writes, moves uint64, hasMoves bool, listed map[string]ListedClass, next map[string]time.Time,
+	ids map[string]bool, failed, taskFailed, windowEnabled bool) bool {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	defer v.armWakeLocked(h)
 	book.publish.Lock()
 	defer book.publish.Unlock()
 	if gen != v.gen || writes != book.writes.Load() || failed || taskFailed {
+		return false
+	}
+	// Never let a slower full-list build from an older moves snapshot overwrite a newer full-list commit.
+	if ids == nil && hasMoves && v.listed != nil && v.listedHasMoves && moves < v.listedMoves {
 		return false
 	}
 
@@ -207,6 +247,11 @@ func (v *View) CommitSeen(h Host, book *Book, gen, writes uint64, listed map[str
 			maps.DeleteFunc(v.told, func(id string, _ projection.Class) bool { _, ok := listed[id]; return !ok })
 		}
 		v.listed, v.next = listed, next
+		if ids == nil && hasMoves {
+			v.listedMoves, v.listedHasMoves = moves, true
+		} else {
+			v.listedMoves, v.listedHasMoves = 0, false
+		}
 	} else {
 		for id := range ids {
 			delete(v.listed, id)
@@ -215,6 +260,7 @@ func (v *View) CommitSeen(h Host, book *Book, gen, writes uint64, listed map[str
 		maps.Copy(v.listed, listed)
 		maps.Copy(v.next, next)
 	}
+	v.rebuildTaskFingerprintCacheLocked()
 	return changed
 }
 

@@ -3,8 +3,8 @@
 package node
 
 import (
-	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhierarchy"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,35 +160,9 @@ func TestCodexRootMetadataSurvivesMissingIntermediate(t *testing.T) {
 	child := proto.Session{SessionID: "child", Capabilities: &proto.SessionCapabilities{}}
 	n.decorateCodexSessionIn(&child, codexSource{home: home, thread: "child", path: path}, home, map[string]string{}, nil)
 	list := []proto.Session{{SessionID: "root", SpaceID: "project", RepoRoot: "/work/project"}, child}
-	resolveCodexHierarchy(list)
+	codexhierarchy.ResolveSessions(list)
 	if !list[1].IsSubagent || list[1].RootSessionID != "root" || list[1].ParentSessionID != "missing" || list[1].SpaceID != "project" {
 		t.Fatalf("child=%+v", list[1])
-	}
-}
-
-func TestCodexProjectCacheRetriesAfterExpiry(t *testing.T) {
-	root := t.TempDir()
-	cwd := filepath.Join(root, "nested")
-	if err := os.Mkdir(cwd, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if got := codexProjectRoot(cwd, map[string]string{}); got != realPath(cwd) {
-		t.Fatalf("non-repository root=%s", got)
-	}
-	if out, err := git(context.Background(), root, "init"); err != nil {
-		t.Fatalf("init: %s %v", out, err)
-	}
-	// A separate inventory pass still reuses the cached result within the TTL.
-	if got := codexProjectRoot(cwd, map[string]string{}); got != realPath(cwd) {
-		t.Fatalf("cache was not reused: %s", got)
-	}
-	codexProjectRoots.Lock()
-	entry := codexProjectRoots.entries[realPath(cwd)]
-	entry.at = entry.at.Add(-codexProjectCacheTTL)
-	codexProjectRoots.entries[realPath(cwd)] = entry
-	codexProjectRoots.Unlock()
-	if got := codexProjectRoot(cwd, map[string]string{}); got != realPath(root) {
-		t.Fatalf("expired failure did not retry: %s", got)
 	}
 }
 
@@ -209,7 +183,7 @@ func TestCodexHistoryAttachesToAlreadySeenTerminalParent(t *testing.T) {
 		t.Fatalf("history=%+v", history)
 	}
 	list := append([]proto.Session{{SessionID: parentID, Agent: "codex", SpaceID: "terminal-project", SpaceName: "Project", RepoRoot: "/work/project"}}, history...)
-	resolveCodexHierarchy(list)
+	codexhierarchy.ResolveSessions(list)
 	if list[1].RootSessionID != parentID || list[1].SpaceID != list[0].SpaceID || list[1].RepoRoot != list[0].RepoRoot {
 		t.Fatalf("terminal child=%+v", list[1])
 	}
@@ -367,7 +341,7 @@ func TestCodexAppProjectsAreNumberedInTheAppsOrder(t *testing.T) {
 		{SessionID: "chat", SpaceKind: "codex_app", SpaceID: "codex-project:" + site, SpaceName: "Site", SpaceIndex: 2},
 		{SessionID: "sub", IsSubagent: true, ParentSessionID: "chat", SpaceKind: "codex_app", SpaceID: "codex-chats:" + home},
 	}
-	resolveCodexHierarchy(list)
+	codexhierarchy.ResolveSessions(list)
 	if list[1].SpaceID != list[0].SpaceID || list[1].SpaceIndex != 2 {
 		t.Errorf("the subagent is in %q numbered %d, want its chat's", list[1].SpaceID, list[1].SpaceIndex)
 	}

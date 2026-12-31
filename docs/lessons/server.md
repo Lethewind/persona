@@ -3678,6 +3678,9 @@ computer every 2 s): the manager allocated 555 MB and used about 2.1 s of CPU a 
 
 ## A digest instead of the last bytes, a mirror without the lists (2026-11-13, #3197)
 
+- A sender guard keeps the bus up but cannot deliver a large catalog (#13466). Budget the encoded RPC envelope,
+  base64 expansion and newline. Resume only the same owner's exact revision after a new offer, and check ownership
+  again after decoding. A machine can change hands while the last page is being processed.
 - To tell a list only when it changed, `publishList` kept each machine's last `fleet.sessions` bytes for as long as the
   manager ran: 3.6 MB of 36 MB live at 20 computers of 200 sessions. Keep the length and SHA-256 of the JSON instead
   (`sentList`), encode every list into one buffer reused under the lock that orders the sends (`sentMu`), and copy out
@@ -4399,7 +4402,7 @@ Resident/Node and keep only genuinely process-scope, pre-construction tables as 
 parallel state machine for the same table; the hot-upgrade handover has exactly one authority per row.
 
 Lock order across the generations is `Node.mu -> assistant.Resident.mu -> assistant.Recoveries.mu -> assistant.Owner.mu`, with
-`Output.Order.mu -> Node.mu`, `Node.mu -> state.mu` and `titleMu -> switchShare.mu` elsewhere. The cross-generation
+`Output.Order.mu -> Node.mu` and `Node.mu -> state.mu` elsewhere; the lock of a book in `resident.Books` is a leaf. The cross-generation
 recovery chain (`assistant.Recovery`) is guarded by the shared `Recoveries.mu`, **not** by the `Node.mu` of the generation
 that spawned the worker: after an upgrade the adopted Node `b` can end the attempt while the old Node `a`'s handover waits
 on it, and holding `a.mu` does not exclude `b`. Its fields are private to `node/assistant`; wait with `Recoveries.Sending`.

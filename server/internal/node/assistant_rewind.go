@@ -40,10 +40,10 @@ func (n *Node) rewindAssistant(ctx context.Context, id string, o rewindOpts) (ma
 	if n.state != nil {
 		st, _ = n.state.Get(id)
 	}
-	if isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+	if isGuest, _, _, _, _ := n.guests(nil).Resolve(id, ""); isGuest {
 		return nil, rewindError(rewindUnsupported, "Guest conversations cannot be rewound.")
 	}
-	if n.isVisitorSession(id) || st.Visitor() {
+	if n.sessionFlags().Visitor(id) || st.Visitor() {
 		return nil, rewindError(rewindUnsupported, "Visitor conversations cannot be rewound.")
 	}
 	if n.assistantOrigin(id) == originInbox || st.Origin() == originInbox {
@@ -126,7 +126,7 @@ func (n *Node) rewindRuntimeAssistant(ctx context.Context, id string, o rewindOp
 	} else if err := n.limitTurnParams(cctx, h, id, st.Launcher(), params, false, true); err != nil {
 		return nil, err
 	}
-	if n.confinesWrites(h) && st.IsMain() && st.RuntimeAssistant() && st.Origin() != originInbox && st.Guest() == nil {
+	if h.writeSupport().Confines() && st.IsMain() && st.RuntimeAssistant() && st.Origin() != originInbox && st.Guest() == nil {
 		if err := n.applyRuntimeWriteProfile(cctx, h, id, cwd, st, params); err != nil {
 			return nil, err
 		}
@@ -404,10 +404,10 @@ func (n *Node) applyPersistedRewind(id string, f *transcript.File) {
 }
 
 func (n *Node) guestRewindForbidden(id, cwd string, st record.View, pass *listRound) bool {
-	if st.Guest() != nil || st.GuestKind() != "" || n.roomFor(st.GuestKind(), st.Cwd(), pass) {
+	if st.Guest() != nil || st.GuestKind() != "" || n.guestPaths(pass).RoomFor(st.GuestKind(), st.Cwd()) {
 		return true
 	}
-	isGuest, _, _, _, _ := n.guestSessionInfoLookup(id, cmp.Or(cwd, st.Cwd()), false, pass)
+	isGuest, _, _, _, _ := n.guests(pass).Lookup(id, cmp.Or(cwd, st.Cwd()), false)
 	return isGuest
 }
 
@@ -642,7 +642,7 @@ func (n *Node) previewRewind(ctx context.Context, id, target string) (assistantw
 	if n.state != nil {
 		st, _ = n.state.Get(id)
 	}
-	refused := n.execution().LosesRewinds() || !n.isAssistantSession(id) || n.runtimeAssistant(id) || n.isVisitorSession(id) || st.Visitor() ||
+	refused := n.execution().LosesRewinds() || !n.isAssistantSession(id) || n.runtimeAssistant(id) || n.sessionFlags().Visitor(id) || st.Visitor() ||
 		n.assistantRewindForbidden(id, st.Cwd(), st, nil)
 	var planner rewindPlanner
 	if !refused {

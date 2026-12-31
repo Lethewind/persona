@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"pgregory.net/rapid"
@@ -303,7 +304,10 @@ func TestRapidLarkSyncTokenRefresh(t *testing.T) {
 				w.store.mu.Lock()
 				w.store.failPutRemaining = 10
 				w.store.mu.Unlock()
-				if _, err := w.svc.accessToken(ctx, key, ""); err == nil {
+				var err error
+				// In a bubble the waits between the tries of the save take no time.
+				synctest.Test(outerT, func(*testing.T) { _, err = w.svc.accessToken(ctx, key, "") })
+				if err == nil {
 					t.Fatal("expected save failure")
 				}
 				rt := w.svc.runtime(key)

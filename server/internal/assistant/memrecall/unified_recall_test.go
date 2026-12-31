@@ -3,6 +3,7 @@ package memrecall_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -214,11 +215,17 @@ func TestUnifiedRecallExplicitWorkDomainAndUnknownSpaceGuard(t *testing.T) {
 			wantPrivate: true,
 		},
 		{
-			name:        "verified owner life slug empty domain with projects stays life and private true",
+			name:        "unset exact life slug with projects defaults to work and private false",
 			own:         memrecall.NewSpaceOwnership("life", "").WithOwnerPersonal(true).WithSpaceKnown(true),
 			projects:    []string{"reading-list"},
-			wantDomain:  wire.MemoryBriefDomainLife,
-			wantPrivate: true,
+			wantDomain:  wire.MemoryBriefDomainWork,
+			wantPrivate: false,
+		},
+		{
+			name:        "unset life-space slug defaults to work and private false",
+			own:         memrecall.NewSpaceOwnership("life-space", "").WithOwnerPersonal(true).WithSpaceKnown(true),
+			wantDomain:  wire.MemoryBriefDomainWork,
+			wantPrivate: false,
 		},
 		{
 			name:        "verified owner personal domain with projects stays life and private true",
@@ -797,4 +804,32 @@ func TestUnifiedRecallSuppressLegacyMatrix(t *testing.T) {
 			t.Fatalf("mismatch skip outcome = %+v, want called=false suppress=false calls=0", out)
 		}
 	})
+}
+
+func TestUnsetLifeSlugWorkSpaceSameSpaceRecallNoSelfFiltering(t *testing.T) {
+	for _, slug := range []string{"life", "life-space"} {
+		t.Run("slug="+slug, func(t *testing.T) {
+			caller := &fakeRecallCaller{
+				handle: func(_ context.Context, _ string, p wire.MemoryRecallParams) (wire.MemoryRecallResult, error) {
+					if p.Space != slug || p.Domain != wire.MemoryBriefDomainWork || p.CallerScene != wire.MemoryCallerSceneWorkSpace || p.IsOwnerPrivateSpace {
+						t.Fatalf("unexpected recall params: %+v", p)
+					}
+					return wire.MemoryRecallResult{
+						Items: []wire.MemoryRecallItem{
+							{ID: "own-work", Text: "Project checklist for this space.", Domain: wire.MemoryBriefDomainWork, OriginSpace: slug, Status: wire.MemoryRecallItemStatusActive, Kind: wire.MemoryRecallKindEntityFact},
+							{ID: "own-life", Text: "Personal life note.", Domain: wire.MemoryBriefDomainLife, OriginSpace: slug, Status: wire.MemoryRecallItemStatusActive, Kind: wire.MemoryRecallKindEntityFact},
+							{ID: "other-space", Text: "Other space personal note.", Domain: wire.MemoryBriefDomainWork, OriginSpace: "family-hub", Status: wire.MemoryRecallItemStatusActive, Kind: wire.MemoryRecallKindEntityFact},
+							{ID: "own-health", Text: "Clinic checkup note.", Domain: wire.MemoryBriefDomainHealth, OriginSpace: slug, Status: wire.MemoryRecallItemStatusActive, Kind: wire.MemoryRecallKindEntityFact},
+						},
+					}, nil
+				},
+			}
+			own := memrecall.NewSpaceOwnership(slug, "").WithOwnerPersonal(true).WithSpaceKnown(true)
+			out := memrecall.ExecuteUnifiedRecall(t.Context(), caller, memrecall.NewTurnRecallLedger(8), memrecall.NewTurnDedup(),
+				memrecall.NewUnifiedRecallInput(true, wire.MemoryBriefSessionID("sess-"+slug), "Review project checklist", own), nil, nil)
+			if !slices.Equal(out.ItemIDs(), []wire.MemoryRecallItemID{"own-work"}) {
+				t.Fatalf("ItemIDs = %v, want [own-work]", out.ItemIDs())
+			}
+		})
+	}
 }

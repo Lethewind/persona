@@ -16,7 +16,7 @@ WKWebView ─ http://localhost:5173 ─▶ local 127.0.0.1:5173 (App listens)
                                                        connects to local 127.0.0.1:5173 (or the address it was bound to when scanned)
 ```
 
-## Discovering ports (node, `server/internal/node/ports.go`)
+## Discovering ports (node, `server/internal/node/machineops/ports_scan.go`, `server/internal/node/machineops/ports_rpc.go`)
 
 - **Who owns it**: for each live Agent's pane, walk the processes the host reports, their descendants and other processes
   on the same terminal (including servers adopted by init after the shell exits). Skip the Agent's own listeners, such as
@@ -106,6 +106,10 @@ redirects / cookies need no rewriting. No DNS changes, no new ports: it uses the
   to fetch again (or sends `reload` in stream mode); native Lark pages don't have it.
 - The Mac App uses the same code; the sandbox needs `com.apple.security.network.server` (listening on loopback only).
 - Android (#2144): `core/hub/PortForwarder.kt` likewise listens on 127.0.0.1 and ::1 with one WebSocket per connection; see `docs/android/android.md` ("Terminal and links").
+
+### Desktop (`desktop/src/port-tunnel.ts`)
+
+The Electron Desktop app uses the same Hub port stream for the cross-machine link-routing automatic loopback tunnel (PR3). A routed in-app link is tunnelable only when it is a plain `http:` loopback URL with an explicit port (`localhost`, `127.0.0.0/8`, `::1`/`[::1]`, `*.localhost`); public or private non-loopback hosts with explicit ports, HTTPS loopback targets and URLs without an explicit port fall back to the in-app remote preview with the normal URL policy and private-network confirmation. A tunnelable link asks the Desktop bridge for a `127.0.0.1:0` listener per `(machine, port)`. When establishing that listener, the main process requires the owner's own device token for the current Hub address, checks `GET /api/v1/machines` ownership and requests `POST …/ports/{port}/open`; reusing an existing listener re-checks the pin, current token and Hub address, repeats the ownership check and `POST …/ports/{port}/open` refresh (concurrent reuses share one refresh without taking another tunnel slot), and closes the stale listener returning `unavailable` on deterministic invalidations (ownership, credential, Hub address or pin changes, HTTP 401/403/404) while preserving the live listener and active connections (returning the failure to that open call) on transient timeout, network, 429 or 5xx refresh errors so the link falls back to the in-app remote preview when the listener closes; for each accepted local TCP connection it re-checks the current token and pin and signs one short-lived WebSocket URL from `POST /api/v1/auth/url-sign` for `GET …/ports/{port}/connect`. A failed local browser launch closes the listener only when this call created it exclusively (`reused: false`) and no other caller reused it, no reuse refresh is pending and no active local TCP connection uses it, so a shared tunnel or active connection stays intact while the link falls back to the in-app preview. On a window with a configured Hub TLS pin the tunnel fails closed with `unavailable` before any request or credential, closes existing tunnels and pending opens, since Node's fetch/WebSocket stack would bypass Electron's pin, and the link uses the Electron-pinned in-app remote preview. Listeners never bind `0.0.0.0`, cap tunnels and connections, reclaim idle tunnels, preserve remote responses after a local TCP half-close using progress-reset idle timeouts, apply bounded backpressure and graceful flushing on remote-to-local writes, and close on navigation, renderer crash, window close, app quit or session change. Pure Web and older Desktop shells without the `portTunnel` bridge fall back to the in-app remote browser preview.
 
 ### hub (`server/internal/hub/ports.go`) and streams (`server/internal/streams`)
 

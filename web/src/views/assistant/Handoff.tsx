@@ -48,6 +48,10 @@ export interface Handoff {
   /** Planned placement before an Agent is linked (Tasks.tsx place()). */
   plannedMachine?: string;
   plannedCwd?: string;
+  /** Original computer and reason when the hub rerouted the task off its requested computer. */
+  rerouteFrom?: string;
+  rerouteTo?: string;
+  rerouteReason?: string;
   /** What the to-do calls its Agent, before the session list has it. */
   agentTitle?: string;
   preset?: string;

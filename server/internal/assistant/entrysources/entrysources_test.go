@@ -838,3 +838,30 @@ func TestDecisionsQuerySceneFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestDecisionEntriesPreserveQuoteAndBudget(t *testing.T) {
+	entries := []proto.AssistantEntry{
+		{ID: "first", Text: "Keep both"},
+		{ID: "repeat", Text: "keep both"},
+		{ID: "large", Text: strings.Repeat("x", 100)},
+		{ID: "latest", Text: "Approve", Quote: "Green only", At: appendedAt, Source: proto.AssistantEntrySource{Session: "main", Machine: "server"}},
+	}
+	const latest = `Approve (quote: "Green only")`
+	want := []prompts.RecoveryEntry{
+		{Text: latest, Source: "entry/latest trust= server/main at=2026-01-02T03:04:05Z"},
+		{Text: "keep both", Source: "entry/repeat trust="},
+	}
+	for _, tc := range []struct {
+		budget, limit int
+		expected      []prompts.RecoveryEntry
+	}{
+		{len(latest) + len("keep both"), 3, want},
+		{len(latest) + len("keep both") - 1, 3, want[:1]},
+		{200, 1, want[:1]},
+		{200, 4, []prompts.RecoveryEntry{want[0], {Text: entries[2].Text, Source: "entry/large trust="}, want[1]}},
+	} {
+		if got := DecisionEntries(entries, tc.budget, tc.limit, strings.ToLower); !reflect.DeepEqual(got, tc.expected) {
+			t.Errorf("budget=%d limit=%d: got %+v, want %+v", tc.budget, tc.limit, got, tc.expected)
+		}
+	}
+}

@@ -171,6 +171,8 @@ type BookEntry struct {
 	// Nobodys: the chat was seen to be no bot's (orcahost.nobodysOf). Without it an entry that names no bot says nothing: the bots may
 	// not have been read when it was written, or the node that wrote it did not note them.
 	Nobodys bool `json:"nobodys,omitempty"`
+	// OwnershipChecked distinguishes a fresh observation from a refresh without the bot lists.
+	OwnershipChecked bool `json:"-"`
 	// Updated is the chat's last change (epoch ms), Seen when the bridge last saw it open in Orca.
 	Updated int64 `json:"updated,omitempty"`
 	Seen    int64 `json:"seen"`

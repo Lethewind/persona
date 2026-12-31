@@ -53,7 +53,7 @@ func (n *Node) handleLarkCLIReadonlyCheck(ctx context.Context, c net.Conn, req s
 		len(req.Input) > 1<<20 || json.Unmarshal(req.Input, &in) != nil || !filepath.IsAbs(in.Cwd) {
 		return refuse("node-larkgate.runtime_denied")
 	}
-	if guest, _, _, _, _ := n.guestSessionInfo(req.SessionID, in.Cwd); guest {
+	if guest, _, _, _, _ := n.guests(nil).Resolve(req.SessionID, in.Cwd); guest {
 		return refuse("node-larkgate.runtime_denied")
 	}
 	snap := n.policySnapshot(ctx)
@@ -132,7 +132,7 @@ func (h gateHost) ApproveLarkCLI(w http.ResponseWriter, r *http.Request, session
 	}
 	confirmWrites := space || remote || n.isRemoteRuntimeSession(session) || identity.InSpace(in.Cwd)
 	mode, _ := n.modesOf(session)
-	guest, _, _, _, _ := n.guestSessionInfo(session, in.Cwd)
+	guest, _, _, _, _ := n.guests(nil).Resolve(session, in.Cwd)
 	bypass := !confirmWrites && mode == proto.ModeBypass && origin != originInbox && !guest
 	if confirmWrites && (!known || !larkgate.LarkCallRead(cfg.Gates, c)) {
 		decision = "confirm"

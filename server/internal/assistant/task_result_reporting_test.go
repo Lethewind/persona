@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -109,29 +110,48 @@ func TestTaskResultPassiveEventsDoNotExtendOwnerInputProtection(t *testing.T) {
 	}
 }
 
+func holdTaskResult(t *testing.T, s *Service, f *fakeHub, todo Todo) (*fakeClock, turns.TaskTurn, assistantwire.TaskResultReport) {
+	t.Helper()
+	clock := &fakeClock{now: time.Now()}
+	s.taskActivity.now = clock.Now
+	s.UserSpoke(t.Context(), SessionRef{MachineID: "box", SessionID: "s1"})
+	e := takeReportingTurn(t, s, f, todo, "held-result", 10)
+	s.autoFinishTask(todo, e.Work, true)
+	saved, _, _ := s.tasks.turns.Lookup(t.Context(), todo.ID)
+	if saved.Judged == nil || saved.Judged.Check.Verdict != verdictDone || saved.DeferredAction() == nil {
+		t.Fatal("the result was held without storing its successful verdict and deferred action")
+	}
+	wait := readTestResult(t, s, todo.ID)
+	if wait.State != assistantwire.TaskResultWaiting || !wait.CanSend || wait.ID == "" || len(f.notices()) != 0 || judgeCalls(f) != 1 {
+		t.Fatalf("held result: %+v, notices=%d, judgments=%d", wait, len(f.notices()), judgeCalls(f))
+	}
+	return clock, saved, wait
+}
+
+func finishReportingFollowUp(t *testing.T, s *Service, f *fakeHub, id string) {
+	t.Helper()
+	s.taskWorking(t.Context(), "box", "s1", turns.StartRow{})
+	if got := readTestResult(t, s, id); got.ID != "" || got.CanSend {
+		t.Fatalf("new work kept the previous result eligible: %+v", got)
+	}
+	e := takeReportingTurn(t, s, f, todoNow(s, id), "new-result", 20)
+	f.mu.Lock()
+	f.judge = `{"verdict":"done","reason":"The follow-up is ready."}`
+	f.mu.Unlock()
+	s.autoFinishTask(todoNow(s, id), e.Work, true)
+}
+
 func TestTaskResultVerdictSurvivesHoldAndRestart(t *testing.T) {
 	database := taskRecoveryDatabase(t)
 	s, f, todo := newSupervisedServiceOn(t, database)
-	ctx := t.Context()
-	clock := &fakeClock{now: time.Now()}
-	s.taskActivity.now = clock.Now
-	s.UserSpoke(ctx, SessionRef{MachineID: "box", SessionID: "s1"})
-	e := takeReportingTurn(t, s, f, todo, "held-result", 10)
-	s.autoFinishTask(todo, e.Work, true)
-	if got, _, _ := s.tasks.turns.Lookup(ctx, todo.ID); got.Judged == nil || got.Judged.Check.Verdict != verdictDone {
-		t.Fatal("the result was held without storing its successful verdict")
-	}
-	wait := readTestResult(t, s, todo.ID)
-	if wait.State != "waiting" || !wait.CanSend || wait.ID == "" || len(f.notices()) != 0 {
-		t.Fatalf("held result: %+v, notices=%d", wait, len(f.notices()))
-	}
+	clock, _, wait := holdTaskResult(t, s, f, todo)
 	stopSupervisionTimers(s)
 	next, nextHub := restartedOn(t, database)
 	next.taskActivity.now = clock.Now
 	items, row := turnPage("held-result", resultFixtureText, true), turnRow(proto.StatusDone, 10, resultFixtureText)
 	nextHub.setItems(items...)
 	nodeListed(next, nextHub, row)
-	if err := next.ensureTodosLoaded(ctx); err != nil {
+	if err := next.ensureTodosLoaded(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if got := readTestResult(t, next, todo.ID); got != wait {
@@ -143,37 +163,44 @@ func TestTaskResultVerdictSurvivesHoldAndRestart(t *testing.T) {
 	if got := countTurns(t, next, todo.ID, f, nextHub); got.judgments != 1 || got.messages != 1 {
 		t.Fatalf("expiry after restart: %+v, want one judge call and one parent delivery", got)
 	}
-	next.taskWorking(ctx, "box", "s1", turns.StartRow{})
-	if got := readTestResult(t, next, todo.ID); got.ID != "" {
-		t.Fatalf("new work kept the previous result eligible: %+v", got)
-	}
-	e = takeReportingTurn(t, next, nextHub, todoNow(next, todo.ID), "new-result", 20)
-	nextHub.mu.Lock()
-	nextHub.judge = `{"verdict":"done","reason":"The follow-up is ready."}`
-	nextHub.mu.Unlock()
-	next.autoFinishTask(todoNow(next, todo.ID), e.Work, true)
+	finishReportingFollowUp(t, next, nextHub, todo.ID)
 	if got := countTurns(t, next, todo.ID, f, nextHub); got.judgments != 2 {
 		t.Fatalf("new turn reused an old verdict: %+v", got)
+	}
+}
+
+func TestTaskResultNewTurnSupersedesHeldResult(t *testing.T) {
+	s, f, todo := newSupervisedService(t)
+	clock, saved, old := holdTaskResult(t, s, f, todo)
+	finishReportingFollowUp(t, s, f, todo.ID)
+	current := readTestResult(t, s, todo.ID)
+	if current.State != assistantwire.TaskResultWaiting || !current.CanSend || current.ID == "" || current.ID == old.ID || judgeCalls(f) != 2 {
+		t.Fatalf("follow-up: %+v, previous ID=%s, judgments=%d", current, old.ID, judgeCalls(f))
+	}
+	if rec := postTestResult(s, todo.ID, old.ID); rec.Code != http.StatusConflict {
+		t.Fatalf("superseded result send: %d %s", rec.Code, rec.Body.String())
+	}
+	clock.advance(taskUserIdle)
+	s.resumeTurn(t.Context(), todo, saved)
+	if got := readTestResult(t, s, todo.ID); got != current || len(f.notices()) != 0 {
+		t.Fatalf("stale expiry changed the follow-up: %+v, notices=%d", got, len(f.notices()))
+	}
+	sweeps(t, s, todo.ID, 2)
+	waitFor(t, "follow-up delivery", func() bool { return readTestResult(t, s, todo.ID).State == assistantwire.TaskResultDelivered })
+	s.sendDigest(t.Context())
+	if got := f.notices(); len(got) != 1 || !strings.Contains(got[0], "The follow-up is ready.") || judgeCalls(f) != 2 {
+		t.Fatalf("parent notices=%q, judgments=%d", got, judgeCalls(f))
 	}
 }
 
 func TestTaskResultManualAndAutomaticSendDeliverOnce(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := t.Context()
-	clock := &fakeClock{now: time.Now()}
-	s.taskActivity.now = clock.Now
-	s.UserSpoke(ctx, SessionRef{MachineID: "box", SessionID: "s1"})
-	e := takeReportingTurn(t, s, f, todo, "held-result", 10)
-	s.autoFinishTask(todo, e.Work, true)
-	result := readTestResult(t, s, todo.ID)
-	if result.ID == "" {
-		t.Error("the current held result has no send action")
-	}
+	clock, saved, result := holdTaskResult(t, s, f, todo)
 	if rec := postTestResult(s, todo.ID, "previous-result"); rec.Code != http.StatusConflict {
 		t.Errorf("stale result send: %d %s", rec.Code, rec.Body.String())
 	}
 	clock.advance(taskUserIdle)
-	saved, _, _ := s.tasks.turns.Lookup(ctx, todo.ID)
 	start := make(chan struct{})
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -204,15 +231,7 @@ func TestTaskResultManualAndAutomaticSendDeliverOnce(t *testing.T) {
 func TestTaskResultSendNowKeepsCloseProtectionAndCanRetry(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
 	ctx := t.Context()
-	clock := &fakeClock{now: time.Now()}
-	s.taskActivity.now = clock.Now
-	s.UserSpoke(ctx, SessionRef{MachineID: "box", SessionID: "s1"})
-	e := takeReportingTurn(t, s, f, todo, "send-now", 10)
-	s.autoFinishTask(todo, e.Work, true)
-	result := readTestResult(t, s, todo.ID)
-	if result.State != "waiting" || !result.CanSend {
-		t.Fatalf("the current result should be held: %+v", result)
-	}
+	_, e, result := holdTaskResult(t, s, f, todo)
 	f.mu.Lock()
 	f.failAssistant = &rpc.Error{Code: "unheard_of", Message: "The parent refused this send"}
 	f.mu.Unlock()
@@ -251,19 +270,12 @@ func TestTaskResultSendNowKeepsCloseProtectionAndCanRetry(t *testing.T) {
 func TestTaskResultFromPriorRunCannotBeSent(t *testing.T) {
 	database := taskRecoveryDatabase(t)
 	s, f, todo := newSupervisedServiceOn(t, database)
-	ctx := t.Context()
-	s.UserSpoke(ctx, SessionRef{MachineID: "box", SessionID: "s1"})
-	e := takeReportingTurn(t, s, f, todo, "prior-run", 10)
-	s.autoFinishTask(todo, e.Work, true)
-	result := readTestResult(t, s, todo.ID)
-	if result.ID == "" {
-		t.Fatal("missing result for the first run")
-	}
-	run, err := database.ReadTodoRun(ctx, todo.ID)
+	_, _, result := holdTaskResult(t, s, f, todo)
+	run, err := database.ReadTodoRun(t.Context(), todo.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.QueueTodoRun(ctx, todo.ID, true, &run); err != nil {
+	if _, err := database.QueueTodoRun(t.Context(), todo.ID, true, &run); err != nil {
 		t.Fatal(err)
 	}
 	if got := readTestResult(t, s, todo.ID); got.ID != "" {
@@ -276,17 +288,8 @@ func TestTaskResultFromPriorRunCannotBeSent(t *testing.T) {
 
 func TestMainBackgroundHoldsTurnExemptsTaskResultDigest(t *testing.T) {
 	s, f, todo := newSupervisedService(t)
-	ctx := t.Context()
 	setSettings(t, s, func(v *Settings) { v.MainBackground.Turn(mainbackground.HoldsTurnKey, true) })
-	clock := &fakeClock{now: time.Now()}
-	s.taskActivity.now = clock.Now
-	s.UserSpoke(ctx, SessionRef{MachineID: "box", SessionID: "s1"})
-	e := takeReportingTurn(t, s, f, todo, "held-result", 10)
-	s.autoFinishTask(todo, e.Work, true)
-	res := readTestResult(t, s, todo.ID)
-	if res.State != assistantwire.TaskResultWaiting || res.ID == "" {
-		t.Fatalf("held result = %+v, want waiting with id", res)
-	}
+	_, _, res := holdTaskResult(t, s, f, todo)
 	if rec := postTestResult(s, todo.ID, res.ID); rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
 		t.Fatalf("send result now: %d %s", rec.Code, rec.Body.String())
 	}
@@ -298,15 +301,12 @@ func TestMainBackgroundHoldsTurnExemptsTaskResultDigest(t *testing.T) {
 
 func readTestResult(t *testing.T, s *Service, id string) assistantwire.TaskResultReport {
 	t.Helper()
-	var body struct {
+	type detail struct {
 		Todo struct {
 			Result assistantwire.TaskResultReport `json:"result_report"`
 		} `json:"todo"`
 	}
-	if err := json.Unmarshal(getJSON(t, s, "/api/v1/todos/"+id), &body); err != nil {
-		t.Fatal(err)
-	}
-	return body.Todo.Result
+	return pureCoreJSON[detail](t, getJSON(t, s, "/api/v1/todos/"+id)).Todo.Result
 }
 
 func postTestResult(s *Service, id string, resultID assistantwire.TaskResultID) *httptest.ResponseRecorder {

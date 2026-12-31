@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -67,16 +68,17 @@ func TestAgyRuntimeBackgroundWaitingFromQuietShell(t *testing.T) {
 	n.runtimes.setSessionList(h, []proto.Session{s}, extras, nil)
 
 	var cpu time.Duration
-	processes := func(age time.Duration) map[int]psRow {
-		return map[int]psRow{
-			100: {ppid: 1, age: age + time.Minute, args: "node companion.mjs"},
-			101: {ppid: 100, age: age + time.Minute, args: "agy acp"},
-			102: {ppid: 101, age: age, cpu: cpu, args: "example-check"},
+	processes := func(age time.Duration) map[int]subagentlife.ProcessRow {
+		return map[int]subagentlife.ProcessRow{
+			100: subagentlife.NewProcessRow(1, 0, age+time.Minute, "node companion.mjs"),
+			101: subagentlife.NewProcessRow(100, 0, age+time.Minute, "agy acp"),
+			102: subagentlife.NewProcessRow(101, cpu, age, "example-check"),
 		}
 	}
-	n.bgWait.at = time.Now().Add(-bgWaitEvery)
-	n.bgWait.now = processes(time.Hour)
-	n.bgWait.ps = func() map[int]psRow { return processes(time.Hour + bgWaitEvery) }
+	n.backgroundWatch.SeedLookForTest(time.Now().Add(-subagentlife.WaitEvery), processes(time.Hour))
+	n.backgroundWatch.SetProcessProbe(func() map[int]subagentlife.ProcessRow {
+		return processes(time.Hour + subagentlife.WaitEvery)
+	})
 	n.agyRuntimeTaskLogs(&s, agyTestID, nil)
 	if !s.BackgroundWaiting || s.BackgroundStalledSince != 0 {
 		t.Fatalf("quiet background shell with a finished foreground reply: waiting %v, stalled %v", s.BackgroundWaiting, s.BackgroundStalledSince)
@@ -90,17 +92,18 @@ func TestAgyRuntimeBackgroundWaitingFromQuietShell(t *testing.T) {
 		running[1].Kind != "shell" || !running[1].Daemon || running[2].Kind != "monitor" || !running[2].Daemon {
 		t.Fatalf("native task metadata: running %+v, ended %+v", running, ended)
 	}
-	quietSince := n.bgWait.at.Add(-n.bgWait.window)
-	sampleAt := n.bgWait.at
+	lookAt, lookWindow := n.backgroundWatch.LookTimeForTest()
+	quietSince := lookAt.Add(-lookWindow)
+	sampleAt := lookAt
 	probe := func(status string, tasks []proto.BackgroundTask) proto.Session {
 		next := proto.Session{SessionID: s.SessionID, Status: status, Background: tasks}
 		n.setAgyBackgroundWait(&next, agyTestID, meta.background, sampleAt)
 		return next
 	}
-	for sampleAt.Sub(quietSince) < bgStallAfter {
-		sampleAt = sampleAt.Add(bgWaitEvery)
+	for sampleAt.Sub(quietSince) < subagentlife.StallAfter {
+		sampleAt = sampleAt.Add(subagentlife.WaitEvery)
 		stalled := probe(proto.StatusDone, s.Background).BackgroundStalledSince
-		if sampleAt.Sub(quietSince) < bgStallAfter && stalled != 0 {
+		if sampleAt.Sub(quietSince) < subagentlife.StallAfter && stalled != 0 {
 			t.Fatal("reported a stall before the quiet interval")
 		}
 	}
@@ -124,7 +127,7 @@ func TestAgyRuntimeBackgroundWaitingFromQuietShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	cpu = time.Second
-	sampleAt = sampleAt.Add(bgWaitEvery)
+	sampleAt = sampleAt.Add(subagentlife.WaitEvery)
 	if got := probe(proto.StatusDone, s.Background); got.BackgroundWaiting || got.BackgroundStalledSince != 0 {
 		t.Fatalf("CPU activity left a stall: %+v", got.BackgroundStalledSince)
 	}

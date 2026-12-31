@@ -1023,17 +1023,11 @@ func projectBookRows[R any](ctx context.Context, b *todoBook, ids map[string]boo
 		return nil, err
 	}
 	headerOnly := records.HeaderOnly(ctx)
-	return records.SelectLocked(records.MergeRows(b.todos, extra), ids, keep, func(t *Todo) (R, bool) {
-		row := *t
-		if headerOnly && history.Cold(t.ID) {
-			row.HistoryHeader = true
-			row.After, row.Spaces, row.Agents = slices.Clone(row.After), slices.Clone(row.Spaces), slices.Clone(row.Agents)
-			if row.Supervision != nil {
-				sv := *row.Supervision
-				row.Supervision = &sv
-			}
-			return project(row), true
+	return records.SelectMergedLocked(b.todos, extra, ids, keep, func(t *Todo) (R, bool) {
+		if headerOnly && (history.Cold(t.ID) || t.Historical != nil) {
+			return project(todobook.CopyHeader(t, history.Cold(t.ID))), true
 		}
+		row := *t
 		if !history.Detail(t.ID, batch, &row.Notes, &row.Supervision) {
 			var zero R
 			return zero, false
@@ -1153,7 +1147,7 @@ func (s *Service) todoView(ctx context.Context, id string) (json.RawMessage, err
 	if !ok {
 		return nil, db.ErrTodoNotFound
 	}
-	return json.Marshal(s.withBrief(formatOwnedTodo(t)))
+	return json.Marshal(s.withBrief(formatOwnedTodo(*t.Told(ctx, s.taskRunLinks))))
 }
 
 func (s *Service) taskOf(ctx context.Context, mid, sid string) (Todo, bool) {
@@ -1350,7 +1344,7 @@ func (s *Service) todoRoutes() {
 			_, window := s.todoDB().(records.WindowStore)
 			bounded := window && (paged || boundedClosed || hot || filtered)
 			if bounded {
-				readCtx = records.WithHeaderOnly(readCtx)
+				readCtx = db.WithTerminalHeaders(records.WithHeaderOnly(readCtx))
 			}
 			snapshot, err := s.readTodoList(readCtx, true)
 			if err != nil {
@@ -1380,13 +1374,11 @@ func (s *Service) todoRoutes() {
 				sharedBlockers = p.sharedBlockers()
 				prefs = todoRevisionPrefsOf(cfg)
 				if prefs.V2 || !paged {
-					directions = s.todoDirectionLabels(ctx, cfg)
-					observeTodoListInput(ctx, directions, func(ctx context.Context) map[string]string { return s.todoDirectionLabels(ctx, cfg) })
+					directions = snapshot.directions
 				}
 				if prefs.V2 {
 					populateTodoParentTitles(list)
 					s.observeTodoDirectionAliases(ctx, list)
-					s.populateTodoEffectiveDirections(list, directions)
 					if !paged {
 						// The board is the same complete projection as Counts. The closed_limit option bounds the rows a list
 						// client has to parse; it does not silently create a second, smaller set of board totals.
@@ -1531,7 +1523,7 @@ func (s *Service) todoRoutes() {
 		if fullRole(r) {
 			s.decorateTodoCategory(ctx, &resTodo)
 		}
-		apierr.WriteJSON(w, map[string]any{"todo": resTodo})
+		apierr.WriteJSON(w, map[string]any{"todo": resTodo.Told(ctx, s.taskRunLinks)})
 		return nil
 	}, errConcernNoStore))
 

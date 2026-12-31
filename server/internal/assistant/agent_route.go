@@ -332,6 +332,6 @@ func (s *Service) agentRouteRoutes() {
 			apierr.Write(w, status, err)
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"todo": todo, "made": made})
+		apierr.WriteJSON(w, map[string]any{"todo": todo.Told(r.Context(), s.taskRunLinks), "made": made})
 	})
 }

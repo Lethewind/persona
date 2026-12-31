@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestAutoMachineHelpers(t *testing.T) {
@@ -223,5 +224,45 @@ func TestPolicyTextHelpers(t *testing.T) {
 	}
 	if l != "codex" || m != "gpt" || tr != "dev" || ef != "low" || sp != "fast" {
 		t.Fatalf("ApplyLaunchFields = (%q, %q, %q, %q, %q)", l, m, tr, ef, sp)
+	}
+}
+
+type fakeOSDevs map[string]string
+
+func (f fakeOSDevs) MachineResources(id string) (*proto.Machine, *proto.MetricSample, *bool) {
+	osName, ok := f[id]
+	if !ok {
+		return nil, nil, nil
+	}
+	return &proto.Machine{ID: id, OS: osName, System: &proto.System{OS: osName}}, nil, nil
+}
+
+func TestCheckSameOSDeviceRerouteAndRehomeFallback(t *testing.T) {
+	devs := fakeOSDevs{"linux-a": "linux", "linux-b": "linux", "mac-a": "darwin"}
+	linuxA := assistantwire.Device{ID: "linux-a", Name: "Linux A", Home: "/home/dev"}
+	linuxB := assistantwire.Device{ID: "linux-b", Name: "Linux B", Home: "/home/dev2"}
+	macA := assistantwire.Device{ID: "mac-a", Name: "Mac A", Home: "/Users/dev"}
+	canon := func(id string) string { return id }
+	rehome := func(dir string, from, to assistantwire.Device) string {
+		if rest, ok := strings.CutPrefix(dir, from.Home+"/"); ok {
+			return to.Home + "/" + rest
+		}
+		return dir
+	}
+
+	if key, _, err := placement.CheckSameOSDeviceReroute(devs, "linux-a", linuxA, macA, canon, nil); err == nil || key != "os_mismatch" {
+		t.Fatalf("linux->darwin = (%q, %v), want os_mismatch", key, err)
+	}
+	if key, _, err := placement.CheckSameOSDeviceReroute(devs, "linux-a", linuxA, linuxB, canon, nil); err != nil || key != "" {
+		t.Fatalf("linux->linux = (%q, %v), want allowed", key, err)
+	}
+	if got := placement.RehomeFallback(devs, "/home/dev/repo", linuxA, macA, rehome); got != "/home/dev/repo" {
+		t.Fatalf("cross-OS absolute path must not rehome: got %q", got)
+	}
+	if got := placement.RehomeFallback(devs, "/home/dev/repo", linuxA, linuxB, rehome); got != "/home/dev2/repo" {
+		t.Fatalf("same-OS path should rehome: got %q", got)
+	}
+	if got := placement.RehomeFallback(devs, "~/repo", linuxA, macA, rehome); got != "~/repo" {
+		t.Fatalf("tilde path stays tilde for alt expansion: got %q", got)
 	}
 }

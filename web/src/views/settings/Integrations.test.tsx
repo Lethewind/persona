@@ -216,6 +216,7 @@ vi.mock("./HubSettings", () => ({ HubSettings: () => <div data-page="hub" /> }))
 vi.mock("../../lib/pwa", async (original) => ({ ...(await original<typeof import("../../lib/pwa")>()), useInstall: () => "installed" }));
 
 import { initI18n, t } from "../../i18n";
+import { IntegrationsPage } from "../settings-v2/category-pages";
 import type { Channel } from "../../lib/channels";
 import type { HubConnector } from "../../lib/connectors";
 import type { HubExtension } from "../../lib/extensions";
@@ -353,9 +354,16 @@ const json = (body: unknown, status = 200) =>
 let host: HTMLDivElement;
 let root: Root;
 
+// Preload the lazy Settings › Integrations page shell and its lazy child views outside the 5s per-test timeout
+// so cold parallel CI workers never time out mid-test and leave stale renders affecting subsequent tests.
 beforeAll(async () => {
   await initI18n("zh-Hans");
-});
+  await Promise.all([
+    IntegrationsPage.preload(),
+    import("./integrations/IntegrationsFlow"),
+    import("../subscriptions/SourcesUI"),
+  ]);
+}, 60_000);
 
 beforeEach(() => {
   state.phone = false;

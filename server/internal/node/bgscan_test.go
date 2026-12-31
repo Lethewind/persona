@@ -11,6 +11,7 @@ import (
 	"time"
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -237,7 +238,7 @@ func TestBackgroundStopResultIncremental(t *testing.T) {
 
 func TestBackgroundEndedRetention(t *testing.T) {
 	now := time.Now()
-	recent, old := now.Add(-time.Hour), now.Add(-workflowKeep-time.Hour)
+	recent, old := now.Add(-time.Hour), now.Add(-subagentlife.WorkflowKeep-time.Hour)
 	n := &Node{}
 	n.transcriptMetaCache.Scans().Replace(map[string]*bgScan{"s": {meta: transcript.Meta{BackgroundEnded: []proto.BackgroundTask{
 		{ID: "old", Kind: "shell", EndedAt: &old},
@@ -320,19 +321,14 @@ func TestSubagentEdgesCached(t *testing.T) {
 		return st
 	}
 	st := write("one")
-	first := subagentEdgesCached(path, st, false).last
-	again := subagentEdgesCached(path, st, false).last
+	first := subagentlife.EdgeLast(path, st, false)
+	again := subagentlife.EdgeLast(path, st, false)
 	if first != again {
 		t.Fatalf("cached read differs: %q vs %q", first, again)
 	}
-	edgeCache.Lock()
-	e, _ := edgeCache.m.peek(path)
-	edgeCache.Unlock()
-	e.mu.Lock()
-	e.readAt = time.Time{} // as if read long ago
-	e.mu.Unlock()
+	subagentlife.ExpireEdgeReadForTest(path) // as if read long ago
 	st = write("two, longer")
-	if last := subagentEdgesCached(path, st, false).last; last == first && first != "" {
+	if last := subagentlife.EdgeLast(path, st, false); last == first && first != "" {
 		t.Fatalf("a changed file should be read again, still %q", last)
 	}
 }

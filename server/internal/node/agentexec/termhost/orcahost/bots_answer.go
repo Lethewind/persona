@@ -157,7 +157,7 @@ func (b *Bridge) noteNoComment() {
 // item, a turn later or never; the owner has done their part, so the bot's row asks it no more (BotRoster).
 func (b *Bridge) itemAnswered(key string, a *orcaItemAsk) {
 	b.changeItem(key, a, func() { a.answer, a.done, a.reached = nil, true, true })
-	b.local.BotsChanged()
+	b.local.BotsChanged(nil)
 }
 
 // settleItem ends a without an answer that reached the bot: handed back or expired (failed ""), its question is not

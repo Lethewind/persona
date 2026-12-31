@@ -348,15 +348,36 @@ func hasNonClosePatchEdits(e db.TodoEdit, project *string, partOf, after json.Ra
 }
 
 func parseDeleteOwnerCancel(w http.ResponseWriter, r *http.Request) (decisionID string, expectedVersion *int64, ok bool) {
-	qDecision := strings.TrimSpace(r.URL.Query().Get("owner_cancel_decision_id"))
+	query := r.URL.Query()
+	var qDecision string
+	for _, raw := range query["owner_cancel_decision_id"] {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if qDecision != "" && qDecision != id {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("http-status.bad_request"))
+			return "", nil, false
+		}
+		qDecision = id
+	}
 	var qVersion *int64
-	if raw := strings.TrimSpace(r.URL.Query().Get("expected_version")); raw != "" {
+	for _, raw := range query["expected_version"] {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || v < 0 {
 			apierr.Write(w, http.StatusBadRequest, db.ErrInvalidExpectedVersion)
 			return "", nil, false
 		}
-		qVersion = &v
+		if qVersion == nil {
+			qVersion = &v
+		} else if *qVersion != v {
+			apierr.Write(w, http.StatusBadRequest, i18n.Err("http-status.bad_request"))
+			return "", nil, false
+		}
 	}
 	var body struct {
 		OwnerCancelDecisionID string `json:"owner_cancel_decision_id"`

@@ -46,7 +46,7 @@ sleep 30
 			withFakeHub(t, n)
 
 			// Seed the local Claude settings profile with Fable so omitting --model would fall back to Fable.
-			profile := n.assistantConfigDir("claude", "")
+			profile := n.profiles().ConfigDir("claude", "")
 			if err := os.MkdirAll(profile, 0o700); err != nil {
 				t.Fatal(err)
 			}

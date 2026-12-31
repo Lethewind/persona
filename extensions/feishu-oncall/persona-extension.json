@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "feishu-oncall",
   "name": "Feishu On-Call",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "接收飞书群里的告警和 @ 求助，按问题跟进排障进度。排查完成后，可将结论和关键证据以卡片形式发回原群。",
   "permissions": {
     "hub": [
@@ -16,7 +16,8 @@
   },
   "engines": {
     "extension_protocol": 1,
-    "plugin_protocol": 1
+    "plugin_protocol": 1,
+    "persona": ">=202611250000"
   },
   "runtime": {
     "env": {
@@ -435,6 +436,10 @@
             "run_id": {
               "type": "string",
               "description": "Use the current run ID. Never reuse one from a prior investigation."
+            },
+            "machine_id": {
+              "type": "string",
+              "description": "Required when pinned. Use the actual machine ID returned by Persona for this task."
             }
           },
           "required": [
@@ -760,12 +765,14 @@
           "子 Agent 专用只读工具",
           "子 Agent 普通权限"
         ],
-        "default": "主 Agent 取证"
+        "default": "主 Agent 取证",
+        "section": "advanced"
       },
       "bot_name": {
         "type": "string",
         "title": "[Core] Bot name",
-        "default": "诊断助手"
+        "default": "诊断助手",
+        "section": "advanced"
       },
       "lark_profile": {
         "type": "string",
@@ -782,31 +789,36 @@
         "type": "string",
         "title": "[Recommended] Owner union ID",
         "description": "Tenant-wide union ID for recognizing the owner across apps. When configured, missing IDs may require a contact lookup cached for 30 minutes.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "knowledge_repo_dir": {
         "type": "string",
         "title": "[Recommended] Knowledge directory",
         "description": "Read-only reference for the investigator. Supports ~/ paths.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "business_skills": {
         "type": "string",
         "title": "[Recommended] Investigation skills",
         "description": "Comma-separated names of investigation skills installed on the worker. Leave blank for no preference.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "bot_owner_open_id": {
         "type": "string",
         "title": "[Fallback] Owner bot open ID",
         "description": "Owner open ID in the bot app, checked before a union ID lookup. This differs from the user app ID.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "group_messages_only": {
         "type": "boolean",
         "title": "[Optional] Groups only",
         "description": "Ignore private chats and messages with unknown chat types. Set an allowlist before enabling the bot.",
-        "default": true
+        "default": true,
+        "section": "advanced"
       },
       "allowed_chat_ids": {
         "type": "string",
@@ -818,31 +830,36 @@
         "type": "string",
         "title": "[Optional] Blocked chats",
         "description": "Comma-separated chat IDs, combined with blocked IDs from the policy file.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "join_debounce_ms": {
         "type": "integer",
         "title": "[Optional] Join delay (ms)",
         "minimum": 1,
-        "default": 3000
+        "default": 3000,
+        "section": "advanced"
       },
       "alert_groups_json": {
         "type": "string",
         "title": "[Optional] Alert chats and trusted senders (JSON)",
         "description": "Map each chat ID to trusted alert bot IDs. Only these cards are collected. The bot needs permission to read chat history.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "alert_critical_auto": {
         "type": "boolean",
         "title": "[Optional] Investigate critical alerts",
         "description": "Notify the main conversation on the first critical alert. When off, only record it.",
-        "default": true
+        "default": true,
+        "section": "advanced"
       },
       "alert_priority_auto": {
         "type": "boolean",
         "title": "[Optional] Investigate P0 and P1",
         "description": "Notify the owner and request investigation on the first high-priority alert. When off, only record it.",
-        "default": true
+        "default": true,
+        "section": "advanced"
       },
       "warning_count": {
         "type": "integer",
@@ -850,7 +867,8 @@
         "description": "Investigate after this many warnings for one instance in a group within the window. Zero disables this condition.",
         "default": 3,
         "minimum": 0,
-        "maximum": 10080
+        "maximum": 10080,
+        "section": "advanced"
       },
       "warning_window_minutes": {
         "type": "integer",
@@ -858,7 +876,8 @@
         "description": "Count distinct warning messages within this window.",
         "default": 10,
         "minimum": 1,
-        "maximum": 10080
+        "maximum": 10080,
+        "section": "advanced"
       },
       "warning_duration_minutes": {
         "type": "integer",
@@ -866,80 +885,93 @@
         "description": "Investigate after this many minutes without recovery. Zero disables the duration condition. Disable both conditions for recording only.",
         "default": 15,
         "minimum": 0,
-        "maximum": 10080
+        "maximum": 10080,
+        "section": "advanced"
       },
       "alert_auto_reply": {
         "type": "boolean",
         "title": "[Optional] Reply to automatic investigations",
         "description": "Allow progress and result cards for automatic investigations. Direct mentions remain separate.",
-        "default": false
+        "default": false,
+        "section": "advanced"
       },
       "incident_groups_json": {
         "type": "string",
         "title": "[Optional] Incident chats (JSON)",
         "description": "Track one incident per temporary group. Map its ID to an empty string for a standalone incident or to source_chat_id/instance_id for escalation.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "peer_bots_json": {
         "type": "string",
         "title": "[Optional] Trusted peer bots (JSON)",
         "description": "Map trusted peer open IDs or app IDs to display names. Blank denies all peer bots.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "default_sender_name": {
         "type": "string",
         "title": "[Optional] Default sender name",
         "description": "Name to use when the tool or interface omits sender_name.",
-        "default": "主 Agent 派发"
+        "default": "主 Agent 派发",
+        "section": "advanced"
       },
       "max_concurrent": {
         "type": "integer",
         "title": "[Optional] Concurrent investigations",
         "default": 8,
         "minimum": 1,
-        "maximum": 32
+        "maximum": 32,
+        "section": "advanced"
       },
       "inbox_all_open": {
         "type": "boolean",
         "title": "[Optional] Include all open cases in Inbox",
         "description": "Include all open cases. When off, include only P0 cases and those requiring code changes or corrections.",
-        "default": false
+        "default": false,
+        "section": "advanced"
       },
       "triage_rules": {
         "type": "string",
         "title": "[Optional] Inbox rules",
         "description": "Set priority rules for cases in the Persona Inbox.",
-        "default": "凡标有「需改码」「P0」「待纠偏」的 On-call 技术排障 Case 均归为 Needs you 待拍板；纯配置说明或非服务端问题的只读结单归为 FYI。"
+        "default": "凡标有「需改码」「P0」「待纠偏」的 On-call 技术排障 Case 均归为 Needs you 待拍板；纯配置说明或非服务端问题的只读结单归为 FYI。",
+        "section": "advanced"
       },
       "mention_watcher_enabled": {
         "type": "boolean",
         "title": "[Archive] Watch a local message archive",
         "description": "Read an authorized local archive for mentions. Apply the blocklist and notify the main Agent. Leave off without an archive.",
-        "default": false
+        "default": false,
+        "section": "advanced"
       },
       "archive_db_path": {
         "type": "string",
         "title": "[Archive] Archive database path",
         "description": "Path to the SQLite message archive, opened read-only. Supports ~/ paths.",
-        "default": "~/.feishu-oncall/messages.db"
+        "default": "~/.feishu-oncall/messages.db",
+        "section": "advanced"
       },
       "mention_policy_path": {
         "type": "string",
         "title": "[Archive] Mention policy file",
         "description": "Path to the JSON policy for chats, keywords and ignored senders. Supports reload and ~/ paths.",
-        "default": "~/.feishu-oncall/mention-router-policy.json"
+        "default": "~/.feishu-oncall/mention-router-policy.json",
+        "section": "advanced"
       },
       "owner_numeric_id": {
         "type": "string",
         "title": "[Archive] Owner numeric ID",
         "description": "Match archived mentions and exclude messages sent by the owner.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "owner_open_id": {
         "type": "string",
         "title": "[Archive] Owner open ID",
         "description": "Check mentions and prior replies using the user app. Use the union ID or bot open ID for bot events.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "max_group_members": {
         "type": "integer",
@@ -947,31 +979,106 @@
         "description": "Reject invitations and mention routing for groups larger than this limit.",
         "default": 300,
         "minimum": 1,
-        "maximum": 5000
+        "maximum": 5000,
+        "section": "advanced"
       },
       "diagnostic_commands": {
         "type": "string",
         "title": "[Optional] Read-only adapters (JSON)",
         "description": "Map logs, trace or alarm_rule to absolute paths of trusted read-only executables. Leave blank to disable.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "alert_url_pattern": {
         "type": "string",
         "title": "[Optional] Alert URL pattern",
         "description": "Match a complete HTTPS URL and capture the alert instance ID in one group.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "alert_title_pattern": {
         "type": "string",
         "title": "[Optional] Alert title pattern",
         "description": "Capture the alert instance ID from a title with one capture group.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
       },
       "playbook": {
         "type": "string",
         "title": "[Optional] Additional read-only guidance",
         "description": "Additional read-only investigation steps. Keep confidential data out.",
-        "default": ""
+        "default": "",
+        "section": "advanced"
+      },
+      "test_chat_id": {
+        "type": "string",
+        "default": "",
+        "title": "[Core] Test group",
+        "description": "Use one allowed group ID for read-only setup checks. This does not restrict incoming events."
+      },
+      "diagnostic_machines": {
+        "type": "array",
+        "default": [],
+        "section": "advanced",
+        "items": {
+          "type": "string",
+          "format": "machine",
+          "x-os": [
+            "darwin",
+            "linux"
+          ]
+        },
+        "x-confirm": "Run the configured read-only readers on this computer using your account. Only enable trusted executables with read-only access.",
+        "title": "[Optional] Diagnostic computer",
+        "description": "Select one computer for read-only evidence, or leave empty to keep local readers. Use only trusted executables."
+      },
+      "trace_directory": {
+        "type": "string",
+        "default": "",
+        "section": "advanced",
+        "title": "[Archive] Trace handoff directory",
+        "description": "Use an existing private directory shared with Trace Collector. Each exported round stays for 14 days."
+      },
+      "trace_chat_ids": {
+        "type": "string",
+        "default": "",
+        "section": "advanced",
+        "title": "[Archive] Groups to export",
+        "description": "Exact group IDs separated by commas. Empty disables exports. Also allow them in Trace Collector."
+      },
+      "owner_join_mode": {
+        "type": "string",
+        "default": "off",
+        "section": "advanced",
+        "enum": [
+          "off",
+          "observe",
+          "confirm",
+          "auto"
+        ],
+        "title": "[Optional] When I join a group",
+        "description": "Start with observe. Confirm asks before inviting the bot. Auto invites only in listed groups for listed operators."
+      },
+      "owner_join_profile": {
+        "type": "string",
+        "default": "",
+        "section": "advanced",
+        "title": "[Optional] Membership listener profile",
+        "description": "Use a CLI bot profile already in the group and subscribed to user joins. Set your Union ID and authorize your user profile."
+      },
+      "owner_join_chats": {
+        "type": "string",
+        "default": "",
+        "section": "advanced",
+        "title": "[Optional] Invitation groups",
+        "description": "Comma-separated on-call group IDs. Empty permits none. Exclusions still apply."
+      },
+      "owner_join_inviters": {
+        "type": "string",
+        "default": "",
+        "section": "advanced",
+        "title": "[Optional] Allowed operators",
+        "description": "Comma-separated operator Union IDs. Unknown operators never trigger an invitation."
       }
     }
   },
@@ -981,5 +1088,21 @@
     "Feishu",
     "On-call",
     "Alerts"
-  ]
+  ],
+  "node": {
+    "command": {
+      "linux-amd64": "bin/feishu-oncall-linux-amd64",
+      "linux-arm64": "bin/feishu-oncall-linux-arm64",
+      "darwin-amd64": "bin/feishu-oncall-darwin-amd64",
+      "darwin-arm64": "bin/feishu-oncall-darwin-arm64"
+    },
+    "args": [
+      "node"
+    ],
+    "machines": "diagnostic_machines",
+    "keep_running": "lease",
+    "permissions": {
+      "files": true
+    }
+  }
 }

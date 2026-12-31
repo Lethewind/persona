@@ -648,10 +648,12 @@ class GuardTests(unittest.TestCase):
                 self.assertTrue(any(scope in problem and entry in problem for problem in problems), problems)
 
     def test_web_entry_comments_do_not_hide_the_next_declaration(self):
-        path = "web/src/views/tasks/tasks-direction-okr-placements.ts"
+        # The direction-okr collection entry was retired with PR A; exercise the same
+        # comment-before-declaration parse guard on another hidden Web entry (panorama).
+        path = "web/src/views/tasks/tasks-board-toolbar-placements.ts"
         source = (ROOT / path).read_text(encoding="utf-8")
-        entry = "module/task-workspace/direction-okr-collection"
-        target = "    [TASKS_DIRECTION_OKR_COLLECTION]:"
+        entry = "module/task-workspace/panorama"
+        target = "    [TASKS_PANORAMA]:"
         self.assertEqual(source.count(target), 1)
         commented = source.replace(
             target,
@@ -662,10 +664,13 @@ class GuardTests(unittest.TestCase):
         self.assertIn((entry, "hidden"),
                       [(entry_id, default.default_visibility)
                        for region, entry_id, default in declarations
-                       if region == "core/tasks.direction-okr"])
+                       if region == "core/tasks.board-toolbar"])
 
-        changed = commented.replace('"hidden" as UIPlacementVisibility',
-                                    '"pinned" as UIPlacementVisibility')
+        changed = commented.replace(
+            '[TASKS_PANORAMA]: { defaultVisibility: "hidden" as UIPlacementVisibility }',
+            '[TASKS_PANORAMA]: { defaultVisibility: "pinned" as UIPlacementVisibility }',
+            1,
+        )
         sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in ratchet.parity_paths(ROOT)}
         problems = ratchet.parity_failures({**sources, path: changed})
         self.assertTrue(any(entry in problem and "pinned" in problem for problem in problems), problems)

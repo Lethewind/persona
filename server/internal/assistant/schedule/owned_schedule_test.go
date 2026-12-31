@@ -115,7 +115,12 @@ func TestGenericTaskAPIsIgnoreOwnedTask(t *testing.T) {
 	}
 }
 
-func TestOwnedSlotDispatchQuietlySkipsIneligible(t *testing.T) {
+// TestModuleOwnerTaskIsFrozenBeforeAnyDispatchMode asserts PR A isolation: a
+// task carrying the top-level owner marker never reaches the owned-slot
+// consumer or the script executor through the generic attempt entry, and the
+// result carries no run record. The Core owned-schedule port itself stays for
+// a later change; its module-scoped entry points are covered separately.
+func TestModuleOwnerTaskIsFrozenBeforeAnyDispatchMode(t *testing.T) {
 	ctx := t.Context()
 	c, _, _ := newBusyScheduleHarness(t, "unused")
 	task, err := c.EnsureOwnedTask(ctx, "task-workspace", ownedSpec("b/k"))
@@ -126,52 +131,18 @@ func TestOwnedSlotDispatchQuietlySkipsIneligible(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	consumer := &testSlotConsumer{err: modapi.ErrScheduleNotEligible}
-	c.SetOwnedSlotResolver(func(Task) (modapi.ScheduleConsumer, error) { return consumer, nil })
-
-	now := time.Now().UTC()
-	result := c.runTaskOnce(task, now, now, false, false, 0, nil)
-	if result.err != nil {
-		t.Fatalf("ineligible is a quiet skip, not an error: %v", result.err)
-	}
-	if result.run.Status != RunSkipped {
-		t.Fatalf("status = %q, want %q", result.run.Status, RunSkipped)
-	}
-	if len(consumer.occurrences) != 1 {
-		t.Fatalf("consumer calls = %d", len(consumer.occurrences))
-	}
-	occ := consumer.occurrences[0]
-	if occ.TaskID != modapi.OwnedScheduleID(task.ID) || occ.OwnerKey != "b/k" || occ.RunID == "" {
-		t.Fatalf("occurrence = %+v", occ)
-	}
-
-	// A withdrawn registration is also a quiet skip and never retried as a failure.
-	c.SetOwnedSlotResolver(func(Task) (modapi.ScheduleConsumer, error) { return nil, ErrOwnedSlotMissing })
-	result = c.runTaskOnce(task, now, now, false, false, 0, nil)
-	if result.run.Status != RunSkipped {
-		t.Fatalf("missing consumer status = %q, want skipped", result.run.Status)
-	}
-}
-
-func TestOwnedSlotDispatchSettlesSuccess(t *testing.T) {
-	ctx := t.Context()
-	c, _, _ := newBusyScheduleHarness(t, "unused")
-	task, err := c.EnsureOwnedTask(ctx, "task-workspace", ownedSpec("b/k"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.SetOwnedTaskEnabled(ctx, "task-workspace", "b/k", true); err != nil {
-		t.Fatal(err)
-	}
 	consumer := &testSlotConsumer{}
 	c.SetOwnedSlotResolver(func(Task) (modapi.ScheduleConsumer, error) { return consumer, nil })
 
 	now := time.Now().UTC()
 	result := c.runTaskOnce(task, now, now, false, false, 0, nil)
-	if result.err != nil || result.run.Status != RunOK {
-		t.Fatalf("success: err=%v status=%q", result.err, result.run.Status)
+	if !result.handled || result.err != nil {
+		t.Fatalf("frozen task returns an empty handled result: handled=%v err=%v", result.handled, result.err)
 	}
-	if len(consumer.occurrences) != 1 {
-		t.Fatalf("consumer calls = %d", len(consumer.occurrences))
+	if result.run.ID != "" || result.run.Status != "" {
+		t.Fatalf("frozen task must not produce a run record: %+v", result.run)
+	}
+	if len(consumer.occurrences) != 0 {
+		t.Fatalf("owned consumer called %d times for a frozen task", len(consumer.occurrences))
 	}
 }

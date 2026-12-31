@@ -262,11 +262,16 @@ internal object KotlinAnswerBuilder {
         } else null
         val resolvedAckHardBlocks: Boolean? =
             if (action == AnswerAction.Allow && interaction.hasVoiceLintHardBlocks && draft.ackHardBlocks) true else null
-        val resolvedApprovedTextSha256: String? = if (action == AnswerAction.Allow && interaction.hasVoiceGateMetadata) {
+        // Voice-gate cards bind the approved digest, and any edited outward card binds it too even without
+        // draft_sha256/lint_report metadata (server outboundvoice.ValidateVoiceGateResolution rejects an edited
+        // outward preview card with 409 when approved_text_sha256 is missing). The digest always normalizes CRLF/CR
+        // to LF through OutboundDraftHash, and a blank edited body is refused above before reaching here.
+        val resolvedApprovedTextSha256: String? = if (action == AnswerAction.Allow &&
+            (interaction.hasVoiceGateMetadata || (resolvedEditedText != null && interaction.isOutboundCard))) {
             val fallbackSha = interaction.draftSha256?.trim()?.takeIf { it.isNotEmpty() }
             val effectiveText = resolvedEditedText
                 ?: interaction.editableText?.takeIf(String::isNotBlank)
-                ?: interaction.messagePreview?.body
+                ?: interaction.messagePreview?.body?.takeIf(String::isNotBlank)
             if (!effectiveText.isNullOrEmpty()) OutboundDraftHash.sha256Hex(effectiveText) else fallbackSha
         } else null
         if (action == AnswerAction.Deny && draft.message.length > 4000) return blocked()

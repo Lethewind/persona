@@ -196,9 +196,9 @@ func TestBotPostDoesNotFallbackOnNonContentErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Skip client-level retries for rate limits by using a canceled-after-first-call server or noDetour.
-			if tc.code == 230020 || tc.code == 99991400 {
-				// Those codes are retried inside feishubot.Client on POST; verify directly at CardRejected level and
-				// check 230429/230002/230011/230110 end-to-end without waiting on client backoff.
+			if tc.code == 230020 || tc.code == 230429 || tc.code == 99991400 {
+				// Those codes are retried inside feishubot.Client on keyed POST; verify CardRejected directly and
+				// check 230002/230011/230110 end-to-end without waiting on client backoff.
 				if botcard.CardRejected(&botcard.APIError{Op: "reply", Code: tc.code, Msg: tc.msg}) {
 					t.Fatalf("CardRejected(%d) = true, want false", tc.code)
 				}

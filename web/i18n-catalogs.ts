@@ -150,14 +150,45 @@ export function catalogFallbacks(dir: string, kind: Kind): Record<string, Catalo
   return Object.fromEntries(fallbackLangs(dir).map((l) => [l, fallbackEntries(own, readCatalog(join(dirname(dir), l), kind))]));
 }
 
+/**
+ * A flat catalog as two columns: each namespace's key names (one string, separated by spaces) and all the texts, in the
+ * same order. The flat form repeats the namespace in every key and puts a key between any two texts, so it compresses
+ * worse. undefined when the columns would not give the same entries back in the same order (a space in a name, a
+ * namespace that object key order would move).
+ */
+export function catalogColumns(catalog: Catalog): [names: Record<string, string>, texts: string[]] | undefined {
+  const keys = Object.keys(catalog);
+  const lists = new Map<string, string[]>();
+  for (const key of keys) {
+    const dot = key.indexOf(".");
+    const ns = key.slice(0, dot);
+    const list = lists.get(ns);
+    if (list) list.push(key.slice(dot + 1));
+    else lists.set(ns, [key.slice(dot + 1)]);
+  }
+  const names = Object.fromEntries([...lists].map(([ns, list]) => [ns, list.join(" ")]));
+  const back = Object.entries(names).flatMap(([ns, list]) => list.split(" ").map((name) => `${ns}.${name}`));
+  return back.length === keys.length && back.every((key, i) => key === keys[i]) ? [names, Object.values(catalog)] : undefined;
+}
+
+/** The way back from catalogColumns() to the flat catalog, as source text: it is part of the module and runs in the page. */
+const FROM_COLUMNS = `(([names, texts]) => {
+  const out = {};
+  let i = 0;
+  for (const [ns, list] of Object.entries(names)) for (const name of list.split(" ")) out[ns + "." + name] = texts[i++];
+  return out;
+})`;
+
 // The import form imports every namespace JSON, so the dev server treats each as its own module and an edit to one
 // reloads only it. The inline form (the build and tests) reads and flattens them here into one module holding one
 // JSON.parse of a string: in the bundle that is about 26 KB smaller gzipped per language than ~300 object literals
 // (each key's namespace prefix repeated, and per-module wrapping), and engines parse JSON faster than the same object
 // as code; under Vitest every test file loads the catalogs, and ~300 JSON modules per language through the module
-// runner were most of the suite's setup time.
+// runner were most of the suite's setup time. client-startup and client-early, whose bytes have budgets
+// (src/startup-preload.ts), hold columns instead of the flat object: smaller to send, but slower to run. client-rest
+// stays flat: it is ten times their size, and rebuilding it would lengthen one main-thread task.
 //
-// The file form (Vitest) holds the same JSON in a file the module reads: every test file is a fresh worker that
+// The file form (Vitest) holds the flat catalog's JSON in a file the module reads: every test file is a fresh worker that
 // fetches and runs the catalog modules again (src/i18n/test-setup.ts), and a module holding client-rest as one
 // ~0.8 MB string literal took about 70 ms of each file's ~100 ms setup, where reading and parsing the file takes a few.
 export function catalogModule(metaPath: string, kind: Kind, inline: boolean | "file" = false): string {
@@ -168,7 +199,10 @@ export function catalogModule(metaPath: string, kind: Kind, inline: boolean | "f
     return [`import { readFileSync } from "node:fs";`, `export default JSON.parse(readFileSync(${JSON.stringify(file)}, "utf8"));`, fallbacks].join("\n");
   }
   if (inline) {
-    return [`export default JSON.parse(${JSON.stringify(JSON.stringify(readCatalog(dir, kind)))});`, fallbacks].join("\n");
+    const catalog = readCatalog(dir, kind);
+    const columns = kind === "client-startup" || kind === "client-early" ? catalogColumns(catalog) : undefined;
+    const json = `JSON.parse(${JSON.stringify(JSON.stringify(columns ?? catalog))})`;
+    return [`export default ${columns ? `${FROM_COLUMNS}(${json})` : json};`, fallbacks].join("\n");
   }
   const path = (file: string) => JSON.stringify(file.replace(/\\/g, "/"));
   const namespaces = catalogFiles(metaPath, kind);

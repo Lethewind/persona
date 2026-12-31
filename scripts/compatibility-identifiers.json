@@ -2369,10 +2369,76 @@
       "path_tokens": [],
       "external_refs": []
     },
-    "server/internal/hub/push_relay_test.go": {
+    "desktop/test/link-menu.test.ts": {
+      "reason": "Regression test verifying the legacy URL scheme is rejected by copyableLinkURL.",
+      "tokens": [
+        "jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "extensions/search-as-code/remote_test.go": {
+      "reason": "Regression test clearing legacy extension socket environment variables alongside canonical ones.",
+      "tokens": [
+        "JARVIS_EXTENSION_SOCKET",
+        "JARVIS_PLUGIN_SOCKET"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/hub/push/push_relay_test.go": {
       "reason": "Regression test that verifies the retired wire name is ignored or absent.",
       "tokens": [
         "jarvis_wake"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/identity/workdir.go": {
+      "reason": "Work directory validation documents rejecting the legacy state directory root.",
+      "tokens": [
+        ".jarvis"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/identity/workdir_test.go": {
+      "reason": "Regression test clearing the legacy work-dir environment variable and verifying legacy state directory overlap rejection.",
+      "tokens": [
+        ".jarvis",
+        "JARVIS_WORK_DIR"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/node/integration/localops/work_dir_setting_test.go": {
+      "reason": "Regression test clearing the legacy work-dir environment variable to isolate work-dir setting tests.",
+      "tokens": [
+        "JARVIS_WORK_DIR"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/node/machineops/work_dir_setting_test.go": {
+      "reason": "Regression test clearing the legacy work-dir environment variable to isolate work-dir setting tests.",
+      "tokens": [
+        "JARVIS_WORK_DIR"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/node/machineops/workdirs_test.go": {
+      "reason": "Regression test clearing the legacy work-dir environment variable to isolate work-root resolution tests.",
+      "tokens": [
+        "JARVIS_WORK_DIR"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "server/internal/node/taskworkspace/local/work_dir_test.go": {
+      "reason": "Regression test clearing the legacy work-dir environment variable to isolate scratch workspace tests.",
+      "tokens": [
+        "JARVIS_WORK_DIR"
       ],
       "path_tokens": [],
       "external_refs": []

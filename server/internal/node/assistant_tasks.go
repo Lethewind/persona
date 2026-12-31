@@ -275,7 +275,7 @@ func (n *Node) hasRunningSubagent(id string) bool {
 			return !sc.pending && sc.meta.SubagentEnded(agentID, toolUseID)
 		}
 	}
-	return subagentlife.HasRunningSubagentOnDisk(subagentDirectory(path), time.Now(), ended)
+	return subagentlife.HasRunningSubagentOnDisk(subagentlife.Directory(path), time.Now(), ended)
 }
 
 func (n *Node) runningSubagentSet(ids []string) map[string]bool {

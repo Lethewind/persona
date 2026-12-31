@@ -551,3 +551,28 @@ func TestSensitivityRuleIncludesRemovedCategories(t *testing.T) {
 		t.Fatal("live category must make a capture sensitive")
 	}
 }
+
+func TestCompleteBareURLBoundaries(t *testing.T) {
+	tests := []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{"example.com", "https://example.com", true},
+		{"example.com/path?q=1", "https://example.com/path?q=1", true},
+		{"example.com/?next=https://example.org", "https://example.com/?next=https://example.org", true},
+		{"example.com:8080/path", "https://example.com:8080/path", true},
+		{"https://example.com/a b", "", false},
+		{"me@example.com", "", false},
+		{"mailto:me@example.com", "", false},
+		{"bad..example", "", false},
+		{"ftp://example.com", "", false},
+		{"notadomain", "", false},
+	}
+	for _, test := range tests {
+		got, ok := completeBareURL(test.raw)
+		if ok != test.ok || got != test.want {
+			t.Errorf("completeBareURL(%q) = %q,%v; want %q,%v", test.raw, got, ok, test.want, test.ok)
+		}
+	}
+}

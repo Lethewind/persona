@@ -39,11 +39,14 @@ func NewProgress(view channel.View, run channel.Run, l i18n.Lang, call channelro
 
 // Draws: the channel can change a message it sent, and only the owner reads the chat, since steps name files and commands.
 func (p Progress) Draws() bool {
-	return p.view.Capabilities.Progress && channel.PrivateReply(p.run.Ext)
+	return connectedIM(p.view, p.run.Channel) && p.view.Capabilities.Progress && channel.PrivateReply(p.run.Ext)
 }
 
 // Show writes the progress as it is now. It answers what the run is to keep under Ext's "card" when that changed.
 func (p Progress) Show(ctx context.Context, took time.Duration, steps []string, live string) (keep string) {
+	if !p.Draws() {
+		return ""
+	}
 	text := channel.Split(progressText(p.l, took, steps, live), p.view.Capabilities.MaxText)[0]
 	if p.run.Ext[runMessageKey] != "" {
 		p.edit(ctx, text)
@@ -64,7 +67,8 @@ func (p Progress) Into(ctx context.Context, ref string, took time.Duration) func
 		text, _ := params["text"].(string)
 		_, pictures := params["images"]
 		_, files := params["files"]
-		if params["ref"] == ref && !pictures && !files {
+		// Only a send can return the receipt for work that outlives this turn.
+		if params["ref"] == ref && !pictures && !files && params["work_pending"] != true {
 			if p.edit(ctx, text) {
 				ended = true
 				return true
@@ -89,7 +93,7 @@ func (p Progress) Fold(ctx context.Context) { p.edit(ctx, i18n.T(p.l, "assistant
 
 func (p Progress) edit(ctx context.Context, text string) bool {
 	message := p.run.Ext[runMessageKey]
-	if message == "" || message == noMessage {
+	if message == "" || message == noMessage || !p.Draws() {
 		return false
 	}
 	err := channelroute.EditMessage(ctx, p.call, p.view.ID, message, text)

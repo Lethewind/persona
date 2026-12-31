@@ -1,4 +1,5 @@
 import Foundation
+import PersonaAssistant
 import SwiftUI
 
 /// Pure ordering logic for pinned Persona conversations (Directions, #26887; server `leader_order`,

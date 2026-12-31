@@ -184,7 +184,11 @@ func TestCodexTerminalLive(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The TUI may persist onboarding state while the test runs.
-	if values := tomlTopLevel(string(got)); values["model_provider"] != "gateway" || values["model"] != nil || values["model_reasoning_effort"] != nil {
+	top := map[string]any{}
+	for _, entry := range codexmodel.TomlTopLevel(string(got)) {
+		top[entry.Key()] = entry.Value()
+	}
+	if top["model_provider"] != "gateway" || top["model"] != nil || top["model_reasoning_effort"] != nil {
 		t.Error("the TUI changed the selected profile's provider, model or effort")
 	}
 }

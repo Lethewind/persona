@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -79,12 +80,124 @@ func TestReviewHistoricalProxyCredentialsAreHiddenAndRepairable(t *testing.T) {
 
 	update := `{"kind":"api","api":"chat","base_url":"http://gateway.example.com","model":"m"}`
 	code, response := launcherCall(t, s.host.(*serviceHost), http.MethodPut, "/api/v1/launchers/legacy", update)
-	if code != http.StatusBadRequest || !strings.Contains(response, ErrProxyCredentials.Error()) {
-		t.Fatalf("omitted legacy proxy: %d %s", code, response)
+	if code != http.StatusOK {
+		t.Fatalf("omitted legacy proxy should preserve stored value: %d %s", code, response)
+	}
+	raw, err := s.ReadStoredLaunchers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := raw[0]
+	if stored.Proxy != secretURL {
+		t.Fatalf("omitted proxy changed stored value to %q", stored.Proxy)
+	}
+	update = `{"kind":"api","api":"chat","base_url":"http://gateway.example.com","model":"m",` +
+		`"proxy":"http://proxy.example.com:8080","proxy_changed":false}`
+	if code, response = launcherCall(t, s.host.(*serviceHost), http.MethodPut, "/api/v1/launchers/legacy", update); code != http.StatusOK {
+		t.Fatalf("echo masked legacy proxy: %d %s", code, response)
+	}
+	raw, err = s.ReadStoredLaunchers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw[0].Proxy != secretURL {
+		t.Fatalf("echoed mask changed stored value to %q", raw[0].Proxy)
 	}
 	update = `{"kind":"api","api":"chat","base_url":"http://gateway.example.com","model":"m","proxy":""}`
 	if code, response = launcherCall(t, s.host.(*serviceHost), http.MethodPut, "/api/v1/launchers/legacy", update); code != http.StatusOK {
 		t.Fatalf("clear legacy proxy: %d %s", code, response)
+	}
+}
+
+func TestReviewFoldedLaunchersOnlyValidateChangedChannelProxy(t *testing.T) {
+	secretURL := "http://user:" + reviewProxyPassword + "@proxy.example.com:8080"
+	for _, tc := range []struct {
+		name        string
+		channelURL  string
+		launcherURL string
+		wantErr     error
+	}{
+		{name: "preserved credentialed channel proxy survives unrelated fold", channelURL: secretURL},
+		{name: "folded launcher changing proxy is rejected", launcherURL: secretURL, wantErr: ErrProxyCredentials},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h, _ := modelService(t)
+			ctx := context.Background()
+			key, err := s.SealKey("synthetic-key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PutSetting(ctx, ExecChannelsKey, []StoredChannel{{
+				Name: "legacy", BaseURL: "http://gateway.example.com", Proxy: tc.channelURL, KeySealed: key,
+				Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages, API: true}},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+				Name: "folded", Kind: "api", API: "messages", BaseURL: "http://gateway.example.com", Model: "m", Proxy: tc.launcherURL,
+			}})
+			body := `{"name":"legacy","base_url":"http://gateway.example.com","proxy_changed":false,` +
+				`"endpoints":[{"protocol":"anthropic_messages","api":true}],"replace_launchers":["folded"]}`
+			code, response := launcherCall(t, h, http.MethodPut, "/api/v1/execution/channels/legacy", body)
+			if tc.wantErr != nil {
+				if code != http.StatusBadRequest || !strings.Contains(response, tc.wantErr.Error()) {
+					t.Fatalf("folded launcher proxy: %d %s", code, response)
+				}
+				return
+			}
+			if code != http.StatusOK {
+				t.Fatalf("fold with preserved channel proxy: %d %s", code, response)
+			}
+			catalog, err := s.ReadChannelCatalog(ctx)
+			if err != nil || len(catalog) != 1 || catalog[0].Proxy != secretURL {
+				t.Fatalf("catalog=%+v err=%v", catalog, err)
+			}
+		})
+	}
+}
+
+func TestReviewPreservedLegacyLauncherProxySkipsOnlyTransportShapeCheck(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name, raw, mask string
+	}{
+		{name: "scheme-less", raw: "user:" + reviewProxyPassword + "@proxy.example.com:8080", mask: "proxy.example.com:8080"},
+		{name: "protocol-relative", raw: "//user:" + reviewProxyPassword + "@proxy.example.com:8080", mask: "//proxy.example.com:8080"},
+	} {
+		for _, preserve := range []struct {
+			name, fields string
+		}{
+			{name: "omitted", fields: ""},
+			{name: "echoed mask", fields: `"proxy":` + strconv.Quote(tc.mask) + `,"proxy_changed":false,`},
+		} {
+			t.Run(tc.name+"/"+preserve.name, func(t *testing.T) {
+				s, h, _ := modelService(t)
+				key, err := s.SealKey("synthetic-key")
+				if err != nil {
+					t.Fatal(err)
+				}
+				putLaunchers(t, s, StoredLauncher{KeySealed: key, ManagedLauncher: proto.ManagedLauncher{
+					Name: "legacy", Kind: "api", API: "chat", BaseURL: "http://gateway.example.com", Model: "m", Proxy: tc.raw,
+				}})
+				body := `{"display_name":"Unrelated edit","kind":"api","api":"chat",` + preserve.fields +
+					`"base_url":"http://gateway.example.com","model":"m"}`
+				if code, response := launcherCall(t, h, http.MethodPut, "/api/v1/launchers/legacy", body); code != http.StatusOK {
+					t.Fatalf("preserve legacy proxy: %d %s", code, response)
+				}
+				stored := s.StoredLaunchers(ctx)
+				if len(stored) != 1 || stored[0].Proxy != tc.raw {
+					t.Fatalf("stored launchers=%+v, want proxy %q", stored, tc.raw)
+				}
+
+				newProxy := "proxy.example.com:8080"
+				body = `{"kind":"api","api":"chat","base_url":"http://gateway.example.com","model":"m","proxy":` +
+					strconv.Quote(newProxy) + `,"proxy_changed":true}`
+				code, response := launcherCall(t, h, http.MethodPut, "/api/v1/launchers/legacy", body)
+				if code != http.StatusBadRequest || !strings.Contains(response, ErrProxy.Error()) {
+					t.Fatalf("new invalid proxy: %d %s", code, response)
+				}
+			})
+		}
 	}
 }
 
@@ -231,13 +344,184 @@ func TestReviewProbeTargetAppliesGatewayHostChange(t *testing.T) {
 }
 
 func TestReviewSchemeLessProxyUserinfoHidden(t *testing.T) {
-	raw := "user:" + reviewProxyPassword + "@proxy.example.com:8080"
-	if got := safeProxyForView(raw); got != "proxy.example.com:8080" || strings.Contains(got, reviewProxyPassword) {
-		t.Fatalf("safeProxyForView(%q)=%q", raw, got)
+	for _, tc := range []struct {
+		name, raw, want string
+	}{
+		{name: "scheme", raw: "http://user:" + reviewProxyPassword + "@proxy.example.com:8080", want: "http://proxy.example.com:8080"},
+		{name: "https", raw: "https://user:" + reviewProxyPassword + "@proxy.example.com:8080", want: "https://proxy.example.com:8080"},
+		{name: "socks5", raw: "socks5://user:" + reviewProxyPassword + "@proxy.example.com:1080", want: "socks5://proxy.example.com:1080"},
+		{name: "scheme less", raw: "user:" + reviewProxyPassword + "@proxy.example.com:8080", want: "proxy.example.com:8080"},
+		{name: "protocol relative", raw: "//user:" + reviewProxyPassword + "@proxy.example.com:8080", want: "//proxy.example.com:8080"},
+		{name: "path", raw: "user:" + reviewProxyPassword + "@proxy.example.com:8080/path", want: "proxy.example.com:8080/path"},
+		{name: "protocol relative path", raw: "//user:" + reviewProxyPassword + "@proxy.example.com:8080/path?x=1#f", want: "//proxy.example.com:8080/path?x=1#f"},
+		{name: "scheme inside query", raw: "//user:" + reviewProxyPassword + "@proxy.example.com:8080/path?next=https://example.test", want: "//proxy.example.com:8080/path?next=https://example.test"},
+		{name: "extra leading slashes", raw: "///user:" + reviewProxyPassword + "@proxy.example.com:8080", want: "///proxy.example.com:8080"},
+		{name: "numeric malformed scheme", raw: "1http://user:" + reviewProxyPassword + "@proxy.example.com:8080", want: "1http://proxy.example.com:8080"},
+		{name: "underscore malformed scheme", raw: "http_bad://user:" + reviewProxyPassword + "@proxy.example.com:8080", want: "http_bad://proxy.example.com:8080"},
+		{name: "empty malformed scheme", raw: "://user:" + reviewProxyPassword + "@proxy.example.com:8080", want: "://proxy.example.com:8080"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := safeProxyForView(tc.raw); got != tc.want || strings.Contains(got, reviewProxyPassword) || strings.Contains(got, "user@") {
+				t.Fatalf("safeProxyForView(%q)=%q, want %q", tc.raw, got, tc.want)
+			}
+		})
 	}
-	raw = "user:" + reviewProxyPassword + "@proxy.example.com:8080/path"
-	if got := safeProxyForView(raw); got != "proxy.example.com:8080/path" {
-		t.Fatalf("safeProxyForView with path=%q", got)
+}
+
+func TestReviewChannelProxyOmissionMatchesAndroidFullPut(t *testing.T) {
+	ctx := context.Background()
+	secretURL := "http://user:" + reviewProxyPassword + "@proxy.example.com:8080"
+	maskedURL := "http://proxy.example.com:8080"
+	for _, tc := range []struct {
+		name     string
+		oldProxy string
+		fields   string
+		want     string
+	}{
+		{name: "old Android omission clears credentialed proxy", oldProxy: secretURL, fields: "", want: ""},
+		{name: "old Android omission clears ordinary proxy", oldProxy: maskedURL, fields: "", want: ""},
+		{name: "explicit false with omitted proxy preserves", oldProxy: secretURL, fields: `"proxy_changed":false,`, want: secretURL},
+		{name: "legacy mask echo without changed flag preserves", oldProxy: secretURL, fields: `"proxy":` + strconv.Quote(maskedURL) + `,`, want: secretURL},
+		{name: "current unchanged mask with false preserves", oldProxy: secretURL, fields: `"proxy":` + strconv.Quote(maskedURL) + `,"proxy_changed":false,`, want: secretURL},
+		{name: "false marker does not discard a different value", oldProxy: secretURL, fields: `"proxy":"http://new-proxy.example.com:8080","proxy_changed":false,`, want: "http://new-proxy.example.com:8080"},
+		{name: "explicit empty clears without changed flag", oldProxy: secretURL, fields: `"proxy":"",`, want: ""},
+		{name: "explicit edit to mask removes userinfo", oldProxy: secretURL, fields: `"proxy":` + strconv.Quote(maskedURL) + `,"proxy_changed":true,`, want: maskedURL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, h, _ := modelService(t)
+			key, err := s.SealKey("synthetic-key")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.PutSetting(ctx, ExecChannelsKey, []StoredChannel{{
+				Name: "legacy", BaseURL: "http://gateway.example.com", Proxy: tc.oldProxy, KeySealed: key,
+				Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages, API: true}},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			body := `{"name":"legacy","display_name":"Renamed","base_url":"http://gateway.example.com",` +
+				tc.fields + `"endpoints":[{"protocol":"anthropic_messages","api":true}]}`
+			if code, response := launcherCall(t, h, http.MethodPut, "/api/v1/execution/channels/legacy", body); code != http.StatusOK {
+				t.Fatalf("save: %d %s", code, response)
+			}
+			catalog, err := s.ReadChannelCatalog(ctx)
+			if err != nil || len(catalog) != 1 {
+				t.Fatalf("catalog=%+v err=%v", catalog, err)
+			}
+			if catalog[0].Proxy != tc.want {
+				t.Fatalf("stored proxy=%q, want %q", catalog[0].Proxy, tc.want)
+			}
+		})
+	}
+}
+
+func TestReviewChannelEditPreservesMaskedHistoricalProxy(t *testing.T) {
+	s, h, _ := modelService(t)
+	ctx := context.Background()
+	secretURL := "http://user:" + reviewProxyPassword + "@proxy.example.com:8080"
+	key, err := s.SealKey("synthetic-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := StoredChannel{Name: "legacy", DisplayName: "Old", BaseURL: "http://gateway.example.com", Proxy: secretURL,
+		KeySealed: key,
+		Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages, API: true}}}
+	if err := s.PutSetting(ctx, ExecChannelsKey, []StoredChannel{ch}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The settings view masks userinfo; the editor sends that host-only value back on an unrelated name edit.
+	body := `{"name":"legacy","display_name":"New","base_url":"http://gateway.example.com","proxy":"http://proxy.example.com:8080",` +
+		`"proxy_changed":false,"endpoints":[{"protocol":"anthropic_messages","api":true}]}`
+	if code, response := launcherCall(t, h, http.MethodPut, "/api/v1/execution/channels/legacy", body); code != http.StatusOK {
+		t.Fatalf("edit unrelated field: %d %s", code, response)
+	}
+	catalog, err := s.ReadChannelCatalog(ctx)
+	if err != nil || len(catalog) != 1 {
+		t.Fatalf("catalog=%+v err=%v", catalog, err)
+	}
+	if catalog[0].Proxy != secretURL {
+		t.Fatalf("stored proxy changed to %q, want preserved %q", catalog[0].Proxy, secretURL)
+	}
+
+	// Old clients can echo a protocol-relative mask. It is recognized before proxy validation and preserves the
+	// stored value even when the mask itself is not a supported proxy URL spelling.
+	relative := "//user:" + reviewProxyPassword + "@proxy.example.com:8080"
+	relativeView := "//proxy.example.com:8080"
+	if err := s.PutSetting(ctx, ExecChannelsKey, []StoredChannel{
+		{Name: "legacy", BaseURL: "http://gateway.example.com", Proxy: secretURL, KeySealed: key,
+			Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages, API: true}}},
+		{Name: "relative", BaseURL: "http://gateway.example.com", Proxy: relative, KeySealed: key,
+			Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages, API: true}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body = `{"name":"relative","display_name":"Relative","base_url":"http://gateway.example.com","proxy":"` + relativeView + `",` +
+		`"endpoints":[{"protocol":"anthropic_messages","api":true}]}`
+	if code, response := launcherCall(t, h, http.MethodPut, "/api/v1/execution/channels/relative", body); code != http.StatusOK {
+		t.Fatalf("echo protocol-relative mask: %d %s", code, response)
+	}
+	catalog, _ = s.ReadChannelCatalog(ctx)
+	var relativeChannel *StoredChannel
+	for i := range catalog {
+		if catalog[i].Name == "relative" {
+			relativeChannel = &catalog[i]
+		}
+	}
+	if relativeChannel == nil || relativeChannel.Proxy != relative {
+		t.Fatalf("relative stored proxy=%#v, want %q", relativeChannel, relative)
+	}
+
+	// An old client's explicit empty string clears the proxy even without proxy_changed.
+	body = `{"name":"relative","display_name":"Relative","base_url":"http://gateway.example.com","proxy":"",` +
+		`"endpoints":[{"protocol":"anthropic_messages","api":true}]}`
+	if code, response := launcherCall(t, h, http.MethodPut, "/api/v1/execution/channels/relative", body); code != http.StatusOK {
+		t.Fatalf("old client explicit clear: %d %s", code, response)
+	}
+	catalog, _ = s.ReadChannelCatalog(ctx)
+	for _, c := range catalog {
+		if c.Name == "relative" && c.Proxy != "" {
+			t.Fatalf("old client clear left proxy=%q", c.Proxy)
+		}
+	}
+
+	// An explicit edit to the same host-only spelling removes userinfo rather than preserving the credential.
+	body = `{"name":"legacy","display_name":"New","base_url":"http://gateway.example.com","proxy":"http://proxy.example.com:8080",` +
+		`"proxy_changed":true,"endpoints":[{"protocol":"anthropic_messages","api":true}]}`
+	if code, response := launcherCall(t, h, http.MethodPut, "/api/v1/execution/channels/legacy", body); code != http.StatusOK {
+		t.Fatalf("explicit host-only proxy edit: %d %s", code, response)
+	}
+	catalog, _ = s.ReadChannelCatalog(ctx)
+	if catalog[0].Proxy != "http://proxy.example.com:8080" {
+		t.Fatalf("proxy=%q after explicit host-only edit", catalog[0].Proxy)
+	}
+	// Restore the historical credentialed value for the explicit-clear case below.
+	if err := s.PutSetting(ctx, ExecChannelsKey, []StoredChannel{{Name: "legacy", BaseURL: "http://gateway.example.com", Proxy: secretURL,
+		KeySealed: key,
+		Endpoints: []proto.ChannelEndpoint{{Protocol: proto.ProtocolAnthropicMessages, API: true}}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// An explicit empty proxy clears the historical credentials.
+	body = `{"name":"legacy","display_name":"New","base_url":"http://gateway.example.com","proxy":"",` +
+		`"proxy_changed":true,"endpoints":[{"protocol":"anthropic_messages","api":true}]}`
+	if code, response := launcherCall(t, h, http.MethodPut, "/api/v1/execution/channels/legacy", body); code != http.StatusOK {
+		t.Fatalf("clear proxy: %d %s", code, response)
+	}
+	catalog, _ = s.ReadChannelCatalog(ctx)
+	if catalog[0].Proxy != "" {
+		t.Fatalf("proxy=%q after explicit clear", catalog[0].Proxy)
+	}
+
+	// An explicit new host-only value is accepted and stored.
+	body = `{"name":"legacy","display_name":"New","base_url":"http://gateway.example.com","proxy":"http://new-proxy.example:8080",` +
+		`"proxy_changed":true,"endpoints":[{"protocol":"anthropic_messages","api":true}]}`
+	if code, response := launcherCall(t, h, http.MethodPut, "/api/v1/execution/channels/legacy", body); code != http.StatusOK {
+		t.Fatalf("replace proxy: %d %s", code, response)
+	}
+	catalog, _ = s.ReadChannelCatalog(ctx)
+	if catalog[0].Proxy != "http://new-proxy.example:8080" {
+		t.Fatalf("proxy=%q after replacement", catalog[0].Proxy)
 	}
 }
 

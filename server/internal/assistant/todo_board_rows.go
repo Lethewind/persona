@@ -52,67 +52,20 @@ func isBoardOpenSection(section assistantwire.TodoBoardSectionKey) bool {
 // classifyBoardSection maps a listedTodo to a board section and a deterministic
 // sub-section priority, respecting the server-computed todo_view when present.
 func classifyBoardSection(t listedTodo) (section assistantwire.TodoBoardSectionKey, subOrder int) {
-	if t.stateSection != "" {
-		if t.stateSection == "can_wait" && t.View != nil && t.View.Section == assistantwire.TodoListSectionNeedsYou && t.View.CanWait {
-			return boardSectionNeedsYou, 0
-		}
-		if t.stateSection == string(assistantwire.TodoListSectionWorking) {
-			return boardSectionInProgress, 0
-		}
-		return assistantwire.TodoBoardSectionKey(t.stateSection), 0
+	reviewPending := t.Supervision != nil && t.Supervision.State == todobook.ReviewPending
+	if sec, sub, ok := workspace.ClassifyViewSection(t.stateSection, t.View, t.Cancelled(), reviewPending); ok {
+		return sec, sub
 	}
-	if v := t.View; v != nil {
-		switch {
-		case v.Reason == assistantwire.TodoReasonCanceled || workspace.ViewIsClosed(*v) && t.Cancelled():
-			return boardSectionCancelled, 0
-		case v.Section == assistantwire.TodoListSectionCanWait:
-			return boardSectionCanWait, 0
-		case v.Section == assistantwire.TodoListSectionNeedsYou || v.Phase == assistantwire.TodoPhaseNeedsYou:
-			return boardSectionNeedsYou, 0
-		case workspace.ViewIsClosed(*v):
-			if v.Section == assistantwire.TodoListSectionJustFinished {
-				return boardSectionDone, 0
-			}
-			return boardSectionDone, 1
-		case v.Section == assistantwire.TodoListSectionSomeday || v.Phase == assistantwire.TodoPhaseSomeday:
-			return boardSectionSomeday, 0
-		case t.Supervision != nil && t.Supervision.State == todobook.ReviewPending:
-			return boardSectionPendingReview, 0
-		case v.Section == assistantwire.TodoListSectionJustFinished:
-			return boardSectionPendingReview, 1
-		case v.Section == assistantwire.TodoListSectionWorking || v.Phase == assistantwire.TodoPhaseWorking:
-			return boardSectionInProgress, 0
-		case v.Section == assistantwire.TodoListSectionWaiting || v.Phase == assistantwire.TodoPhaseWaiting:
-			return boardSectionWaiting, 0
-		default:
-			return boardSectionTodo, 0
+	activeAgent := false
+	for _, a := range t.Agents {
+		if a.ReleasedAt == nil && a.DismissedAt == nil {
+			activeAgent = true
+			break
 		}
 	}
-
-	// Fallback for direct unit-test inputs without precomputed View.
-	switch {
-	case t.Cancelled():
-		return boardSectionCancelled, 0
-	case t.ClosedForGood():
-		return boardSectionDone, 1
-	case t.SomedayUntil != nil:
-		return boardSectionSomeday, 0
-	case t.StartError != "" || t.Ask != nil || (t.Supervision != nil && t.Supervision.State == todobook.ReviewNeedsUser):
-		return boardSectionNeedsYou, 0
-	case t.Supervision != nil && t.Supervision.State == todobook.ReviewPending:
-		return boardSectionPendingReview, 0
-	case t.Supervision != nil && t.Supervision.State == todobook.ReviewParked,
-		t.Wait != nil,
-		repoGateOpenNonDraftPR(t.RepoGate):
-		return boardSectionWaiting, 0
-	default:
-		for _, a := range t.Agents {
-			if a.ReleasedAt == nil && a.DismissedAt == nil {
-				return boardSectionInProgress, 0
-			}
-		}
-		return boardSectionTodo, 0
-	}
+	needsUser := t.StartError != "" || t.Ask != nil || (t.Supervision != nil && t.Supervision.State == todobook.ReviewNeedsUser)
+	waiting := (t.Supervision != nil && t.Supervision.State == todobook.ReviewParked) || t.Wait != nil || repoGateOpenNonDraftPR(t.RepoGate)
+	return workspace.ClassifyFallbackSection(t.Cancelled(), t.ClosedForGood(), t.SomedayUntil != nil, needsUser, reviewPending, waiting, activeAgent)
 }
 
 // populateTodoEffectiveDirections attaches read-only effective_direction_id and
@@ -122,7 +75,7 @@ func (s *Service) populateTodoEffectiveDirections(items []listedTodo, directions
 	if len(items) == 0 {
 		return
 	}
-	resolved := s.directionOwners(items).resolveEffectiveDirections(items, directions)
+	resolved := s.directionOwners(items, true).resolveEffectiveDirections(items, directions)
 	for i := range items {
 		dirID := resolved[items[i].ID]
 		items[i].EffectiveDirectionID = dirID

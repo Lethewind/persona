@@ -1,6 +1,7 @@
 // Settings › General › Appearance › Language (docs/protocol/i18n.md): Match system, or one of the three languages, each by its own name.
 import { useState } from "react";
 import { LANG_NAMES, LANGS, languagePreference, setLanguagePreference, systemLanguage, t, type LangPreference } from "../../i18n";
+import { isDesktopApp } from "../../lib/desktop-runtime";
 import { Row } from "./SettingsParts";
 import { SettingsSelect, settingsSelectTriggerClass, type SettingsSelectOption } from "./SettingsSelect";
 
@@ -37,7 +38,7 @@ export function LanguageRow() {
     ...languageSelectOptions(),
   ];
   return (
-    <Row label={t("language.label")} hint={t("language.hint")} wrapHint stackOnNarrow anchor="language">
+    <Row label={t("language.label")} hint={t(isDesktopApp() ? "language.hint_app" : "language.hint")} wrapHint stackOnNarrow anchor="language">
       {/* on a phone under its sentence, the width of the row */}
       <SettingsSelect
         value={pref}

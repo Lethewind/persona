@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -261,10 +262,10 @@ func TestInboxAgentStartGivesUpAfterThreeAttempts(t *testing.T) {
 	it.Agent = &record.InboxAgent{State: record.AgentQueued, Task: "t"}
 	h.Service.inbox.look().Items()[it.ID] = it
 	wantWaits := []time.Duration{time.Minute, 5 * time.Minute}
-	for attempt := 1; attempt <= inboxAgentStartMaxAttempts; attempt++ {
+	for attempt := 1; attempt <= assist.AgentStartMaxAttempts; attempt++ {
 		before := time.Now()
 		h.Service.startInboxAgents(context.Background(), InboxAgentConfig{Enabled: true})
-		if attempt < inboxAgentStartMaxAttempts {
+		if attempt < assist.AgentStartMaxAttempts {
 			if it.Agent.State != record.AgentQueued || it.Agent.Attempts != attempt || it.Agent.RetryAfter == nil {
 				t.Fatalf("attempt %d: agent = %+v", attempt, it.Agent)
 			}
@@ -276,7 +277,7 @@ func TestInboxAgentStartGivesUpAfterThreeAttempts(t *testing.T) {
 			it.Agent.RetryAfter = &due
 		}
 	}
-	if it.Agent.State != AgentFailed || it.Agent.Attempts != inboxAgentStartMaxAttempts {
+	if it.Agent.State != AgentFailed || it.Agent.Attempts != assist.AgentStartMaxAttempts {
 		t.Fatalf("agent = %+v", it.Agent)
 	}
 	if it.Agent.Error != "多次启动都没成功" || strings.Contains(strings.ToLower(it.Agent.Error), "rpc") {

@@ -6,7 +6,8 @@ import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
 import { Colors } from '../design/Colors';
 import { Symbols } from '../design/Symbols';
-import { assistantChatState } from '../models/AssistantRecentChats';
+import type { DirectionBranchRunKind } from '../core/SidebarChatStatus';
+import { assistantChatBranchRunKind } from '../models/AssistantRecentChats';
 import { ClientModel } from '../models/ClientModel';
 import { DirectionTreeModel } from '../models/DirectionTreeModel';
 import { ResourceRow, Wire } from '../models/Wire';
@@ -72,9 +73,11 @@ export struct SidebarDirectionEntry {
     return this.home === 'pinned' ? this.node !== undefined : this.tree.sidebarConversationTreesEnabled();
   }
   @Computed get chat(): ResourceRow | undefined { return this.row || this.model.mainActivityRow(); }
+  @Computed get runKind(): DirectionBranchRunKind {
+    return assistantChatBranchRunKind(this.chat, this.node?.running === true);
+  }
   @Computed get running(): boolean {
-    const state = this.chat ? assistantChatState(this.chat) : '';
-    return state === 'working' || state === 'running';
+    return this.runKind === 'foreground';
   }
   @Computed get attention(): number {
     const direct = this.chat && this.home !== 'pinned' ? Wire.number(this.chat.data(), 'pending_interactions', 0) : 0;
@@ -120,7 +123,7 @@ export struct SidebarDirectionEntry {
           .accessibilitySelected(this.selected)
           .onClick(() => this.onActivate())
         if (this.showsBranch) {
-          DirectionBranchStatus({ node: this.node, running: this.running, attentionCount: this.attention })
+          DirectionBranchStatus({ node: this.node, running: this.running, runKind: this.runKind, attentionCount: this.attention })
           DirectionBranchControl({
             node: this.node,
             expanded: this.tree.isExpanded(this.home, this.homeId),

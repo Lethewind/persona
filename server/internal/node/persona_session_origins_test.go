@@ -99,7 +99,7 @@ func TestPersonaStartedSessionsKeepRuntimeAliasOfFork(t *testing.T) {
 	if err := rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": rid, "transcript": fork.ID, "agent": "claude", "status": "working", "cwd": "/src/app"}}}); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "runtime claimed fork", func() bool { return n.runtimes.transcriptOf(rid) == fork.ID })
+	waitFor(t, "runtime claimed fork", func() bool { return n.runtimes.TranscriptOf(rid) == fork.ID })
 	filtered := listedSessions(t, n)
 	if _, err := nodeCall(t, n, "node.configure", map[string]any{"persona_started_sessions_only": false}); err != nil {
 		t.Fatal(err)

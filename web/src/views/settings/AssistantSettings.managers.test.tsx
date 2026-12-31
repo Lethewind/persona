@@ -33,6 +33,13 @@ async function choose(key: string, value: string) {
   await act(async () => { const node = select(key); node.value = value; node.dispatchEvent(new Event("change", { bubbles: true })); });
   await flush();
 }
+async function confirmFullAccess() {
+  expect(document.querySelector("[data-default-permission-confirm-dialog]")).not.toBeNull();
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[data-testid="default-permission-confirm-submit"]')!.click();
+  });
+  await flush();
+}
 // the editor follows the current assistant (Settings › "<name>'s settings" has no picker of its own)
 async function current(id: string) {
   await act(async () => chooseManager(id));
@@ -105,10 +112,13 @@ it("reads and saves the current assistant's, the default named explicitly, and t
   expect(host.querySelector<HTMLAnchorElement>('a[href*="purpose=agent.new"]')!.getAttribute("href")).toBe("/settings?tab=models&purpose=agent.new#settings-model-config");
   expect([...host.querySelectorAll<HTMLAnchorElement>("a")].map((a) => a.getAttribute("href"))).toContain("/settings?tab=models&purpose=assistant#settings-model-config");
   await choose(permission, "bypassPermissions");
+  // Full access opens the confirmation dialog and sends no write until confirmed.
+  expect(writes).toHaveLength(0);
+  await confirmFullAccess();
   await current("assistant"); await choose(permission, "default");
   await current("work"); expect(select(permission).value).toBe("bypassPermissions");
   expect(writes).toEqual([
-    { manager: "work", body: { default_permission_mode: "bypassPermissions" } },
+    { manager: "work", body: { default_permission_mode: "bypassPermissions", confirm_autonomous: true } },
     { manager: "assistant", body: { default_permission_mode: "default" } },
   ]);
 });
@@ -167,12 +177,13 @@ it("keeps a pending save and leaving-page notes pinned to their original owner",
   const notes = host.querySelector("textarea")!;
   act(() => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(notes, "draft for personal"); notes.dispatchEvent(new Event("input", { bubbles: true })); });
   await choose(permission, "bypassPermissions");
+  await confirmFullAccess();
   await current("work");
   await act(async () => finish!(json({ manager: "assistant", default_permission_mode: "bypassPermissions" })));
   await flush();
   expect(select(permission).value).toBe("auto");
   expect(writes).toEqual([
-    { manager: "assistant", body: { default_permission_mode: "bypassPermissions" } },
+    { manager: "assistant", body: { default_permission_mode: "bypassPermissions", confirm_autonomous: true } },
     { manager: "assistant", body: { notes: "draft for personal" } },
   ]);
 });

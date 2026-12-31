@@ -5,7 +5,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initI18n } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import type { Interaction } from "../../lib/types";
 import { forgetMarkdown } from "../../ui/markdown-cache";
 import { PermissionCard } from "./PermissionCard";
@@ -124,13 +124,46 @@ describe("an outward message's preview on its approval card", () => {
     expect(block.querySelector("[data-message-preview-blocked]")).not.toBeNull();
   });
 
-  it("blocks an empty preview with no subject or attachments, and draws nothing without the field", async () => {
+  it("blocks an empty preview with no subject or attachments, fails closed without a preview unless it is a built-in non-message outward command", async () => {
     await draw({ ...send, message_preview: {} });
     expect(preview()?.querySelector("[data-message-preview-blocked]")).not.toBeNull();
     expect(preview()?.querySelector("[data-message-preview-body]")).toBeNull();
     const { message_preview: _omitted, ...plain } = send;
+    await draw({ ...plain, tool_name: "message_send" });
+    expect(preview()?.querySelector("[data-message-preview-blocked]")?.textContent).toBe(t("approval-action.message_preview_missing"));
+    expect(host.querySelector<HTMLButtonElement>('[data-permission-action="allow"]')?.disabled).toBe(true);
+    // A gated Lark title ("Chat") with a gated_command and an unknown outward tool stay blocked by default.
     await draw(plain);
+    expect(preview()?.querySelector("[data-message-preview-blocked]")).not.toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('[data-permission-action="allow"]')?.disabled).toBe(true);
+    await draw({ ...plain, tool_name: "remote_vcs", gated_command: undefined });
+    expect(host.querySelector<HTMLButtonElement>('[data-permission-action="allow"]')?.disabled).toBe(true);
+    // An un-gated built-in non-message outward write shows its full command and allows.
+    await draw({ ...plain, tool_name: "Bash", gated_command: undefined, tool_input: { command: "git push origin main" } });
+    expect(preview()).toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('[data-permission-action="allow"]')?.disabled).toBe(false);
+    await draw({ ...plain, outward_write: false, tool_name: "Bash", tool_input: { command: "git status" } });
     expect(preview()).toBeNull();
     expect(host.querySelector("[data-approval-command-preview]")).not.toBeNull();
+  });
+
+  it("shows the quoted reply preview and a read-only sender row when no sender choices are offered", async () => {
+    await draw({
+      ...send,
+      message_preview: {
+        ...send.message_preview,
+        reply_preview: "Alex: Please confirm the rollout.",
+        sender_label: "Persona Bot",
+        sender_identity: "bot",
+      },
+    });
+    expect(preview()?.querySelector("[data-message-preview-reply]")?.textContent).toContain("Alex: Please confirm the rollout.");
+    const sender = host.querySelector("[data-permission-sender-readonly]");
+    expect(sender?.textContent).toContain("Persona Bot");
+    expect(sender?.getAttribute("data-sender-identity")).toBe("bot");
+    expect(host.querySelector("[data-permission-sender]")).toBeNull();
+
+    await draw({ ...send, message_preview: { ...send.message_preview, sender_identity: "workspace-bot" } });
+    expect(host.querySelector("[data-permission-sender-readonly]")?.textContent).toContain("workspace-bot");
   });
 });

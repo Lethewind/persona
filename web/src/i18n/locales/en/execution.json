@@ -48,6 +48,7 @@
   "secret_kept": "Saved. Leave empty to keep it",
   "channel_auth": "Authentication",
   "channel_proxy": "Proxy",
+  "channel_proxy_upgrade_required": "This proxy stores hidden credentials. Update the Hub, or explicitly clear or replace the proxy before saving other changes.",
   "channel_endpoints": "Protocols it serves",
   "channel_scope": "Computers",
   "scope_all": "All computers",

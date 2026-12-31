@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/node/subagentlife/agentusage"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -123,7 +124,7 @@ func TestAgentUsageOnFinishedSubagents(t *testing.T) {
 	// Pushed: b2 finishes while the session is watched; it grew a request since it was last read.
 	b2 := filepath.Join(dir, "agent-b2.jsonl")
 	writeUsageLines(t, b2, usagePrompt, usageReply("b2r1", "claude-opus-5-5", `{"input_tokens":1,"output_tokens":1}`))
-	if u := agentFileUsage(b2); len(u) != 1 || u[0].Output != 1 {
+	if u := agentusage.AgentFileUsage(b2); len(u) != 1 || u[0].Output != 1 {
 		t.Fatalf("b2 so far: %+v", u)
 	}
 	appendUsageLines(t, b2, usageReply("b2r2", "claude-opus-5-5", `{"input_tokens":2,"output_tokens":7}`))
@@ -157,79 +158,6 @@ func TestAgentUsageOnFinishedSubagents(t *testing.T) {
 
 // A subagent's file is read once, then only for what it gained: a change to lines already read is not read again (a
 // full read would count it), and a rewrite to a shorter file starts over.
-func TestAgentFileUsageReadsOnlyAppended(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "agent-x1.jsonl")
-	pad := `{"type":"attachment","isSidechain":true,"attachment":{"type":"note","text":"` + strings.Repeat("x", 300) + `"}}`
-	first := usageReply("q1", "claude-opus-5-5", `{"input_tokens":2,"output_tokens":10}`)
-	writeUsageLines(t, p, usagePrompt, pad, first)
-	if u := agentFileUsage(p); len(u) != 1 || u[0].Output != 10 {
-		t.Fatalf("first read: %+v", u)
-	}
-	// The same file, the line already read changed in place (past its head) and a request added.
-	changed := strings.Replace(first, `"output_tokens":10`, `"output_tokens":90`, 1)
-	writeUsageLines(t, p, usagePrompt, pad, changed,
-		usageReply("q1", "claude-opus-5-5", `{"input_tokens":2,"output_tokens":12}`), // q1's later block: +2
-		usageReply("q2", "claude-opus-5-5", `{"input_tokens":3,"output_tokens":5}`))
-	if u := agentFileUsage(p); len(u) != 1 || u[0].Input != 5 || u[0].Output != 17 {
-		t.Fatalf("after the append: %+v (the lines already read were read again?)", u)
-	}
-	writeUsageLines(t, p, usagePrompt, usageReply("q9", "claude-haiku-4-5", `{"input_tokens":1,"output_tokens":1}`))
-	if u := agentFileUsage(p); len(u) != 1 || u[0].Model != "claude-haiku-4-5" || u[0].Output != 1 {
-		t.Fatalf("after a rewrite: %+v", u)
-	}
-}
-
-// A fork's transcript starts with its launcher's reply that launched it, copied: that request is the launcher's, and
-// only what follows the fork's prompt is its own.
-func TestAgentFileUsageSkipsAForksCopiedContext(t *testing.T) {
-	p := filepath.Join(t.TempDir(), "agent-f1.jsonl")
-	writeUsageLines(t, p,
-		`{"type":"fork-context-ref","agentId":"f1","parentSessionId":"s","parentLastUuid":"x","contextLength":394}`,
-		usageReply("parent", "claude-opus-5-5", `{"input_tokens":2,"cache_read_input_tokens":150000,"output_tokens":300}`),
-		usagePrompt,
-		usageReply("own", "claude-opus-5-5", `{"input_tokens":4,"output_tokens":8}`))
-	if u := agentFileUsage(p); len(u) != 1 || u[0].CacheRead != 0 || u[0].Output != 8 {
-		t.Fatalf("fork usage %+v", u)
-	}
-}
-
-// Nested subagents count once each, even when the metas name each other in a cycle.
-func TestSubagentUsageNestedCycle(t *testing.T) {
-	dir := t.TempDir()
-	for _, a := range []struct{ id, parent string }{{"c1", "c3"}, {"c2", "c1"}, {"c3", "c2"}} {
-		writeUsageLines(t, filepath.Join(dir, "agent-"+a.id+".jsonl"), usagePrompt, usageReply(a.id+"r", "claude-opus-5-5", `{"input_tokens":1,"output_tokens":1}`))
-		writeUsageLines(t, filepath.Join(dir, "agent-"+a.id+".meta.json"), `{"agentType":"x","parentAgentId":"`+a.parent+`"}`)
-	}
-	want := []proto.TokenUsage{
-		{ID: "agent:c1", Model: "claude-opus-5-5", Input: 1, Output: 1},
-		{ID: "agent:c2", Model: "claude-opus-5-5", Input: 1, Output: 1},
-		{ID: "agent:c3", Model: "claude-opus-5-5", Input: 1, Output: 1},
-	}
-	if u := subagentUsage(dir, "c1"); !reflect.DeepEqual(u, want) {
-		t.Fatalf("usage %+v", u)
-	}
-}
-
-func TestSubagentsDirOf(t *testing.T) {
-	for path, want := range map[string]string{
-		"/h/.claude/projects/-w/s1.jsonl":                    "/h/.claude/projects/-w/s1/subagents",
-		"/h/.claude/projects/-w/s1/subagents/agent-a1.jsonl": "/h/.claude/projects/-w/s1/subagents",
-		"/h/.codex/sessions/2026/11/12/rollout-2026-x.jsonl": "",
-		"/h/somewhere/history.json":                          "",
-	} {
-		if got := subagentsDirOf(path); got != want {
-			t.Errorf("%s: %q, want %q", path, got, want)
-		}
-	}
-	for id, ok := range map[string]bool{"a1b2": true, "areview-77550c8cb6361a57": true, "": false, "../x": false, "a/b": false} {
-		if agentFileID(id) != ok {
-			t.Errorf("agentFileID(%q) = %v", id, !ok)
-		}
-	}
-}
-
-// A team's in-process teammate is left out: its spawn result (which the transcript reads as completed) carries none,
-// and a subagent's usage does not walk into a teammate it launched (or what that teammate launched).
 func TestAgentUsageLeavesTeammatesOut(t *testing.T) {
 	n, home := testNode(t)
 	const id = "aaaaaaaa-0000-0000-0000-000000005427"
@@ -323,7 +251,7 @@ func TestWorkflowUsageOnItsReport(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("workflow reports %+v,\nwant %+v", got, want)
 	}
-	if task := workflowStateTask(filepath.Join(sess, "workflows", "wf_aaa-111.json")); task != "wtask1" {
+	if task := agentusage.WorkflowStateTask(filepath.Join(sess, "workflows", "wf_aaa-111.json")); task != "wtask1" {
 		t.Fatalf("state file task %q", task)
 	}
 }

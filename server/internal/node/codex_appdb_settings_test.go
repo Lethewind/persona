@@ -3,6 +3,7 @@
 package node
 
 import (
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"slices"
 	"testing"
 	"time"
@@ -50,15 +51,8 @@ func TestCodexAppChatModelAndEffortFromTheAppsDatabase(t *testing.T) {
 func TestCodexAppChatEffortOrder(t *testing.T) {
 	n, id, _, _ := appEffortChat(t) // its last turn: gpt-x at high
 	src, _ := n.codexSource(id)
-	codexAppDBs.Lock()
-	db := &codexAppDB{at: time.Now(), byID: map[string]codexAppThread{appChat: {ID: appChat, Model: "gpt-db", Effort: "low"}}}
-	codexAppDBs.byHome[src.home] = db
-	codexAppDBs.Unlock()
-	t.Cleanup(func() {
-		codexAppDBs.Lock()
-		delete(codexAppDBs.byHome, src.home)
-		codexAppDBs.Unlock()
-	})
+	seedCodexAppRows(src.home, map[string]appdb.Thread{appChat: {ID: appChat, Model: "gpt-db", Effort: "low"}}, nil, nil)
+	t.Cleanup(func() { appdb.StateRows.Invalidate(src.home) })
 	s := proto.Session{SessionID: id, Model: "gpt-x", Capabilities: &proto.SessionCapabilities{Send: true}}
 	n.codexDesktopEffortRowIn(&s, src, n.metaOf(id), nil)
 	if s.Model != "gpt-x" || s.Effort != "high" {

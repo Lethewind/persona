@@ -82,7 +82,7 @@ func newTurnPages(tb testing.TB, session string) *turnPages {
 	base.SetStore(store)
 	base.HandleCalls(func(context.Context, string, string, any) (any, error) { return nil, errNoSource })
 	p.durable = durablehistory.New(storedHost{base})
-	p.logical = New(turnPageHost{fakeHost{base}, p.durable.Answer}, nil)
+	p.logical = New(turnPageHost{fakeHost{base}, p.durable.Answer})
 	return p
 }
 

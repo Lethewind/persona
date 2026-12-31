@@ -1,3 +1,4 @@
+import PersonaAssistant
 import PersonaKit
 import SwiftUI
 

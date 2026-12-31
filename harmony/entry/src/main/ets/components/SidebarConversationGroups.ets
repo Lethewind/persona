@@ -377,10 +377,14 @@ export struct SidebarConversationGroups {
       counts.set(state, (counts.get(state) || 0) + 1);
     }
     const labels: string[] = [];
-    for (const state of ['needs_you', 'working', 'unread']) {
+    for (const state of ['needs_you', 'working', 'background_working', 'background_waiting', 'unread']) {
       const count = counts.get(state);
-      if (count) labels.push(String(count) + ' ' + tr(state === 'unread' ? 'phone_sidebar_unread' :
-        state === 'working' ? 'phone_todo_section_working' : 'phone_todo_section_needs'));
+      if (count) labels.push(String(count) + ' ' + tr(
+        state === 'unread' ? 'phone_sidebar_unread' :
+        state === 'working' ? 'phone_todo_section_working' :
+        state === 'background_working' ? 'voice_run_held' :
+        state === 'background_waiting' ? 'agent_group_background' : 'phone_todo_section_needs'
+      ));
     }
     return labels.join(' · ');
   }

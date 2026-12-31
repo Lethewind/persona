@@ -51,7 +51,7 @@ func TestLogicalBackgroundFoldKeepsAnchorsAcrossSegments(t *testing.T) {
 	}}
 	stored := *conv
 	st := &narrowLogicalStore{conv: &stored}
-	component := New(host, nil)
+	component := New(host)
 	page, err := component.Page(t.Context(), st, conv, durablehistory.Params{FoldBackground: true})
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestLogicalBackgroundFoldStartsAfterClearFloor(t *testing.T) {
 	}}
 	stored := *conv
 	st := &narrowLogicalStore{conv: &stored}
-	component := New(host, nil)
+	component := New(host)
 	page, err := component.Page(t.Context(), st, conv, durablehistory.Params{FoldClasses: "patrol_followup"})
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +129,7 @@ func TestLogicalTimelineBeforePageWithholdsTruncatedTail(t *testing.T) {
 	}}
 	stored := *conv
 	st := &narrowLogicalStore{conv: &stored}
-	component := New(host, nil)
+	component := New(host)
 	before := 4
 	page, err := component.Page(t.Context(), st, conv, durablehistory.Params{Before: &before, FoldClasses: "patrol_followup"})
 	if err != nil {
@@ -152,7 +152,7 @@ func TestLogicalTimelineBeforePageWithholdsTruncatedTail(t *testing.T) {
 // fold's O(1) active set without a database or a host interface method.
 func TestWithPendingInteractionsResolvesLiveCardIDs(t *testing.T) {
 	var gotMachine, gotSession string
-	c := New(nil, nil, WithPendingInteractions(func(machine, sid string) []proto.Interaction {
+	c := New(nil, WithPendingInteractions(func(machine, sid string) []proto.Interaction {
 		gotMachine, gotSession = machine, sid
 		return []proto.Interaction{{ToolUseID: "ask-7"}, {ToolUseID: "ask-7"}, {ToolUseID: "ask-8"}}
 	}))
@@ -163,7 +163,7 @@ func TestWithPendingInteractionsResolvesLiveCardIDs(t *testing.T) {
 	if len(ids) != 2 || ids[0] != "ask-7" || ids[1] != "ask-8" {
 		t.Fatalf("ids=%v want [ask-7 ask-8]", ids)
 	}
-	if ids := New(nil, nil).backgroundPendingIDs("pc", "logical-1"); ids != nil {
+	if ids := New(nil).backgroundPendingIDs("pc", "logical-1"); ids != nil {
 		t.Fatalf("without injection ids=%v want nil", ids)
 	}
 }
@@ -172,7 +172,7 @@ func TestWithPendingInteractionsResolvesLiveCardIDs(t *testing.T) {
 // fold's O(1) active set.
 func TestWithOpenPlanIDsResolvesOpenPlanIDs(t *testing.T) {
 	var gotMachine, gotSession string
-	c := New(nil, nil, WithOpenPlanIDs(func(_ context.Context, machine, sid string) []string {
+	c := New(nil, WithOpenPlanIDs(func(_ context.Context, machine, sid string) []string {
 		gotMachine, gotSession = machine, sid
 		return []string{"plan-9"}
 	}))
@@ -183,7 +183,7 @@ func TestWithOpenPlanIDsResolvesOpenPlanIDs(t *testing.T) {
 	if len(ids) != 1 || ids[0] != "plan-9" {
 		t.Fatalf("ids=%v want [plan-9]", ids)
 	}
-	if ids := New(nil, nil).backgroundOpenPlanIDs(context.Background(), "pc", "logical-1"); ids != nil {
+	if ids := New(nil).backgroundOpenPlanIDs(context.Background(), "pc", "logical-1"); ids != nil {
 		t.Fatalf("without injection ids=%v want nil", ids)
 	}
 }

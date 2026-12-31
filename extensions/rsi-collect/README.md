@@ -51,3 +51,13 @@ Arguments are split once with shell-style quoting, then placeholders are expande
 `{src}` is the temporary sanitized bundle directory, `{prefix}` is the stable bundle key, `{dst}` is `hook://custom/{prefix}`, and `{op}` is `put`. The same values are available as `RSI_SRC`, `RSI_PREFIX`, `RSI_DST`, and `RSI_OP`. Exit successfully with empty stdout or a JSON success object. Make hooks idempotent by key since later scheduled or manual runs can see the same bundle. A hook that times out may have completed its upload. Keep credentials in the uploader's own configuration.
 
 Run the tests from this directory with `python3 -I -B -m unittest discover -s tests`.
+
+## Receiving Feishu On-Call rounds
+
+Set **Case store directory** to the same dedicated, private directory as the producer's trace handoff directory. Both processes must be able to access it. The collector only reads this source. Keep the destination separate. Never point the case source at the producer's private database. Set the exact group IDs independently in both extensions.
+
+Start with a manual schedule and preview. An eligible round is one completed or failed investigation with the three files under a stable case and run key. The collector rechecks the group, hashes case, issue and run IDs, and stages a sanitized bundle. The preview reports pending and acknowledged rounds in the current window and checks destination configuration and uploader visibility without testing a write.
+
+After a successful transport acknowledgement, an extension-private SQLite receipt prevents uploading unchanged content again to the same destination, including after a restart. A failure keeps the same content key for retry. If the process stops after transport success but before writing the receipt, the uploader must handle the same key again. Remote integrity verification remains the uploader's responsibility.
+
+Optionally enable **Collect new On-Call rounds** in Advanced and choose a non-manual schedule. New rounds are then checked every minute. Other sources retain the regular schedule. Manual scheduling suspends all automatic uploads. Keep the lookback window long enough for retries and check pending rounds before the producer's 14-day copy expiry.

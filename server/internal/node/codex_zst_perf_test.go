@@ -5,7 +5,9 @@ package node
 import (
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"io"
 	"os"
@@ -307,11 +309,11 @@ func TestAuditedCodexZstReaders(t *testing.T) {
 	}
 	segHeader := fmt.Sprintf(`{"timestamp":"2026-02-03T05:00:00Z","type":"session_meta","payload":{"id":%q,"cwd":%q,"history_base":{"thread_id":%q,"end_ordinal_exclusive":3}}}`+"\n", baseID, workDir, baseID)
 	writeFile(t, segZst, string(encodeZst(t, segHeader)))
-	segs, err := codexHistorySegments(codexHome, codexAppThread{ID: baseID, RolloutPath: segJSONL, Paginated: true})
+	segs, err := historySegmentsForTest(codexHome, appdb.Thread{ID: baseID, RolloutPath: segJSONL, Paginated: true})
 	if err != nil {
 		t.Fatalf("codexHistorySegments(.zst) error: %v", err)
 	}
-	if len(segs) != 2 || segs[0].id != baseID || segs[0].end == nil || *segs[0].end != 3 || segs[1].id != segID || segs[1].end != nil {
+	if len(segs) != 2 || segs[0].ID != baseID || segs[0].End == nil || *segs[0].End != 3 || segs[1].ID != segID || segs[1].End != nil {
 		t.Fatalf("codexHistorySegments(.zst) = %+v", segs)
 	}
 
@@ -391,11 +393,7 @@ func TestListedCodexSourceAndRolloutPathScaleCompressed(t *testing.T) {
 
 	// Mark index fresh so Tick 1 specifically exercises listedCodexSource resolving stale .jsonl -> .jsonl.zst
 	// without registerRollouts overwriting the recent half first.
-	n.codices.index.mu.Lock()
-	n.codices.index.homes = map[string]*codexHomeScan{
-		codexHome: {fresh: time.Now().Add(time.Hour), ok: true},
-	}
-	n.codices.index.mu.Unlock()
+	primeCodexHome(n.codices.index, codexHome, true, false, time.Hour)
 
 	pass1 := newListRound()
 	t1Start := time.Now()
@@ -506,9 +504,7 @@ func TestListedCodexSourceCompressedDeletionReappearanceAndSQLiteGuard(t *testin
 		t.Fatalf("stale .jsonl overwrote live .jsonl.zst: got %q, want %q", src.path, zstPath)
 	}
 	// Simulating a full SQLite reload (new codexAppDB entry) must keep .jsonl.zst without reverting to stale .jsonl.
-	codexAppDBs.Lock()
-	clear(codexAppDBs.byHome)
-	codexAppDBs.Unlock()
+	appdb.StateRows.Reset()
 	n.registerCodexAppThreads(home, nil)
 	if src, _ := n.codexSource(appOld); src.path != zstPath {
 		t.Fatalf("SQLite reload reverted .jsonl.zst: got %q, want %q", src.path, zstPath)
@@ -677,8 +673,14 @@ func TestCodexZstHeadBoundedStepsAndStrictExt(t *testing.T) {
 		if codexdesktop.IsContinuationPath(bad) {
 			t.Fatalf("codexContinuationPath(%q) = true, want false", bad)
 		}
-		if _, err := codexHistorySegments(home, codexAppThread{ID: id, RolloutPath: bad, Paginated: true}); err == nil {
+		if _, err := historySegmentsForTest(home, appdb.Thread{ID: id, RolloutPath: bad, Paginated: true}); err == nil {
 			t.Fatalf("codexHistorySegments(%q) succeeded, want error for non-.jsonl extension", bad)
 		}
 	}
+}
+
+func historySegmentsForTest(home string, t appdb.Thread) ([]codexhistory.Segment, error) {
+	return codexhistory.Segments(home, codexhistory.Thread{
+		ID: t.ID, Paginated: t.Paginated, RolloutPath: t.RolloutPath,
+	}, codexRolloutReader)
 }

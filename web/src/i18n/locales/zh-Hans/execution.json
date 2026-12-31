@@ -48,6 +48,7 @@
   "secret_kept": "已保存，留空则保持不变",
   "channel_auth": "认证方式",
   "channel_proxy": "代理",
+  "channel_proxy_upgrade_required": "该代理保存了隐藏凭据。请升级 Hub，或在保存其他修改前显式清空或替换代理。",
   "channel_endpoints": "支持的协议",
   "channel_scope": "电脑",
   "scope_all": "所有电脑",

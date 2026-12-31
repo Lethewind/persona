@@ -27,7 +27,7 @@
 (*Service).commitExpiredQuestionAnswer: Queue loaded mu persisted rev rows st # state: saves the to-do ledger and the queue in one transaction; the queue's part is relay.Commit
 (*Service).commitRelayLocked: Later LaterSends persisted sending # state: the save of the whole state
 (*Service).commitRelayWithLocked: Later LaterSends persisted rev rows st # state: the save of the whole state, tried again on a newer revision
-(*Service).conversationExecutionViewWith: Queue loaded mu patrol sending st # views: what waits, for the conversation's view
+(*Service).relayExecutionSnapshot: Queue loaded mu patrol sending st # views: what waits, for the conversation's view
 (*Service).daemonAlertNode: daemonAlerts # records: how often a computer's alert may be sent
 (*Service).deliverKeptRelays: mu # state: holds the lock for relay.Receiver.Release
 (*Service).deliverPicked: mu # state: holds the lock while it judges the picked message
@@ -53,7 +53,7 @@
 (*Service).keepRelayLaterWithStatus: ConsumedConclusions Later laterTrack loaded mu st # quiet: keeps a quiet message
 (*Service).legacyBackgroundTold: LegacyBackground # supervision: lends the record of old background notices to relay.Outbox
 (*Service).loadRelayLater: Later LaterSends # quiet: reads the quiet rows into the state
-(*Service).logicalHistory: mu ownerTurns # presence: an owner's turn ends when its input is found in the history
+(historyWire).RelayReleaseUnstartedTurn: mu ownerTurns # presence: an owner's turn ends when its input is found in the history
 (*Service).noteConsumedLocked: laterTrack # quiet: remembers what was taken, so that it is not kept again
 (*Service).noteHandedOver: Handed mu st # presence: notes a hand-over
 (*Service).noteKeptLocked: KeptNotes st # quiet: the note about quiet messages that ran out

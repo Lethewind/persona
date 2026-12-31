@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { decodeDirectStartReceipt, dispatchBindingLabel, receiptDispatchLink } from '../entry/src/main/ets/core/AssistantDispatch.ts';
+import { DEFAULT_PROGRESS_ACTIVITY_TIME_STRINGS, firstValidIsoTimestamp, resolveProgressAgentMeta } from '../entry/src/main/ets/core/ProgressAgentMeta.ts';
 import { projectCarryoverTask } from '../entry/src/main/ets/core/PinnedProgressModel.ts';
 import { harness, member } from './support/assistant-tray-board.mjs';
 
@@ -198,6 +199,10 @@ test('Wave 93: page selection, supervised replacements, admission, folding and d
 
 const directStartPresentation = evaluate(cards.match(/function directStartPresentation\([^]*?^}/m)[0],
   'directStartPresentation', { Wire, decodeDirectStartReceipt, dispatchBindingLabel, receiptDispatchLink,
+    firstValidIsoTimestamp, resolveProgressAgentMeta,
+    lookupProgressMachine: () => undefined,
+    progressActivityTimeStrings: () => DEFAULT_PROGRESS_ACTIVITY_TIME_STRINGS,
+    nativeEnvironment: { isCompactSlab: false },
     dispatchTodo: () => ({}), dispatchSession: () => undefined, tr: key => key });
 
 function activityHarness() {

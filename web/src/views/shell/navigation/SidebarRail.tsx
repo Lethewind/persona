@@ -14,7 +14,8 @@ import { useShownManager } from "../../../lib/manager-choice";
 import { storedValue } from "../../../lib/compatibility";
 import { useTaskChatFallback } from "../../../lib/task-chat-origins";
 import { personaChatOrder, SIDEBAR_PRIMARY_TAB_KEY, visibleChatIds } from "../../sidebar-persona-order";
-import { activityOf } from "../../../lib/format";
+import { activityOf, backgroundWorking } from "../../../lib/format";
+import { isPureBackgroundWait } from "../../../lib/conversation-subtask-status";
 import { href, type Route } from "../../../lib/router";
 import { pickMainChat } from "../../../lib/handoff";
 import { useStore } from "../../../lib/store";
@@ -23,7 +24,7 @@ import { StatusMark } from "../../../ui/StatusMark";
 import { Icon } from "../../../ui/icons";
 import { formatChord, jumpHint, useBindings } from "../../../lib/shortcuts";
 import { takeFocusHandoff, toggleSidebarColumn } from "../../../lib/layout";
-import { CURRENT_ROW, DOT_CLASS, morePagesLabel, morePagesMenu, pageLabel, type NavPage, pageIconStyle, useActiveKey, useGo, useNavPages } from "../../SidebarParts";
+import { DOT_CLASS, morePagesLabel, morePagesMenu, pageLabel, type NavPage, pageIconStyle, useActiveKey, useGo, useNavPages } from "../../SidebarParts";
 import { AssistantSwitcher } from "../../AssistantSwitcher";
 import { NavPageIcon } from "../../extensions/NavPageIcon";
 import { arrangePageList, railPageRuns } from "../../SidebarPageList";
@@ -81,9 +82,23 @@ export function PagesTally({ pages }: { pages: NavPage[] }) {
   );
 }
 
-/** The rail items' corner, shared with the navigation display button the rail shows (#28251). */
-const RAIL_RADIUS = "rounded-[9px]";
-const RAIL_ITEM = `touch-hit relative flex size-9 shrink-0 items-center justify-center ${RAIL_RADIUS} transition-[background-color,color,transform] duration-150 active:scale-[0.94]`;
+/** A rail item: a 36 px target around one 28 px tile (RailTile). The target carries the ink (and a page's own color); the
+ *  tile carries the fill: the hover fill under the pointer, the accent fill only on the open page. */
+const RAIL_ITEM = "touch-hit group/rail relative flex size-9 shrink-0 items-center justify-center transition-[color,transform] duration-150 active:scale-[0.94]";
+const RAIL_IDLE = "text-ink-3 hover:text-ink";
+/** Every rail icon's size and stroke, so the column reads as one set. */
+const RAIL_ICON = { size: 16, stroke: 1.8 } as const;
+/** A badge's dot on a rail icon: on the tile's corner, just outside its rim, cut out of the rail. */
+const RAIL_DOT = "absolute top-0.5 right-0.5 size-2 rounded-full ring-2 ring-canvas";
+
+/** The 28 px tile an icon sits on: the same box for every item, filled with the accent only where `active`. */
+export function RailTile({ active, children }: { active: boolean; children: React.ReactNode }) {
+  return (
+    <span data-rail-tile={active ? "active" : ""} className={cx("flex size-7 items-center justify-center rounded-control transition-colors duration-150", active ? "bg-accent-tint text-accent-ink" : "group-hover/rail:bg-hover")}>
+      {children}
+    </span>
+  );
+}
 
 /**
  * The sidebar folded on a wide screen: one column of icons, the open page filled, a page's count turned into a dot on
@@ -149,9 +164,13 @@ export function SidebarRail({ route, onSearch: rawOnSearch, onNewAgent: rawOnNew
   const mainScope = mainScopeCounts(secretaryDirection(unifiedTree, main?.session_id), mainWaiting, homes);
   const background = mainScope.counts;
   const pending = mainScope.total;
+  const mainWaits = Boolean(main && !background.running && isPureBackgroundWait(main));
+  const mainBgWork = Boolean(main && !mainWaits && backgroundWorking(main));
+  const mainForegroundWork = Boolean(main && st === "working" && !mainWaits && !mainBgWork && !main.background_waiting);
   const status = conversationTreeEnabled && (st === "working" || background.running)
     ? "working"
     : pending === 0 && (st === "working" || st === "needs_you" || st === "unread") ? st : undefined;
+  const railBackground = status === "working" && !mainWaits && (conversationTreeEnabled ? !mainForegroundWork : mainBgWork);
   // `color`: a page's icon color (NavPage.color, #10822), kept under the pointer as well
   const link = (k: string, to: Route, label: string, icon: React.ReactNode, dot?: React.ReactNode, title?: string, color?: UIColor, after?: () => void) => {
     const active = activeKey === k;
@@ -164,10 +183,10 @@ export function SidebarRail({ route, onSearch: rawOnSearch, onNewAgent: rawOnNew
         aria-label={label}
         title={title ?? label}
         aria-current={active ? "page" : undefined}
-        className={cx(RAIL_ITEM, active ? cx(CURRENT_ROW, "text-ink") : "text-ink-3 hover:bg-hover hover:text-ink")}
+        className={cx(RAIL_ITEM, active ? "text-accent-ink" : RAIL_IDLE)}
         style={pageIconStyle(color, active)}
       >
-        {icon}
+        <RailTile active={active}>{icon}</RailTile>
         {dot}
       </a>
     );
@@ -184,28 +203,26 @@ export function SidebarRail({ route, onSearch: rawOnSearch, onNewAgent: rawOnNew
         <AssistantSwitcher compact phase={phase} online={online} total={total} route={route} settingsInSidebar={list.top.some((p) => p.k === "settings")} />
         {!hideCollapse && headerPlacement.showSearch && (
           // projected search on the collapsed sidebar
-          <button type="button" data-ui-placement={NAV_SEARCH_CHATS} onClick={onSearch} aria-label={t("sidebar.search_sessions")} title={`${t("sidebar.search_sessions")} (${jumpHint(bindings)})`} className={cx(RAIL_ITEM, "mt-1 text-ink-3 hover:bg-hover hover:text-ink")}>
-            <Icon name="search" size={15} stroke={1.8} />
+          <button type="button" data-ui-placement={NAV_SEARCH_CHATS} onClick={onSearch} aria-label={t("sidebar.search_sessions")} title={`${t("sidebar.search_sessions")} (${jumpHint(bindings)})`} className={cx(RAIL_ITEM, "mt-1", RAIL_IDLE)}>
+            <RailTile active={false}><Icon name="search" {...RAIL_ICON} /></RailTile>
           </button>
         )}
         {link(
           "persona",
           { name: "persona" },
           pending > 0 ? t("sidebar.main_waiting_badge_title", { count: pending }) : t("sidebar.main_chat"),
-          <Icon name="home" size={16} stroke={1.8} />,
-          <>
-            {pending > 0 && <span aria-hidden className="absolute top-1 right-1 size-2 rounded-full bg-status-needs ring-2 ring-canvas" />}
-            {status && (
-              <span aria-hidden className={cx("absolute right-0.5 flex rounded-full ring-2 ring-canvas", pending > 0 ? "bottom-0.5" : "top-0.5")}>
-                <StatusMark state={status} />
-              </span>
-            )}
-          </>,
+          <Icon name="home" {...RAIL_ICON} />,
+          // one mark on the icon: the waiting dot while something waits (its count is in the name), else the state
+          pending > 0 ? <span aria-hidden data-rail-waiting className={cx(RAIL_DOT, "bg-status-needs")} /> : status ? (
+            <span aria-hidden data-rail-status className="absolute top-0.5 right-0.5 flex rounded-full ring-2 ring-canvas">
+              <StatusMark state={status} waiting={mainWaits} background={railBackground} />
+            </span>
+          ) : null,
           pending > 0 ? t("sidebar.main_waiting_badge_title", { count: pending }) : bindings.persona ? `${t("sidebar.main_chat")} (${formatChord(bindings.persona)})` : t("sidebar.main_chat"),
           undefined,
           () => { if (main && mainWaiting.count > 0 && needsYouAutoOpen()) requestDirectWaiting(main.session_id); },
         )}
-        {hasAssistant && convPlacement.showCreate && link("j:new", { name: "persona-new" }, t("sidebar.new_chat"), <Icon name="compose" size={15} stroke={1.8} />, undefined, undefined, undefined, () => countUse("core/navigation.conversation-create"))}
+        {hasAssistant && convPlacement.showCreate && link("j:new", { name: "persona-new" }, t("sidebar.new_chat"), <Icon name="compose" {...RAIL_ICON} />, undefined, undefined, undefined, () => countUse("core/navigation.conversation-create"))}
       </div>
       <span aria-hidden className="my-2 h-px w-6 shrink-0 bg-line" />
       <nav aria-label={t("sidebar.pages")} className="flex min-h-0 w-full flex-1 flex-col items-center gap-0.5 overflow-y-auto overscroll-contain">
@@ -215,8 +232,8 @@ export function SidebarRail({ route, onSearch: rawOnSearch, onNewAgent: rawOnNew
           p.k,
           p.to,
           pageLabel(p),
-          <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} manager={p.manager} size={16} templateSize={17} stroke={1.8} />,
-          p.badge !== undefined ? <span aria-hidden className={cx("absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-canvas", DOT_CLASS[p.badgeTone ?? "accent"])} /> : null,
+          <NavPageIcon icon={p.icon} navIconUrl={p.navIconUrl} manager={p.manager} size={RAIL_ICON.size} templateSize={17} stroke={RAIL_ICON.stroke} />,
+          p.badge !== undefined ? <span aria-hidden className={cx(RAIL_DOT, DOT_CLASS[p.badgeTone ?? "accent"])} /> : null,
           [p.title ?? p.label, p.badge ?? p.hint].filter((x) => x !== undefined).join(" · "),
           p.color,
         )),
@@ -230,10 +247,10 @@ export function SidebarRail({ route, onSearch: rawOnSearch, onNewAgent: rawOnNew
             aria-expanded={!!moreMenu}
             aria-label={morePagesLabel(more)}
             title={morePagesLabel(more)}
-            className={cx(RAIL_ITEM, more.some((p) => p.k === activeKey) ? cx(CURRENT_ROW, "text-ink") : "text-ink-3 hover:bg-hover hover:text-ink")}
+            className={cx(RAIL_ITEM, more.some((p) => p.k === activeKey) ? "text-accent-ink" : RAIL_IDLE)}
           >
-            <Icon name="more" size={16} stroke={1.8} />
-            {more.some((p) => p.badge !== undefined) && <span aria-hidden className={cx("absolute top-1.5 right-1.5 size-2 rounded-full ring-2 ring-canvas", DOT_CLASS[more.find((p) => p.badge !== undefined)!.badgeTone ?? "accent"])} />}
+            <RailTile active={more.some((p) => p.k === activeKey)}><Icon name="more" {...RAIL_ICON} /></RailTile>
+            {more.some((p) => p.badge !== undefined) && <span aria-hidden className={cx(RAIL_DOT, DOT_CLASS[more.find((p) => p.badge !== undefined)!.badgeTone ?? "accent"])} />}
           </button>
         )}
         {moreMenu &&
@@ -244,8 +261,8 @@ export function SidebarRail({ route, onSearch: rawOnSearch, onNewAgent: rawOnNew
       <ShellLive place="rail" />
       {/* a new Agent at the foot; hidden on fresh 0-session accounts until Agents are shown */}
       {agentsPlacement.showAdd && (
-        <button type="button" data-ui-placement={NAV_SIDEBAR_AGENTS_ADD} onClick={onNewAgent} aria-label={t("sidebar.new_agent")} title={t("sidebar.new_agent")} className={cx(RAIL_ITEM, "mt-2 text-ink-3 hover:bg-hover hover:text-ink")}>
-          <Icon name="plus" size={15} stroke={1.8} />
+        <button type="button" data-ui-placement={NAV_SIDEBAR_AGENTS_ADD} onClick={onNewAgent} aria-label={t("sidebar.new_agent")} title={t("sidebar.new_agent")} className={cx(RAIL_ITEM, "mt-2", RAIL_IDLE)}>
+          <RailTile active={false}><Icon name="plus" {...RAIL_ICON} /></RailTile>
         </button>
       )}
     </aside>

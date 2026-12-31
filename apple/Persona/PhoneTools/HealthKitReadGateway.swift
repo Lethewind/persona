@@ -29,7 +29,7 @@ nonisolated final class HealthKitReadGateway: HealthReadGateway {
                 HKStatisticsQuery(quantityType: quantityType,
                                   quantitySamplePredicate: HKQuery.predicateForSamples(withStart: start, end: end, options: []),
                                   options: options) { _, statistics, error in
-                    if let error {
+                    if let error, !Self.isNoData(error) {
                         gate.fail(error)
                     } else if let statistics {
                         let quantity = type == .heartRate ? statistics.averageQuantity() : statistics.sumQuantity()
@@ -41,6 +41,11 @@ nonisolated final class HealthKitReadGateway: HealthReadGateway {
             }
             return value
         }
+    }
+
+    /// HealthKit answers a statistics query with this when the window has no samples: no value, not a failed read.
+    static func isNoData(_ error: any Error) -> Bool {
+        (error as? HKError)?.code == .errorNoData
     }
 
     func records(_ type: HealthReadType, start: Date, end: Date, limit: Int, token: String?) async throws -> HealthRecordPage {

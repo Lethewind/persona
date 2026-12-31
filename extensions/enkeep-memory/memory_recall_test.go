@@ -2275,3 +2275,147 @@ func TestEntryReflection_HealthPhraseNeverLeaks(t *testing.T) {
 		}
 	}
 }
+
+func TestHubSpaceDomainNextTurnUpdateAndOlderHubFallback(t *testing.T) {
+	setupApp := func(t *testing.T, slug string) *app {
+		t.Helper()
+		dir := t.TempDir()
+		st, err := store.Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := &store.State{Entries: map[string]*entry.Entry{
+			"e-space-own": {
+				ID: "e-space-own", Facet: entry.World, Status: entry.Stable,
+				Domain: memsrc.WireDomainWork, OriginSpace: slug,
+				Text:       "Quarter planning checklist for orchidspace workflows.",
+				ActiveDays: []string{"2026-12-10", "2026-12-12"}, Sessions: 2, Count: 2,
+				Last: "2026-12-20", Updated: "2026-12-20T09:00:00Z",
+				Evidence: []entry.Evidence{{Role: "user", Who: entry.WhoSelf, Day: "2026-12-10"}},
+			},
+		}}
+		st.Replace(state)
+		if err := st.Save(); err != nil {
+			t.Fatal(err)
+		}
+		c := &curate.Curator{
+			St: st, Cfg: curate.Defaults(), Loc: time.UTC, Live: &curate.Live{},
+			Now: func() time.Time { return time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC) },
+		}
+		c.Publish()
+		a := newApp()
+		t.Cleanup(a.Close)
+		a.dataDir = dir
+		a.c = c
+		a.rebuildRecallIndexAfterPublish(c.Live.Snapshot().State)
+		return a
+	}
+
+	ctx := context.Background()
+	for _, slug := range []string{"life", "life-space"} {
+		t.Run("next_turn_updates/"+slug, func(t *testing.T) {
+			a := setupApp(t, slug)
+
+			// Turn 1: Hub sends domain="work" for unset life/life-space slug -> no self-filtering on entries or recall.
+			entriesRaw, _ := json.Marshal(memsrc.Params{Contribution: memorySourceID, Limit: 20, Space: slug, Domain: memsrc.WireDomainWork})
+			outEntries, err := a.memory(ctx, "entries", entriesRaw)
+			if err != nil {
+				t.Fatalf("turn 1 memory.entries: %v", err)
+			}
+			resEntries := outEntries.(memsrc.Result)
+			if len(resEntries.Entries) != 1 || resEntries.Entries[0].ID != "e-space-own" || resEntries.Entries[0].Domain != memsrc.WireDomainWork {
+				t.Fatalf("turn 1 entries = %+v, want [e-space-own domain=work]", resEntries.Entries)
+			}
+			recallRaw, _ := json.Marshal(memsrc.RecallRequest{
+				Contribution: memorySourceID, SessionID: "sess-t1", Trigger: "turn_open",
+				Space: slug, Domain: memsrc.WireDomainWork, Query: "orchidspace workflows",
+			})
+			outRecall, err := a.memory(ctx, "recall", recallRaw)
+			if err != nil {
+				t.Fatalf("turn 1 memory.recall: %v", err)
+			}
+			resRecall := outRecall.(*memsrc.RecallResponse)
+			if len(resRecall.Items) != 1 || resRecall.Items[0].ID != "e-space-own" || resRecall.Items[0].Domain != memsrc.WireDomainWork {
+				t.Fatalf("turn 1 recall = %+v, want [e-space-own domain=work]", resRecall.Items)
+			}
+
+			// Turn 2: Hub changes space domain to "life" -> takes effect immediately on the very next turn.
+			entriesLifeRaw, _ := json.Marshal(memsrc.Params{Contribution: memorySourceID, Limit: 20, Space: slug, Domain: memsrc.WireDomainLife})
+			outEntries2, err := a.memory(ctx, "entries", entriesLifeRaw)
+			if err != nil {
+				t.Fatalf("turn 2 memory.entries: %v", err)
+			}
+			resEntries2 := outEntries2.(memsrc.Result)
+			if len(resEntries2.Entries) != 1 || resEntries2.Entries[0].Domain != memsrc.WireDomainLife {
+				t.Fatalf("turn 2 entries = %+v, want [e-space-own domain=life]", resEntries2.Entries)
+			}
+			recallLifeRaw, _ := json.Marshal(memsrc.RecallRequest{
+				Contribution: memorySourceID, SessionID: "sess-t2", Trigger: "turn_open",
+				Space: slug, Domain: memsrc.WireDomainLife, IsOwnerPrivateSpace: true, Query: "orchidspace workflows",
+			})
+			outRecall2, err := a.memory(ctx, "recall", recallLifeRaw)
+			if err != nil {
+				t.Fatalf("turn 2 memory.recall: %v", err)
+			}
+			resRecall2 := outRecall2.(*memsrc.RecallResponse)
+			if len(resRecall2.Items) != 1 || resRecall2.Items[0].Domain != memsrc.WireDomainLife {
+				t.Fatalf("turn 2 recall = %+v, want [e-space-own domain=life]", resRecall2.Items)
+			}
+			// Another work space must not see the space's entry while its Hub domain is "life".
+			recallOtherWorkRaw, _ := json.Marshal(memsrc.RecallRequest{
+				Contribution: memorySourceID, SessionID: "sess-t2-other", Trigger: "turn_open",
+				Space: "team-ops", Domain: memsrc.WireDomainWork, Query: "orchidspace workflows",
+			})
+			outOtherWork, err := a.memory(ctx, "recall", recallOtherWorkRaw)
+			if err != nil {
+				t.Fatalf("turn 2 other-space recall: %v", err)
+			}
+			if got := outOtherWork.(*memsrc.RecallResponse).Items; len(got) != 0 {
+				t.Fatalf("turn 2 work-space leaked life-space entry: %+v", got)
+			}
+
+			// Turn 3: Hub changes space domain back to "work" -> takes effect immediately on the next turn.
+			recallWorkAgainRaw, _ := json.Marshal(memsrc.RecallRequest{
+				Contribution: memorySourceID, SessionID: "sess-t3", Trigger: "turn_open",
+				Space: slug, Domain: memsrc.WireDomainWork, Query: "orchidspace workflows",
+			})
+			outRecall3, err := a.memory(ctx, "recall", recallWorkAgainRaw)
+			if err != nil {
+				t.Fatalf("turn 3 memory.recall: %v", err)
+			}
+			resRecall3 := outRecall3.(*memsrc.RecallResponse)
+			if len(resRecall3.Items) != 1 || resRecall3.Items[0].Domain != memsrc.WireDomainWork {
+				t.Fatalf("turn 3 recall = %+v, want [e-space-own domain=work]", resRecall3.Items)
+			}
+		})
+	}
+
+	t.Run("older_hub_omitting_domain_preserves_legacy_slug_fallback", func(t *testing.T) {
+		a := setupApp(t, "life-space")
+		// Older Hub omits domain on memory.recall (non-private): legacy slug inference keeps life-space owner-private.
+		recallLegacyRaw, _ := json.Marshal(memsrc.RecallRequest{
+			Contribution: memorySourceID, SessionID: "sess-old-nonpriv", Trigger: "turn_open",
+			Space: "life-space", Domain: "", IsOwnerPrivateSpace: false, Query: "orchidspace workflows",
+		})
+		outLegacy, err := a.memory(ctx, "recall", recallLegacyRaw)
+		if err != nil {
+			t.Fatalf("older-hub non-private recall: %v", err)
+		}
+		if got := outLegacy.(*memsrc.RecallResponse).Items; len(got) != 0 {
+			t.Fatalf("older-hub non-private recall leaked legacy life-space item: %+v", got)
+		}
+		// Older Hub with IsOwnerPrivateSpace=true still sees it as life.
+		recallLegacyPrivRaw, _ := json.Marshal(memsrc.RecallRequest{
+			Contribution: memorySourceID, SessionID: "sess-old-priv", Trigger: "turn_open",
+			Space: "life-space", Domain: "", IsOwnerPrivateSpace: true, Query: "orchidspace workflows",
+		})
+		outLegacyPriv, err := a.memory(ctx, "recall", recallLegacyPrivRaw)
+		if err != nil {
+			t.Fatalf("older-hub private recall: %v", err)
+		}
+		gotPriv := outLegacyPriv.(*memsrc.RecallResponse).Items
+		if len(gotPriv) != 1 || gotPriv[0].Domain != memsrc.WireDomainLife {
+			t.Fatalf("older-hub private recall = %+v, want [e-space-own domain=life]", gotPriv)
+		}
+	})
+}

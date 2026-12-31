@@ -138,6 +138,8 @@ import {
   messageAsideDismiss, messageAsideLater, receiptAgentContent, receiptAgents, receiptSummaryContent,
   resolveConversationTaskTarget, resolveTrayEntryTarget, summaryEntryContent, taskCarryover, taskQuestionRows
 } from './AssistantApprovalCard';
+import type { ProgressAgentMeta } from '../core/ProgressAgentMeta';
+import { formatDirectStartA11y, formatTrayRowA11y, resolveTrayRowAgentMeta } from './HandoffAgentVisuals';
 
 @ComponentV2
 export struct AssistantCards {
@@ -1347,7 +1349,7 @@ export struct AssistantCards {
     Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
       planSubtaskContent(sub, this.subtaskStateLabel(sub.state), this.environment)
     }
-      .width('100%').padding({ left: 22, right: 12 }).backgroundColor(Color.Transparent)
+      .width('100%').padding({ left: this.trayRows.some((r: TaskTrayRow): boolean => r.key() === this.expandedEntry && !!resolveTrayRowAgentMeta(this.model, this.feed, r, this.needsTimeNow, this.environment.isCompactSlab)) ? 36 : 22, right: 12 }).backgroundColor(Color.Transparent)
       .accessibilityText(tr('w42b2_open_subtask_a11y').replace('{title}', sub.title)
         .replace('{state}', this.subtaskStateLabel(sub.state)))
       .onClick(() => { Haptics.tap(); this.openSubtaskById(sub.id); })
@@ -1359,7 +1361,7 @@ export struct AssistantCards {
       Button({ type: ButtonType.Normal, buttonStyle: ButtonStyleMode.TEXTUAL }) {
         outlineOpenTaskContent(this.environment)
       }
-        .constraintSize({ minHeight: Tokens.touch }).padding({ left: 42, right: Tokens.page }).backgroundColor(Color.Transparent)
+        .constraintSize({ minHeight: Tokens.touch }).padding({ left: resolveTrayRowAgentMeta(this.model, this.feed, entry, this.needsTimeNow, this.environment.isCompactSlab) ? 56 : 42, right: Tokens.page }).backgroundColor(Color.Transparent)
         .accessibilityText(tr('card_action_open_task') + ' ' + entry.title)
         .onClick(() => { this.trayOpen = false; this.onOpenTodo(entry.resource!); })
         .id('action-tray.open-task.' + entry.id)
@@ -1717,9 +1719,10 @@ export struct AssistantCards {
   @Builder trayRowButton(entry: TaskTrayRow, detail: () => string, note: () => string, expandable: () => boolean) {
     Button({type:ButtonType.Normal}) {
       trayRowContent(entry, this.environment, (): string => this.rowState(entry), detail, note,
-        (): NeedsYouTimePart => this.needsTimeInfo(entry), expandable, (): boolean => this.expandedEntry === entry.key())
+        (): NeedsYouTimePart => this.needsTimeInfo(entry), expandable, (): boolean => this.expandedEntry === entry.key(),
+        (): ProgressAgentMeta | undefined => resolveTrayRowAgentMeta(this.model, this.feed, entry, this.needsTimeNow, this.environment.isCompactSlab))
     }.width('100%').padding(0).backgroundColor(Color.Transparent)
-      .id('chat.tasks.'+entry.kind+'.'+entry.id).accessibilityText([entry.title,detail(),note()].filter((v:string) => !!v).join('、'))
+      .id('chat.tasks.'+entry.kind+'.'+entry.id).accessibilityText(formatTrayRowA11y(entry, detail(), note(), resolveTrayRowAgentMeta(this.model, this.feed, entry, this.needsTimeNow, this.environment.isCompactSlab)))
       .onClick(() => { Haptics.tap(); this.activateTray(entry); })
   }
 
@@ -2295,8 +2298,7 @@ export struct AssistantCards {
       .backgroundColor(Colors.surface).borderRadius(Tokens.radiusCard)
       .border({ width: PhoneStyle.surfaceEdgeWidth(Tokens.hairline), color: PhoneStyle.cardBorder(this.environment.dark), radius: Tokens.radiusCard })
       .enabled(this.active && !!receipt()?.destination)
-      .accessibilityText([receipt()?.title, receipt()?.binding, receipt()?.status]
-        .filter((line: string | undefined): boolean => !!line).join(' · '))
+      .accessibilityText(formatDirectStartA11y(receipt()?.title, receipt()?.binding, receipt()?.status, receipt()?.meta))
       .onClick((): void => this.openDirectStart()).id('assistant.dispatch.task.' + Wire.text(item, 'id'))
   }
 

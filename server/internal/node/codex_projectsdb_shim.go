@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"path/filepath"
 	"time"
 
@@ -24,19 +25,19 @@ func codexDesktopProjects(home string) (map[string]appdb.CodexAppProject, []stri
 // in appdb.Catalog; the node binds the source stamp, clock and sqlite
 // resolver. Nothing writes to any source. A failed refresh preserves the
 // entire last successful snapshot and its stamp.
-var codexProjectCatalog = appdb.NewCatalog(codexAppDBRefresh, time.Now,
+var codexProjectCatalog = appdb.NewCatalog(appdb.Refresh, time.Now,
 	func(ctx context.Context, home string) (appdb.Snapshot, error) {
 		stateDB := filepath.Join(home, appdb.GlobalStateSQLiteName)
 		stateJSON := filepath.Join(home, appdb.GlobalStateJSONName)
 		db := codexAppDBPath(home)
-		return appdb.ReadDesktopSnapshot(context.Background(), home, stateDB, stateJSON, db, codexSQLiteProgram)
+		return appdb.ReadDesktopSnapshot(context.Background(), home, stateDB, stateJSON, db, codexhistory.SQLiteProgram)
 	},
 	func(home string) string {
 		stateDB := filepath.Join(home, appdb.GlobalStateSQLiteName)
 		stateJSON := filepath.Join(home, appdb.GlobalStateJSONName)
 		db := codexAppDBPath(home)
 		return fileStamp(stateDB) + fileStamp(stateDB+"-wal") + fileStamp(stateJSON) + db +
-			fileStamp(db) + fileStamp(db+"-wal") + codexSQLiteStamp()
+			fileStamp(db) + fileStamp(db+"-wal") + codexhistory.SQLiteStamp()
 	},
 )
 

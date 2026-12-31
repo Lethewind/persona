@@ -44,13 +44,13 @@ func (n *Node) liveRepliesPlugin(hooks string) string {
 	if hooks == "" {
 		return ""
 	}
-	return secgate.LiveRepliesPluginDir(n.dir, liveRepliesDir, hooks, n.live.off.Load(), false, os.Stat)
+	return secgate.LiveRepliesPluginDir(n.dir, liveRepliesDir, hooks, n.liveBook.Off(), false, os.Stat)
 }
 
 // setLiveReplies is node.configure claude_live_replies. The Claude sessions Persona started in herdr get their resume
 // command again with the live replies plugin added or dropped, so a restore follows the setting as a start does.
 func (n *Node) setLiveReplies(on bool) {
-	if n.live.off.Swap(!on) == !on {
+	if n.liveBook.SetOff(!on) == !on {
 		return
 	}
 	h, ok := n.classicHerdr()
@@ -58,7 +58,7 @@ func (n *Node) setLiveReplies(on bool) {
 		return
 	}
 	changed := n.launches.Redisplay(func(hooks string, skip bool) string {
-		return secgate.LiveRepliesPluginDir(n.dir, liveRepliesDir, hooks, n.live.off.Load(), skip, os.Stat)
+		return secgate.LiveRepliesPluginDir(n.dir, liveRepliesDir, hooks, n.liveBook.Off(), skip, os.Stat)
 	})
 	if len(changed) == 0 {
 		return
@@ -75,7 +75,7 @@ func (n *Node) setLiveReplies(on bool) {
 // activity its rows show (applyAgyActivity). One already running is not restarted. A real flip pokes every session-list
 // watcher so existing terminal rows show or clear that activity at once instead of waiting for another step to land.
 func (n *Node) setAgyLiveReplies(on bool) {
-	if n.live.agyOff.Swap(!on) == !on {
+	if n.liveBook.SetAgyOff(!on) == !on {
 		return
 	}
 	for _, sig := range n.signalSnapshot() {

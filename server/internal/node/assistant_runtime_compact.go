@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
@@ -170,12 +171,12 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 			return nil, err
 		}
 	}
-	isGuest, isRoom, guestKind, guestTools, resolvedCwd := n.guestSessionInfo(id, "")
+	isGuest, isRoom, guestKind, guestTools, resolvedCwd := n.guests(nil).Resolve(id, "")
 	if isGuest {
 		if host != nil && !n.runtimeSupportsGuest(host) {
-			return nil, errGuestAgent
+			return nil, assistantguest.ErrAgent
 		}
-		if err := n.validateGuestRuntimePolicy(isRoom, guestKind, guestTools, resolvedCwd); err != nil {
+		if err := n.guestPaths(nil).ValidateRuntimePolicy(isRoom, guestKind, guestTools, resolvedCwd); err != nil {
 			return nil, err
 		}
 		guestKind = sessionassistant.GuestRuntimeKind(guestKind)
@@ -186,15 +187,15 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 	} else {
 		cwd = n.runtimeAssistantCwd(id, "", st)
 	}
-	visitor := !isGuest && n.isVisitorSession(id)
+	visitor := !isGuest && n.sessionFlags().Visitor(id)
 	visitorIsolated := visitor && host != nil && n.runtimeSupportsGuest(host)
 	useGuestPolicy := isGuest || visitorIsolated
 	noOwnerData := isGuest || visitor
 	if visitorIsolated {
-		guestKind = guestVisitor
-		guestTools = n.visitorRuntimeTools(ctx, id)
+		guestKind = sessionassistant.GuestVisitor
+		guestTools = assistantguest.VisitorRuntimeTools(n.discoverMCP, ctx, id, true)
 	} else if visitor {
-		n.logVisitorWithoutIsolation(id, cmp.Or(host.agent(), st.Launcher(), "runtime"))
+		n.logf("%s", nodekit.VisitorUnisolatedLog(id, cmp.Or(host.agent(), st.Launcher(), "runtime")))
 	}
 	isInbox := n.assistantOrigin(id) == originInbox && !noOwnerData
 	if isInbox && host != nil && !n.runtimeSupportsInbox(host) {
@@ -211,7 +212,7 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 		}
 	}
 	main := isAssistant && st.IsMain() && !noOwnerData && !isInbox
-	writeProfile, err := n.runtimeWriteBoundary(ctx, host, cwd, main)
+	writeProfile, err := n.writes().Runtime(ctx, host.writeSupport(), cwd, main, n.knownAgyDirs)
 	if err != nil {
 		return nil, err
 	}
@@ -237,8 +238,8 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 	}
 	req := agentexec.SendRequest{SilentCompaction: silent, Compaction: compaction.generation, Reading: agentexec.ReadCompaction}
 	req.Text, req.CompactOnly = nodekit.CompactText(compactText, cwd, localAgy)
-	if main && host != nil && n.confinesWrites(host) {
-		req.Writes = agentexec.NewWriteBoundary(writeProfile.ForRuntime(host.supportsWriteProfiles()))
+	if main && host != nil && host.writeSupport().Confines() {
+		req.Writes = agentexec.NewWriteBoundary(writeProfile.ForRuntime(host.writeSupport().Profiles()))
 	}
 	if noOwnerData {
 		req.Assistant, req.Mode, req.Env = true, proto.ModeDefault, n.guestEnvForRuntime(host)
@@ -301,7 +302,7 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 	}
 	if err != nil {
 		if isGuest {
-			if attestedID, ok := n.runtimes.abortGuestStartIfUnattested(compactPendingGuest); ok && attestedID != "" {
+			if attestedID, ok := n.runtimes.AbortGuestStartIfUnattested(compactPendingGuest); ok && attestedID != "" {
 				if guestEscalated {
 					n.state.RevokeGuest(attestedID, guestKind, "")
 				}

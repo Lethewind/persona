@@ -7,15 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
-	"sync"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/logicalhistorytest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -26,6 +21,11 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
 )
 
 func TestLogicalHistoryProjectsDatabaseAcrossSegmentsAndFrozenTail(t *testing.T) {
@@ -107,7 +107,7 @@ func TestLogicalFirstInputPolicyAndForwardRollback(t *testing.T) {
 				t.Fatalf("queue receipt: %s %v", raw, err)
 			}
 			c, _ := d.LogicalConversation(ctx, "server", "side-chat")
-			err = s.drainLogicalInput(ctx, d, c)
+			err = s.logicalHistory().DrainLogicalInput(ctx, d, c)
 			if refused && err == nil || !refused && err != nil {
 				t.Fatalf("delivery result: %v", err)
 			}
@@ -188,16 +188,16 @@ func TestLogicalUnknownTargetAndPausedSwitchSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.answerNode("assistant.segment.check", func(_ string, _ json.RawMessage) (any, error) {
-		return segmentTarget{Registered: true, Engine: "future-unknown", Prepare: true, SupervisionPolicy: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: "future-unknown", Prepare: true, SupervisionPolicy: true}, nil
 	})
-	_, err := s.beginLogicalSwitch(ctx, "server", "side-chat", logicalSwitchRequest{OperationID: "new", ExpectedEpoch: 1, MachineID: "server", Launcher: "unknown"})
+	_, err := s.logicalHistory().Begin(ctx, "server", "side-chat", convswitch.LogicalSwitchRequest{OperationID: "new", ExpectedEpoch: 1, MachineID: "server", Launcher: "unknown"})
 	if err == nil {
 		t.Fatal("unknown engine allowed")
 	}
-	if err = d.PutSetting(ctx, conversationSegmentsKey, map[string]bool{"enabled": false}); err != nil {
+	if err = d.PutSetting(ctx, convswitch.SegmentsKey, map[string]bool{"enabled": false}); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.beginLogicalSwitch(ctx, "server", "side-chat", logicalSwitchRequest{OperationID: "new", ExpectedEpoch: 1, MachineID: "server", Launcher: "pi"})
+	_, err = s.logicalHistory().Begin(ctx, "server", "side-chat", convswitch.LogicalSwitchRequest{OperationID: "new", ExpectedEpoch: 1, MachineID: "server", Launcher: "pi"})
 	if err == nil {
 		t.Fatal("switch-disable did not stop new switches")
 	}
@@ -223,10 +223,10 @@ func TestLogicalInDoubtSendIsNeverRepeated(t *testing.T) {
 		}
 	}
 	c, _ := d.LogicalConversation(ctx, "server", "side-chat")
-	_ = s.drainLogicalInput(ctx, d, c)
+	_ = s.logicalHistory().DrainLogicalInput(ctx, d, c)
 	for range 3 {
 		c, _ = d.LogicalConversation(ctx, "server", "side-chat")
-		if err := s.drainLogicalInput(context.Background(), d, c); err != nil {
+		if err := s.logicalHistory().DrainLogicalInput(context.Background(), d, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -258,7 +258,7 @@ func TestLogicalRuntimeEngineTransitionsPreserveRoleAndMessageIdentity(t *testin
 			if err := d.EnqueueConversationInput(ctx, c.MachineID, c.SessionID, "preserved", c.Epoch, queued); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.drainLogicalInput(ctx, d, c); err != nil {
+			if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil {
 				t.Fatal(err)
 			}
 			restored, err := d.LogicalConversation(ctx, "server", "target-chat")
@@ -315,7 +315,7 @@ func TestLogicalQueuedInputKeepsModeProvenance(t *testing.T) {
 			if err := d.EnqueueConversationInput(ctx, c.MachineID, c.SessionID, "queued", c.Epoch, payload); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.drainLogicalInput(ctx, d, c); err != nil {
+			if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -343,7 +343,7 @@ func TestLogicalQueuedInputsKeepTheTargetConfigAfterFirstAcceptance(t *testing.T
 		return map[string]bool{"ok": true}, nil
 	})
 	for range 2 {
-		if err := s.drainLogicalInput(ctx, d, c); err != nil {
+		if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil {
 			t.Fatal(err)
 		}
 		var err error
@@ -395,14 +395,14 @@ func TestLogicalPreparationRecoversTheDurablePositiveReceipt(t *testing.T) {
 	s, f, d, _ := logicalPair(t, "codex")
 	ctx := t.Context()
 	mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "rejected", ""))
-	request, _ := json.Marshal(logicalSwitchRequest{OperationID: "recover", ExpectedEpoch: 1, MachineID: "server", Launcher: "codex"})
+	request, _ := json.Marshal(convswitch.LogicalSwitchRequest{OperationID: "recover", ExpectedEpoch: 1, MachineID: "server", Launcher: "codex"})
 	mustDo(t, d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "recover", ExpectedEpoch: 1, SourceSegment: "one", Request: request}))
 	mustDo(t, d.PutConversationHandoff(ctx, "server", "side-chat", "recover", json.RawMessage(`{"summary":"saved summary"}`)))
 	if won, err := d.ClaimConversationPreparation(ctx, "server", "side-chat", "recover", ""); err != nil || !won {
 		t.Fatalf("claim: %v %v", won, err)
 	}
 	f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-		return segmentTarget{Registered: true, Engine: "codex", Prepare: true, SupervisionPolicy: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: "codex", Prepare: true, SupervisionPolicy: true}, nil
 	})
 	// Without a receipt that says so the source keeps the conversation, whatever session the node names.
 	asked, retired := 0, 0
@@ -410,7 +410,7 @@ func TestLogicalPreparationRecoversTheDurablePositiveReceipt(t *testing.T) {
 	for _, reply := range []map[string]any{{"unknown": true}, {"session_id": "recovered-target"}, {"prepared": true}} {
 		f.answerNode("assistant.segment.receipt", func(string, json.RawMessage) (any, error) { asked++; return reply, nil })
 		c, _ := d.LogicalConversation(ctx, "server", "side-chat")
-		mustDo(t, s.advanceLogicalConversation(ctx, d, c))
+		mustDo(t, s.logicalHistory().AdvanceLogicalConversation(ctx, d, c))
 		if c, _ = d.LogicalConversation(ctx, "server", "side-chat"); c.Epoch != 1 || retired != 0 || asked == 0 {
 			t.Fatalf("asked %d times, %d retired, on %v: %+v", asked, retired, reply, c)
 		}
@@ -425,7 +425,7 @@ func TestLogicalPreparationRecoversTheDurablePositiveReceipt(t *testing.T) {
 	// Recreate the manager's projection book; no in-memory start receipt survives.
 	s.logicalHistory().ResetDeviceState()
 	c, _ := d.LogicalConversation(ctx, "server", "side-chat")
-	mustDo(t, s.advanceLogicalConversation(ctx, d, c))
+	mustDo(t, s.logicalHistory().AdvanceLogicalConversation(ctx, d, c))
 	c, _ = d.LogicalConversation(ctx, "server", "side-chat")
 	a, _ := c.Active()
 	if a.SessionID != "recovered-target" || c.Epoch != 2 {
@@ -519,7 +519,7 @@ func TestLogicalForwardRollbackRestoresALaterSourceSegment(t *testing.T) {
 	activatePair(t, d)
 	mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "accepted", ""))
 	// Start the next switch from segment two, rather than from the original root.
-	p, _ := json.Marshal(logicalSwitchRequest{OperationID: "second-switch", ExpectedEpoch: 2, MachineID: "server", Launcher: "pi"})
+	p, _ := json.Marshal(convswitch.LogicalSwitchRequest{OperationID: "second-switch", ExpectedEpoch: 2, MachineID: "server", Launcher: "pi"})
 	mustDo(t, d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "second-switch", ExpectedEpoch: 2, SourceSegment: "two", Request: p}))
 	if err := d.PutConversationHandoff(ctx, "server", "side-chat", "second-switch", json.RawMessage(`{"summary":"second summary"}`)); err != nil {
 		t.Fatal(err)
@@ -555,7 +555,7 @@ func TestLogicalForwardRollbackRestoresALaterSourceSegment(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, _ := d.LogicalConversation(ctx, "server", "side-chat")
-	if err = s.drainLogicalInput(ctx, d, c); err == nil {
+	if err = s.logicalHistory().DrainLogicalInput(ctx, d, c); err == nil {
 		t.Fatal("expected target refusal")
 	}
 	c, _ = d.LogicalConversation(ctx, "server", "side-chat")
@@ -563,7 +563,7 @@ func TestLogicalForwardRollbackRestoresALaterSourceSegment(t *testing.T) {
 	if a.ID != "two" || c.Epoch != 4 || sourceRetired {
 		t.Fatalf("later-source rollback: %+v retired=%v", c, sourceRetired)
 	}
-	if err = s.drainLogicalInput(ctx, d, c); err != nil || delivered != 1 {
+	if err = s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil || delivered != 1 {
 		t.Fatalf("restored delivery: %d %v", delivered, err)
 	}
 }
@@ -1253,7 +1253,7 @@ func TestLogicalPreDispatchRestoreFailureRecoversSourceAndUnsentQueue(t *testing
 		}
 		return map[string]any{"ok": true}, nil
 	})
-	if err := s.drainLogicalInput(ctx, st, c); err == nil {
+	if err := s.logicalHistory().DrainLogicalInput(ctx, st, c); err == nil {
 		t.Fatal("restore failure was hidden")
 	}
 	c, err := st.LogicalConversation(ctx, "server", "side-chat")
@@ -1263,7 +1263,7 @@ func TestLogicalPreDispatchRestoreFailureRecoversSourceAndUnsentQueue(t *testing
 	if active, ok := c.Active(); !ok || active.ID != "one" || sends != 0 {
 		t.Fatalf("source not recovered before input: %+v sends=%d", active, sends)
 	}
-	if err := s.drainLogicalInput(ctx, st, c); err != nil || sends != 1 {
+	if err := s.logicalHistory().DrainLogicalInput(ctx, st, c); err != nil || sends != 1 {
 		t.Fatalf("unsent input was stranded: sends=%d %v", sends, err)
 	}
 }
@@ -1401,7 +1401,7 @@ func TestLogicalMultiSegmentActiveSendsPassRestoreAndQueueWithoutUndelivered(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Epoch != 2 || len(c.Segments) != 2 || c.Switch != nil || !logicalSourceMayBeRetired(c) {
+	if c.Epoch != 2 || len(c.Segments) != 2 || c.Switch != nil || !logicalhistory.LogicalSourceMayBeRetired(c) {
 		t.Fatalf("unexpected steady-state multi-segment conversation: %+v", c)
 	}
 

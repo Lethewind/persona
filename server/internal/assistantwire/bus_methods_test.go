@@ -9,6 +9,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestFleetSessionsPageWire(t *testing.T) {
+	checkMethodWire(t, assistantwire.FleetSessionsPageMethod, "fleet.sessions_page",
+		`{"machine_id":"box","revision":"sample","attempt":3,"size":8,"offset":5,"data":"YWJj"}`, `{"next":8}`)
+}
+
 func TestCoreAssistantBusMethodsWire(t *testing.T) {
 	checkMethodWire[assistantwire.Snapshot, assistantwire.SnapshotResult](t, assistantwire.SnapshotMethod, "manager.snapshot",
 		`{"epoch":"test-epoch","seq":7,"at":"2026-01-02T00:00:00Z","sessions":[],`+

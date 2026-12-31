@@ -37,7 +37,7 @@ export function AnnualReviewBanner() {
     <section
       data-annual-review-banner
       data-testid="annual-review-banner"
-      className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-line bg-surface px-4 py-3.5 shadow-card"
+      className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-surface px-4 py-3.5 shadow-card"
     >
       <div className="flex min-w-0 flex-col gap-0.5">
         <span className="inline-flex items-center gap-1.5 text-submeta font-semibold tracking-wider text-orange uppercase">

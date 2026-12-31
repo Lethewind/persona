@@ -15,7 +15,7 @@ func (n *Node) ownWorkspaceCall(in hookInput) bool {
 		return false
 	}
 	path := nodeassistant.WorkspaceToolPath(in.ToolName, json.RawMessage(in.ToolInput))
-	isGuest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd)
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(string(in.SessionID), in.Cwd)
 	if path == "" || isGuest {
 		return false
 	}
@@ -31,7 +31,7 @@ func (n *Node) ownWorkspaceCall(in hookInput) bool {
 // strangers sent keeps its confirmations).
 func (n *Node) readOutsideCall(in hookInput) bool {
 	path := nodeassistant.WorkspaceToolPath(in.ToolName, json.RawMessage(in.ToolInput))
-	isGuest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd)
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(string(in.SessionID), in.Cwd)
 	if path == "" || isGuest {
 		return false
 	}

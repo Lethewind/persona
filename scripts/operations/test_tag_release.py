@@ -278,9 +278,11 @@ class TagReleaseTests(unittest.TestCase):
         import gzip
         directory = Path(assets[0]["path"]).parent
         name = "persona-link-windows-amd64.exe.gz"
-        binary = bytearray(128)
+        binary = bytearray(160)
         binary[:2], binary[60:64], binary[64:68] = b"MZ", (64).to_bytes(4, "little"), b"PE\0\0"
         binary[68:70] = (0x8664).to_bytes(2, "little")
+        # PE32+ optional header starts at 64 + 4 + 20; Subsystem (IMAGE_SUBSYSTEM_WINDOWS_CUI = 3) is at +68.
+        binary[64 + 4 + 20 + 68:64 + 4 + 20 + 70] = (3).to_bytes(2, "little")
         latest = next(item for item in assets if item["name"] == "latest.json")
         manifest = json.loads(Path(latest["path"]).read_text())
         binary += b"verified Windows connector\x00main.build\x00%d\x00" % manifest["build"]

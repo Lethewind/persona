@@ -61,6 +61,9 @@ var (
 func codexStartHerdr(t *testing.T, delay time.Duration) (*Node, *fakeHerdr, string, *[]string) {
 	t.Helper()
 	ensureTestShellLaunchers(t)
+	poll, pause := codexStartPoll, codexDialogPause
+	codexStartPoll, codexDialogPause = 20*time.Millisecond, 20*time.Millisecond
+	t.Cleanup(func() { codexStartPoll, codexDialogPause = poll, pause }) // before herdrNode's: its starts end first
 	n, f, home := herdrNode(t)
 	cwd := mkdir(t, filepath.Join(home, "proj"))
 	f.reply("workspace.list", map[string]any{"workspaces": []any{map[string]any{"workspace_id": "w1", "label": "proj"}}})
@@ -1351,7 +1354,7 @@ func TestVisitorCodexAgentBindsBeforeFirstInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := decodeSessions(t, []any{res["session"]})[0]
-	if s.SessionID != startThread || !n.isVisitorSession(startThread) {
+	if s.SessionID != startThread || !n.sessionFlags().Visitor(startThread) {
 		t.Fatalf("unmarked thread: %q", s.SessionID)
 	}
 	args := strings.Join(ran, " ")

@@ -31,7 +31,7 @@ func TestFullItemRetiredSegmentNotFound(t *testing.T) {
 		inputStore
 	}{base.MemStore(), inputStore{conv: conv}})
 	f := newFakeHub()
-	c := New(pageHost{fakeHost{base}, f}, nil)
+	c := New(pageHost{fakeHost{base}, f})
 	f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
 		return durablehistory.Page{History: "h2"}, nil
 	})
@@ -523,7 +523,7 @@ func newPageService(o Options) *Service {
 		}
 	}
 	h := pageHost{fakeHost: fakeHost{FakeBase: base}, hub: o.Hub}
-	return &Service{history: New(h, nil), store: st}
+	return &Service{history: New(h), store: st}
 }
 
 func withSettings(_ *testing.T, _ *pageHub, s *Service) *Service { return s }

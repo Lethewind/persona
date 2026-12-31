@@ -173,13 +173,15 @@ test('New Agent promptOptional honors omitempty and never defers to the Codex de
 
 test('the sidebar and full list use the same source and state marks', () => {
   const read=p=>readFileSync(new URL('../entry/src/main/ets/'+p+'.ets',import.meta.url),'utf8');
-  for(const path of ['components/PhoneAllChats','pages/Index']) {
-    assert.ok(read(path).includes('AssistantChatTitle({title:sidebarConversationTitle(binding.value,tr)'));
-    assert.ok(read(path).includes('AssistantChatStateMark({state:assistantChatState(binding.value)'));
-  }
+  assert.ok(read('components/PhoneAllChats').includes('AssistantChatTitle({title:sidebarConversationTitle(binding.value,tr)'));
+  assert.ok(read('components/PhoneAllChats').includes('AssistantChatStateMark({state:assistantChatState(binding.value)'));
+  assert.ok(read('pages/Index').includes('AssistantChatTitle({title:sidebarConversationTitle(binding.value,tr)'));
+  assert.ok(read('pages/Index').includes('AssistantChatStateMark({state:this.drawerChatState(binding.value)'));
   const marks=read('components/AssistantChatMarks');
   assert.ok(marks.includes("this.state === 'needs_you' ? Colors.needsMark : Colors.unreadMark"));
   assert.ok(marks.includes("if (this.state === 'working') LoadingProgress()"));
+  assert.ok(marks.includes("else if (this.state === 'background_working')"));
+  assert.ok(marks.includes("else if (this.state === 'background_waiting') SymbolGlyph(Symbols.waiting)"));
   for(const [mode,values] of [['base',['#007AFF','#E8890C','#30A46C']],['dark',['#0A84FF','#FFB224','#4CC38A']]]) {
     const colors=JSON.parse(readFileSync(new URL('../entry/src/main/resources/'+mode+'/element/color.json',import.meta.url),'utf8')).color;
     assert.deepEqual(['needs','working','unread'].map(key=>colors.find(row=>row.name==='persona_'+key+'_mark').value),values);

@@ -25,6 +25,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -565,7 +566,7 @@ func TestPrepareTakesAwayTheBuiltInTg(t *testing.T) {
 		t.Fatalf("the extension's tg: %q %v", b, err)
 	}
 	prepare(nil, nil)
-	if n.mayCall(n.assistantDirOf(".persona/assistant"), "telegram_list_chats") {
+	if n.mayCall(assistantguest.AssistantDirOf(n.dir, n.home, ".persona/assistant"), "telegram_list_chats") {
 		t.Fatal("Telegram signed out, its tools are still called")
 	}
 }
@@ -585,7 +586,7 @@ func TestConnectorCommandLines(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cwd := n.assistantDirOf(".persona/assistant")
+	cwd := assistantguest.AssistantDirOf(n.dir, n.home, ".persona/assistant")
 	bin := filepath.Join(n.dir, "assistant-bin")
 	_ = os.MkdirAll(bin, 0o755)
 	gate := filepath.Join(bin, "ol") // a plugin's gate command: not the node's to take away

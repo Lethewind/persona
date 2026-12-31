@@ -8,11 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -21,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -573,13 +571,7 @@ func TestCodexRemoteRequestIDsAndRestartGeneration(t *testing.T) {
 func TestCodexDiscoverySpacesAliasesAndRememberedHomes(t *testing.T) {
 	n := remoteTestNode(t)
 	home := filepath.Join(t.TempDir(), "profile with spaces")
-	if err := os.MkdirAll(home, 0700); err != nil {
-		t.Fatal(err)
-	}
-	alias := filepath.Join(t.TempDir(), "alias")
-	if err := os.Symlink(home, alias); err != nil {
-		t.Fatal(err)
-	}
+	alias := codexapptest.LinkHome(t, home)
 	p, ok := codexProcessArgs(123, []string{"/Applications/Sample App.app/bin/codex", "app-server"}, "CODEX_HOME="+home+" OTHER_VAR=x")
 	if !ok || p.home != home {
 		t.Fatalf("profile parse: %+v", p)
@@ -598,50 +590,58 @@ func TestCodexDiscoverySpacesAliasesAndRememberedHomes(t *testing.T) {
 	}
 }
 
+func socketRegistry(t *testing.T) codexapptest.SocketRegistry {
+	n := remoteTestNode(t)
+	home := canonicalCodexHome(shortTempDir(t), n.home)
+	f := &remoteFixture{home: home, threads: []string{remoteRaw}}
+	return codexapptest.SocketRegistry{
+		Home: home, Serve: f.serve, Count: f.count, Connections: f.conns, Wait: waitFor,
+		Configure: n.configureCodex, Discover: n.discoverCodex, Inventory: n.codexInventory, Attach: n.attachCodexServers,
+		Register: func() string { return n.registerCodex(home, remoteRaw, "") },
+		Process: func(endpoint string) {
+			n.codices.scan = func() []codexProcess { return []codexProcess{{home: home, endpoint: endpoint}} }
+		},
+		Owner: func(id, endpoint string) bool {
+			owner, thread, err := n.codexOwner(id)
+			return err == nil && thread.joined && owner == n.readyStartRemote(home, endpoint)
+		},
+		Remote: func(id string) <-chan struct{} {
+			if c := remoteOf(n, id); c != nil {
+				return c.done
+			}
+			return nil
+		},
+		Ready: func(id, endpoint string) bool {
+			c := n.readyStartRemote(home, endpoint)
+			return c != nil && c.spec.ID == id
+		},
+		Close: func(id string) { remoteOf(n, id).close() },
+	}
+}
+
+func TestCodexRegistryControlSocketAlias(t *testing.T) {
+	codexapptest.CheckControlSocketAlias(t, socketRegistry(t))
+}
+
+func TestCodexRegistryLateControlAlias(t *testing.T) {
+	codexapptest.CheckLateControlAlias(t, socketRegistry(t))
+}
+
+func TestCodexRegistrySocketBoundaries(t *testing.T) {
+	codexapptest.CheckSocketBoundaries(t, socketRegistry(t))
+}
+
 func TestCodexRemotePrivateUnixWebSocket(t *testing.T) {
 	n := remoteTestNode(t)
 	home := t.TempDir()
-	// A Unix socket path must fit sun_path (104 bytes on macOS); TempDir under /var/folders with this test's name does not.
-	// On Windows /tmp is \tmp on the current drive: no absolute path, and not this user's alone (#32723).
-	dir := shortTempDir(t)
-	if makePrivateDir != nil { // Windows: %TEMP% may grant others too, and the node takes only a socket of this user's alone
-		dir = filepath.Join(dir, "s")
-		if err := makePrivateDir(dir); err != nil {
-			t.Fatal(err)
-		}
-	}
-	socket := filepath.Join(dir, "server.sock")
-	ln, err := net.Listen("unix", socket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = os.Chmod(socket, 0600)
 	f := &remoteFixture{home: home, threads: []string{remoteRaw}}
-	server := &http.Server{Handler: http.HandlerFunc(f.serve)}
-	go server.Serve(ln)
-	defer server.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	n.ensureCodexRemote(ctx, proto.CodexServer{ID: "unix", Home: canonicalCodexHome(home, n.home), Endpoint: "unix://" + socket})
-	waitFor(t, "Unix WebSocket handshake", func() bool {
-		id := n.registerCodex(home, remoteRaw, "")
-		_, _, err := n.codexOwner(id)
-		return err == nil
+	codexapptest.CheckPrivateSocket(t, makePrivateDir, f.serve, f.count, func(endpoint string) {
+		connectFixtureEndpoint(t, n, home, "unix", endpoint)
+		waitFor(t, "Unix WebSocket handshake", func() bool {
+			_, _, err := n.codexOwner(n.registerCodex(home, remoteRaw, ""))
+			return err == nil
+		})
 	})
-	n.codices.mu.Lock()
-	c := n.codices.remotes["unix"]
-	n.codices.mu.Unlock()
-	defer c.close()
-	if f.count("initialize") != 1 || f.count("thread/resume") != 0 {
-		t.Fatal("Unix transport did not initialize exactly once")
-	}
-	// Windows has no mode bits: codexdaemon.PrivateSocket reads the access list there, which chmod leaves.
-	if runtime.GOOS != "windows" {
-		_ = os.Chmod(socket, 0666)
-		if _, _, err := codexdaemon.ValidateEndpoint("unix://" + socket); err == nil {
-			t.Fatal("accepted insecure socket")
-		}
-	}
 	for _, endpoint := range []string{"ws://example.com:80", "ws://127.0.0.1:80/?token=secret", "ws://user:pass@127.0.0.1:80"} {
 		if _, _, err := codexdaemon.ValidateEndpoint(endpoint); err == nil {
 			t.Fatalf("accepted unsafe endpoint %q", endpoint)

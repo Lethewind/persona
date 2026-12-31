@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/subagentlife"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -100,7 +102,7 @@ func TestSubagentMetaPathsMatchGlob(t *testing.T) {
 	for _, path := range []string{dir, filepath.Join(dir, "agent-*"), filepath.Join(dir, "["), dir + string(filepath.Separator) + "."} {
 		want, _ := filepath.Glob(filepath.Join(path, "agent-*.meta.json"))
 		for _, pass := range []*listRound{nil, newListRound(), cold, warm} {
-			if got := subagentMetaPaths(path, pass.files()); !slices.Equal(got, want) {
+			if got := subagentlife.MetaPaths(path, pass.files().dirNames); !slices.Equal(got, want) {
 				t.Errorf("meta paths in %q = %q, want Glob order %q", path, got, want)
 			}
 		}
@@ -168,7 +170,7 @@ func BenchmarkSubagentsListPass(b *testing.B) {
 				if i < sessionCount {
 					want = agentsPerSession
 				}
-				got := subagentsInPass(s.parent, s.dir, pass.files(), nil)
+				got := subagentlife.List(s.parent, s.dir, pass.files().dirNames, nil)
 				if len(got) != want {
 					b.Fatalf("%s: listed %d subagents, want %d", s.dir, len(got), want)
 				}
@@ -188,7 +190,7 @@ func BenchmarkSubagentsListPass(b *testing.B) {
 			for b.Loop() {
 				pass := newPass(base.Add(time.Duration(round%50+1) * time.Second))
 				for _, s := range sessions {
-					subagentsInPass(s.parent, s.dir, pass.files(), nil)
+					subagentlife.List(s.parent, s.dir, pass.files().dirNames, nil)
 				}
 				round++
 			}
@@ -775,7 +777,7 @@ func TestSessionListPollExistsCache(t *testing.T) {
 	at := now.Add(time.Hour)
 	const count = 300
 	sources := make([]codexSource, 0, count)
-	paginated := make(map[string]codexAppThread, count)
+	paginated := make(map[string]appdb.Thread, count)
 	historyDir := n.codexAppHistoryDir()
 	dirs := map[string]bool{historyDir: true}
 	for i := range count {
@@ -787,13 +789,11 @@ func TestSessionListPollExistsCache(t *testing.T) {
 		path := filepath.Join(dir, "rollout-"+day.Format("2006-01-02T15-04-05")+"-"+id+".jsonl")
 		n.registerCanonicalCodex(home, id, path)
 		sources = append(sources, codexSource{home: home, thread: id, path: path})
-		paginated[id] = codexAppThread{ID: id, RolloutPath: path, Paginated: true}
+		paginated[id] = appdb.Thread{ID: id, RolloutPath: path, Paginated: true}
 		dirs[dir] = true
 	}
 	// Keep the fixture on the per-row list path. Each paginated App history projection is absent on disk.
-	n.codices.index.mu.Lock()
-	n.codices.index.homes = map[string]*codexHomeScan{home: {fresh: at, ok: true}}
-	n.codices.index.mu.Unlock()
+	primeCodexHome(n.codices.index, home, true, false, time.Hour)
 	list := func(pass *listRound) []proto.Session {
 		pass.rollouts.paginated[home] = paginated
 		return n.sessionListIn(context.Background(), false, pass)

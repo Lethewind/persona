@@ -55,3 +55,21 @@ func TestDiscussionCommitAllowed(t *testing.T) {
 		})
 	}
 }
+
+// The ledger a capture read is looked at again as its result is recorded: one that changed meanwhile stands.
+func TestRecordDiscussion(t *testing.T) {
+	const prior, next = `{"version":1}`, `{"version":2}`
+	s := testStore(map[string]wireRow{"changed": {CompactProfile: compaction.Discussion(), DiscussionLedger: `{"version":9}`, Incarnation: "inc-1"},
+		"same": {CompactProfile: compaction.Discussion(), DiscussionLedger: prior, Incarnation: "inc-1"}})
+	saves := 0
+	s.Connect(func(string, Saved) { saves++ }, nil)
+	if s.RecordDiscussion(t.Context(), "changed", prior, next, "inc-1") || saves != 0 {
+		t.Fatalf("a stale ledger was accepted, %d saves", saves)
+	}
+	if !s.RecordDiscussion(t.Context(), "same", prior, next, "inc-1") || saves != 1 {
+		t.Fatalf("the ledger was not recorded once, %d saves", saves)
+	}
+	if got, _ := s.stored("same"); got.DiscussionLedger != next {
+		t.Fatalf("the record keeps %s", got.DiscussionLedger)
+	}
+}

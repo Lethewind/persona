@@ -19,9 +19,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/catalogsupport"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/hostproc"
-	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -130,7 +130,7 @@ func claudeMissingRefusal(launcher string, err error) error {
 	if len(lines) == 0 && !notFound {
 		return err
 	}
-	if nodekit.MissingFrom(launcher, lines, notFound) != proto.CodeClaudeMissing {
+	if !claude.MissingFromLines(launcher, lines, notFound) {
 		return err
 	}
 	data, _ := json.Marshal(map[string]string{"delivered": "none", "launcher": launcher})

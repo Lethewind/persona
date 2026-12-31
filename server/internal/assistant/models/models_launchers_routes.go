@@ -350,6 +350,11 @@ func (c *Component) LauncherRoutes() {
 		if old != nil && in.Agent == "" && in.Kind != "api" && in.Kind != proto.KindFallback {
 			in.Agent = old.Agent
 		}
+		if old != nil && in.Proxy != nil && !in.ProxyChanged && *in.Proxy == safeProxyForView(old.Proxy) {
+			// An older client echoes the masked projection back. Treat that as "leave the stored proxy alone";
+			// validation and applyProvider must not see the host-only spelling as a replacement.
+			in.Proxy = nil
+		}
 		if old == nil && (in.DefaultPermissionMode != nil || !in.hasManagedPayload()) && c.isCursorLauncher(r.Context(), in.Name) {
 			mode := c.CursorDefaultPermissionMode(r.Context())
 			if in.DefaultPermissionMode != nil {

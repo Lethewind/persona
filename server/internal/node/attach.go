@@ -22,7 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/resident/ownerlines"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
-	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
+	"github.com/nwverse/persona/server/internal/node/transcriptindex"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -174,11 +174,8 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 	kernel := resident.New(filepath.Join(config.DataDir, "run", "perm-occurrences.json"))
 	defer kernel.HandoverHold().Close()
 	share := newResidentShare()
-	// The directory and switch share are process-long singletons injected into every new Node.
-	directory := kernel.Directory()
-	switches := &switchShare{sessions: assistant.NewSessions(directory)}
 	carry := &connectionCarry{
-		bg:         &bgCarry{},
+		bg:         &transcriptindex.Carry[quickMeta, *bgScan]{},
 		finished:   &finishedCarry{},
 		ownerLines: ownerlines.New(config.DataDir, logf),
 		readonly:   readonlyreport.OpenShared(filepath.Join(config.DataDir, "run", "readonly-report-grants.json"), logf),
@@ -323,8 +320,7 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 			cc := *carry // per-connection copy: unread is this replacement's one-shot DTO
 			cc.unread = unread
 			cc.adopt(n)
-			n.share.Store(switches)
-			n.resident = kernel // the shared process-long kernel (resident package)
+			n.resident, n.carriedBooks = kernel, kernel.Books() // the shared process-long kernel (resident package)
 			// W6-3b: Claude plugin permission ledger and session-level active-ask
 			// book outlive this Connection generation. Every Node of the process
 			// binds the same tables before serving plugin/hook requests.

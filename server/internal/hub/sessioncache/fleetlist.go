@@ -14,6 +14,7 @@ import (
 // decoder's own, shared with the broadcast cache when possible. The zero FleetList knows no list. The hub's
 // Machine.fleetListMu guards it.
 type FleetList struct {
+	pages   fleetSessionPages
 	epoch   *byte    // the handshake it was told on
 	raws    []string // in order, from proto.SessionListDecoder
 	order   []wireids.SessionID
@@ -36,24 +37,58 @@ func DecodeFleetList(params []byte) (p assistantwire.FleetSessions, rows []jsont
 	return p, rows, err
 }
 
+// PublishList applies a whole list, received directly, in pages, or reconstructed from a patch.
+type PublishList func(assistantwire.FleetSessions, []jsontext.Value, []wireids.SessionID, int) bool
+
+// PublishPatch requires exact row boundaries and order for a reconstructed list.
+func (b *FleetList) PublishPatch(epoch *byte, patch assistantwire.FleetSessionsPatch, limit int, publish PublishList) bool {
+	full, order, patches := b.Apply(epoch, patch, limit-assistantwire.FleetSessionsEnvelopeBytes)
+	if full == nil {
+		return false
+	}
+	p, rows, err := DecodeFleetList(full)
+	return err == nil && rows != nil && publish(p, rows, order, patches)
+}
+
+// DecodeRows completes a whole or rebuilt snapshot before publication. Only patches
+// have an expected order, which must match every decoded row identity.
+func DecodeRows(decoder *proto.SessionListDecoder, p *assistantwire.FleetSessions, rows []jsontext.Value, order []wireids.SessionID) ([]string, bool) {
+	var raws []string
+	if rows != nil {
+		var err error
+		p.Sessions, raws, err = decoder.Decode(rows)
+		if err != nil {
+			return nil, false
+		}
+	}
+	return raws, order == nil || InOrder(p.Sessions, order)
+}
+
 // InOrder reports whether list is the sessions of order, in that order: a patch's expected order validates each row's identity.
 func InOrder(list []proto.Session, order []wireids.SessionID) bool {
 	return slices.EqualFunc(list, order, func(row proto.Session, id wireids.SessionID) bool { return row.SessionID == string(id) })
 }
 
 // Unknown forgets the rows: no patch can apply across an unreadable whole list.
-func (b *FleetList) Unknown() { b.raws = nil }
+func (b *FleetList) Unknown() {
+	b.pages.discard()
+	b.raws = nil
+}
 
 // Asked reports whether the whole list was asked for on handshake epoch, and has not come.
 func (b *FleetList) Asked(epoch *byte) bool { return b.epoch == epoch && b.asked }
 
 // Lost is b after a patch on handshake epoch that did not apply; asked: the whole list was asked for.
-func (b *FleetList) Lost(epoch *byte, asked bool) { *b = FleetList{epoch: epoch, asked: asked} }
+func (b *FleetList) Lost(epoch *byte, asked bool) {
+	b.pages.discard()
+	*b = FleetList{epoch: epoch, asked: asked, pages: b.pages}
+}
 
 // Take keeps list p, told on handshake epoch, whose rows are raws (nil: unknown), after patches patches.
 func (b *FleetList) Take(epoch *byte, p assistantwire.FleetSessions, raws []string, patches int) {
 	order := b.order
-	*b = FleetList{epoch: epoch}
+	b.pages.discard()
+	*b = FleetList{epoch: epoch, pages: b.pages}
 	if raws == nil || p.Incomplete || len(raws) != len(p.Sessions) {
 		return
 	}
@@ -76,6 +111,7 @@ func (b *FleetList) Retold(epoch *byte, p assistantwire.FleetSessionsPatch) bool
 	if p.TodosTold == nil || len(p.Rows) > 0 || p.Order != nil || p.Muted != nil || p.Spaces != nil || !b.follows(epoch, p) {
 		return false
 	}
+	b.pages.discard()
 	b.told, b.patches = *p.TodosTold, b.patches+1
 	return true
 }

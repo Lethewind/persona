@@ -12,7 +12,7 @@ import (
 )
 
 // The assistant's agent_switch (#5973): session.send with switch_now carries the switch it just picked out with the
-// message now, or refuses the message with nothing typed and drops the switch (launcher_switch.go switchNowReady).
+// message now, or refuses the message with nothing typed and drops the switch (switchflow.Flow.ReadyNow).
 
 // An idle agent is quit and resumed on the launcher picked, and the message goes to it there, as the user's would.
 func TestSwitchNowCarriesTheSwitchOut(t *testing.T) {
@@ -52,7 +52,7 @@ func TestSwitchNowRefusedAndDroppedWhenItCannotGoNow(t *testing.T) {
 		if got := drove(f); len(got) != 0 {
 			t.Errorf("drove the terminal: %q", got)
 		}
-		if ps := n.pendingSwitch(sidA); ps != nil {
+		if ps := n.switching().Pending(sidA); ps != nil {
 			t.Errorf("the switch still waits for the user's next message: %+v", ps)
 		}
 	})
@@ -68,7 +68,7 @@ func TestSwitchNowRefusedAndDroppedWhenItCannotGoNow(t *testing.T) {
 		if got := drove(f); len(got) != 0 {
 			t.Errorf("drove the terminal: %q", got)
 		}
-		if ps := n.pendingSwitch(sidA); ps != nil {
+		if ps := n.switching().Pending(sidA); ps != nil {
 			t.Errorf("the switch still waits for the user's next message: %+v", ps)
 		}
 	})
@@ -87,7 +87,7 @@ func TestSwitchNowNeedsARunningAgentWithASwitch(t *testing.T) {
 	if code, _ := refusalOf(t, err); code != proto.CodeSwitchUnsupported {
 		t.Fatalf("not running: refused with %q (%v)", code, err)
 	}
-	if n.pendingSwitch(other) != nil {
+	if n.switching().Pending(other) != nil {
 		t.Error("the switch of an agent that is not running still waits")
 	}
 	if got := drove(f); len(got) != 0 {
@@ -129,7 +129,7 @@ func TestSessionSwitchWithNoMessage(t *testing.T) {
 	if got := drove(bf); len(got) != 0 {
 		t.Errorf("busy: drove the terminal: %q", got)
 	}
-	if busy.pendingSwitch(sidA) != nil {
+	if busy.switching().Pending(sidA) != nil {
 		t.Error("busy: the switch still waits for the user's next message")
 	}
 }

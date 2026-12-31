@@ -227,6 +227,7 @@
   "placement_directory_unknown": "{machine} の作業ディレクトリ {directory} を確認できませんでした。",
   "placement_hit_directory_missing": "ディレクトリが存在しない",
   "placement_hit_directory_unknown": "ディレクトリを確認できない",
+  "placement_hit_herdr_unavailable": "herdr が起動しておらず、自動起動できません",
   "placement_hit_launcher_missing": "ランチャー {launcher} が未インストール",
   "placement_hit_launcher_unhealthy": "ランチャー {launcher} が利用不可（{kind}）",
   "placement_hit_pipeline_stage_incompatible": "パイプラインステージ {stage}（{role}）は利用できません：{reason}",

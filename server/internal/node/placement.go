@@ -1057,7 +1057,7 @@ func (n *Node) agyScan(v panes.View, m map[string]host.Agent, heard map[string]b
 		}
 	}
 	for pane := range v.AgyClearedPanes() {
-		restarting[pane] = n.restarting(otherSession(host.Agent{Agent: agyAgent, PaneID: pane}))
+		restarting[pane] = n.switching().UnderWay(otherSession(host.Agent{Agent: agyAgent, PaneID: pane}))
 	}
 	return panes.NewAgyScan(rows, own, heard, restarting, time.Now())
 }

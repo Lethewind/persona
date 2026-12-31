@@ -228,7 +228,7 @@ func ServeJSONFlight[K comparable](
 // FlightCache coordinates single-flight response builds over Replies[K] so concurrent
 // identical list reads wait for one build while respecting caller cancellation.
 type FlightCache[K comparable] struct {
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	replies Replies[K]
 	active  map[K]chan struct{}
 }
@@ -236,11 +236,16 @@ type FlightCache[K comparable] struct {
 // Stats exposes the underlying reply cache statistics.
 func (c *FlightCache[K]) Stats() *CacheStats { return c.replies.Stats() }
 
-// Entry returns the cached reply for key under the cache mutex.
+// Entry returns the cached reply for key under a shared read lock.
 func (c *FlightCache[K]) Entry(key K) *Reply {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	return c.replies.Entry(key)
+}
+
+// Peek returns the cached reply for key under a shared read lock without waiting on active builds.
+func (c *FlightCache[K]) Peek(key K) *Reply {
+	return c.Entry(key)
 }
 
 // Begin claims exclusive build rights for key, blocking while another goroutine builds

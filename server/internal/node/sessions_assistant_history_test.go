@@ -52,31 +52,25 @@ func TestAssistantHistoryIncludesArchivedCodexAssistant(t *testing.T) {
 
 	since := time.Now().Add(-120 * 24 * time.Hour).UTC().Format(time.RFC3339Nano)
 	ans := historyCall(t, n, map[string]any{"assistant": true, "since": since, "limit": 200})
+	if n.transcriptMetaCache.Scans().Len() != 0 {
+		t.Fatalf("codex assistant history triggered bgScan: %d scans", n.transcriptMetaCache.Scans().Len())
+	}
 	at := slices.IndexFunc(ans.Rows, func(r historywire.Row) bool { return r.Session.SessionID == id })
 	if at < 0 {
 		t.Fatalf("archived Codex assistant missing from assistant history: %+v", ans.Rows)
 	}
 	row := ans.Rows[at]
-	if !row.Session.Archived {
-		t.Error("the archived rollout must carry archived:true")
+	if !row.Session.Archived || !row.Session.Assistant || row.Session.UpdatedAt.Before(old.Add(-time.Minute)) || row.Session.UpdatedAt.After(old.Add(time.Minute)) {
+		t.Errorf("unexpected archived Codex row: %+v (want ~%v)", row.Session, old)
 	}
-	if !row.Session.Assistant {
-		t.Error("the row must be marked Assistant")
-	}
-	if row.Session.UpdatedAt.Before(old.Add(-time.Minute)) || row.Session.UpdatedAt.After(old.Add(time.Minute)) {
-		t.Errorf("real mtime not preserved: updated=%v want ~%v", row.Session.UpdatedAt, old)
-	}
-
-	agent := historyCall(t, n, map[string]any{"since": since, "limit": 200})
-	for _, r := range agent.Rows {
+	for _, r := range historyCall(t, n, map[string]any{"since": since, "limit": 200}).Rows {
 		if r.Session.SessionID == id {
 			t.Fatal("the assistant Codex conversation leaked into the default Agent history")
 		}
 	}
 }
 
-// B4: Claude Code assistant transcripts in this node's assistant project directory are listed by the assistant
-// history window whatever their age, with the Assistant mark.
+// B4: Claude assistant transcripts in this node's project dir are listed by assistant history without bgScan.
 func TestAssistantHistoryListsClaudeAssistantTranscripts(t *testing.T) {
 	n, _ := claudeHome(t)
 	n.transcriptMetaCache.ClearMetaAndScans()
@@ -91,12 +85,15 @@ func TestAssistantHistoryListsClaudeAssistantTranscripts(t *testing.T) {
 	writeHistoryTranscript(t, dir, id+"3", "Before the window", since.Add(-time.Second))
 
 	ans := historyCall(t, n, map[string]any{"assistant": true, "since": since.Format(time.RFC3339Nano), "limit": 200})
+	if n.transcriptMetaCache.Scans().Len() != 0 {
+		t.Fatalf("claude assistant history triggered bgScan: %d scans", n.transcriptMetaCache.Scans().Len())
+	}
 	if _, stale := n.transcriptMetaCache.Metas().Get(filepath.Join(dir, id+"3.jsonl")); stale || len(ans.Rows) != 2 ||
 		ans.Rows[0].Session.SessionID != id+"2" || ans.Rows[1].Session.SessionID != id {
 		t.Fatalf("read stale metadata=%v, history=%+v", stale, ans.Rows)
 	}
 	for _, r := range ans.Rows {
-		if !r.Session.Assistant || r.Source != historywire.SourceClaude || r.Session.Cwd != identity.AssistantDir(n.home) {
+		if !r.Session.Assistant || r.Source != historywire.SourceClaude || r.Session.Cwd != identity.AssistantDir(n.home) || r.Session.Title == "" {
 			t.Errorf("unexpected assistant row: %+v", r)
 		}
 	}

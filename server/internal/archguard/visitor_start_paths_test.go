@@ -62,7 +62,7 @@ var visitorOutOfReach = map[string]string{
 	"startSession":              "the apps' POST /api/v1/sessions (the hub's): an app starting an Agent for the owner",
 	"busReplayHeldStart":        "the owner's own start from the app, held while its computer was away and played again",
 	// Only the main conversation or an app asks for a progress run (Progress.mainCaller); else the owner coming back.
-	"assistant/ownerwords/progress.begin": "the owner's progress run's own conversation",
+	"begin": "the owner's progress run's own conversation",
 }
 
 // visitorRefusals are the start entries of the owner's own features that start from a session the app names, the

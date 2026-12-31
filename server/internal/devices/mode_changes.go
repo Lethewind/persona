@@ -18,7 +18,7 @@ import (
 // through the hub's /modes route or by the assistant reaches the node as session.modes with a trusted actor: the manager keeps who
 // asked, from which mode to which, and whether it took effect at once, was saved for resume or waits for a safe
 // boundary. What became of a deferred change or restart comes as the node's session.mode_restart
-// event (node/mode_restart.go). The apps read one session's rows to draw a line in its chat.
+// event (node/sessionexec/switchflow/restart.go). The apps read one session's rows to draw a line in its chat.
 
 // errModeChangesRole: the record is the owner's devices' to read, not a watch's or an extension's.
 var errModeChangesRole = errors.New("only the owner's devices can read a session's mode changes")

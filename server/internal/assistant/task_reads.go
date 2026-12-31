@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/routes"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/telemetry"
 )
@@ -40,7 +41,7 @@ func (s *Service) taskManagerID() assistantwire.TaskManagerID {
 	return assistantwire.TaskManagerID(cmp.Or(s.id, assistantwire.AssistantID))
 }
 
-func (s *Service) readTaskListProjection(ctx context.Context, cfg Settings) ([]listedTodo, todoProjection, error) {
+func (s *Service) readTaskListProjection(ctx context.Context, cfg Settings, needHistorical bool) ([]listedTodo, todoProjection, error) {
 	rows, err := todolist.RunPhaseRows(ctx, telemetry.ListTasks, telemetry.PhaseCollect, func(ctx context.Context) ([]listedTodo, error) {
 		return s.collectTodoReadRows(ctx, false, false, nil, cfg.Zone.Location())
 	})
@@ -59,7 +60,9 @@ func (s *Service) readTaskListProjection(ctx context.Context, cfg Settings) ([]l
 		return nil, todoProjection{}, p.err
 	}
 	applyTodoProjection(rows, p)
-	p.historicalEvidence = historicalRows(rows)
+	if needHistorical {
+		p.historicalEvidence = historicalRows(rows)
+	}
 	tasks := rows[:0]
 	for i, row := range rows {
 		if p.tasks[i].listed {
@@ -79,6 +82,9 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := routes.ListContext(ownerReadCloseCtx(r.Context(), r), page)
+	if !page.NeedsColdDetails() {
+		ctx = db.WithTerminalHeaders(ctx)
+	}
 	ext, full := r.Header.Get(RoleHeader) == roleExtension, fullRole(r)
 	var partial bool
 	moves := s.viewBook.Moves() // before the kept list is checked: a build is given the runs that the check has read
@@ -86,7 +92,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 	build := func(ctx context.Context) (routes.ListSnapshot, error) {
 		cfg := todolist.RunPhase(ctx, telemetry.ListTasks, telemetry.PhaseSettings, s.todoListSettings)
 		gen, writes := s.viewBook.Gen(), s.revision.Writes()
-		rows, p, err := s.readTaskListProjection(ctx, cfg)
+		rows, p, err := s.readTaskListProjection(ctx, cfg, page.Planning())
 		if err != nil {
 			return routes.ListSnapshot{}, err
 		}
@@ -96,7 +102,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 				return routes.ListSnapshot{}, err
 			}
 		} else {
-			if s.todoViewsSeen(gen, writes, p, nil) {
+			if s.todoViewsSeen(gen, writes, p, nil, moves) {
 				s.viewBook.Differ(s)
 			}
 			var cacheable bool
@@ -157,7 +163,7 @@ func (b *todoBook) coldInventory() bool {
 // anything was read for that list.
 func (s *Service) currentTaskRevision(ctx context.Context, cfg Settings, moves uint64) string {
 	views, writes, stale := s.viewBook.TaskFingerprintsCtx(ctx, &s.revision, moves)
-	return taskview.Revision(s.revision.Instance(), writes, todoRevisionPrefsOf(cfg), stale, s.todoDirectionLabels(ctx, cfg), views)
+	return taskview.RevisionSorted(s.revision.Instance(), writes, todoRevisionPrefsOf(cfg), stale, s.todoDirectionLabels(ctx, cfg), views)
 }
 
 func (s *Service) taskListRevision(ctx context.Context, cfg Settings, p todoProjection, writes, moves uint64) (string, bool) {

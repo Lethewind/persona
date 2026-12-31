@@ -90,6 +90,7 @@ func TestPermissionFieldCardActions(t *testing.T) {
 func TestLocalConversationLinksOnFallbackCards(t *testing.T) {
 	ix := proto.Interaction{ID: "ix_local", Kind: proto.IxPermission, Fields: []proto.Field{{Key: "value", Secret: true}}}
 	large := ix
+	large.OwnerProposal, large.ApprovalBatchID = true, "batch_oversize"
 	large.Summary = strings.Repeat("x", maxCardJSONBytes)
 	// Use synthetic addresses from the first subnet in each private or shared range.
 	localHosts := []string{"[fe80::1]", "[fd00::1]"}

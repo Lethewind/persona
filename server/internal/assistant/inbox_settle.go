@@ -57,8 +57,6 @@ func settleMessages(result string) []settleMsg {
 	return out
 }
 
-func positionAfter(a, b string) bool { return inboxcontext.PositionAfter(a, b) }
-
 // settleInbox looks, in the background, at up to source.SettlePerPass open "Needs you" events not looked at for the recheck
 // interval, the longest unasked first, and files those handled elsewhere: a Lark event (grouped, or an ungrouped migrated
 // direct chat) by reading its conversation, an item whose connector reported the user's reply or reaction by judging
@@ -159,8 +157,6 @@ func (s *Service) settleOne(ctx context.Context, r ledger.Ref) (*ledger.Write, b
 	}
 	return snap.Read(how, why, todo, at, newest, time.Now())
 }
-
-const recalledText = inboxcontext.RecalledMessageText
 
 // settleIn is msgs as inboxcontext reads them.
 func settleIn(msgs []settleMsg) []inboxcontext.SettleMessage {

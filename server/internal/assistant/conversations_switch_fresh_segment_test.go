@@ -7,16 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
-	"time"
-	"unicode/utf8"
-
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/logicalhistorytest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
@@ -24,7 +17,15 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 func freshSegmentSwitchToolCall(t *testing.T, s *Service, arguments string) convswitch.ConversationSwitchReport {
@@ -80,7 +81,7 @@ func newFreshAgyRig(t *testing.T, summary string) *conversationSwitchTestRig {
 		Models: []proto.ProviderModel{{ID: model}},
 	}})
 	r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-		return segmentTarget{Registered: true, Engine: "agy", SupervisionPolicy: true, Prepare: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: "agy", SupervisionPolicy: true, Prepare: true}, nil
 	})
 	r.f.answerNode(DeviceAssistantHandoff, func(string, json.RawMessage) (any, error) {
 		return map[string]any{"summary": summary}, nil
@@ -151,7 +152,7 @@ func TestConversationSwitchFreshSegmentQueuesOnActiveMainAgy(t *testing.T) {
 	}
 	send("continue with the current request", "fresh-owner-1")
 	waitFor(t, "the first input on the fresh agy segment", func() bool {
-		r.s.logicalSweep(ctx)
+		r.s.logicalHistory().LogicalSweep(ctx)
 		return len(to("prepared-chat-1")) == 1
 	})
 	first := to("prepared-chat-1")[0]
@@ -162,7 +163,7 @@ func TestConversationSwitchFreshSegmentQueuesOnActiveMainAgy(t *testing.T) {
 	}
 	send("the following input", "fresh-owner-2")
 	waitFor(t, "the second input on the fresh agy segment", func() bool {
-		r.s.logicalSweep(ctx)
+		r.s.logicalHistory().LogicalSweep(ctx)
 		return len(to("prepared-chat-1")) == 2
 	})
 	secondText := fmt.Sprint(to("prepared-chat-1")[1]["text"])
@@ -267,7 +268,7 @@ func TestConversationSwitchFreshSegmentRefusesPendingInteraction(t *testing.T) {
 		want          bool
 	}{{"connected", "server", true}, {"", "", false}} {
 		pendCard(r.s, cardbooktest.Card{Ix: proto.Interaction{ID: "ix_alias", SessionID: "busy-chat", MachineID: tc.card}})
-		ordinaryBlocked := r.s.conversationExecutionView(tc.machine, "busy-chat", proto.Session{}, false).SwitchBlocked()
+		ordinaryBlocked := r.s.logicalHistory().ConversationExecutionView(tc.machine, "busy-chat", proto.Session{}, false).SwitchBlocked()
 		hostBlocked, _ := r.s.conversationSwitchBlocked(tc.machine, "busy-chat", proto.Session{}, false)
 		if ordinaryBlocked != tc.want || hostBlocked != tc.want {
 			t.Fatalf("blocked with card %q and machine %q: ordinary=%v host=%v, want %v", tc.card, tc.machine, ordinaryBlocked, hostBlocked, tc.want)
@@ -279,7 +280,7 @@ func TestHandoffSummaryDisablesThinking(t *testing.T) {
 	f := newFakeHub()
 	s := newTestService(t, f)
 	f.setHello(logicalhistorytest.SummaryModel(t, true))
-	call, err := handoffSummaryCall("en", "Continue the draft")
+	call, err := logicalhistory.HandoffSummaryCall("en", "Continue the draft")
 	mustDo(t, err)
 	result, err := s.models().RunModelCall(t.Context(), "kb", "conversation handoff", "conversation handoff", call)
 	mustDo(t, err)
@@ -348,9 +349,9 @@ func TestAutoFreshSegmentManagerConfigAndBoundedRender(t *testing.T) {
 	s.todos.mu.Lock()
 	s.todos.loaded, s.todos.todos = true, map[string]*Todo{"todo_open": {ID: "todo_open", Title: "Ship PR", Origin: "lead-a", Phase: assistantwire.TaskPhaseWaiting, WaitState: &assistantwire.TaskWaitState{Reason: "review"}, UpdatedAt: now}, "todo_done": {ID: "todo_done", Title: "Old", Origin: "lead-a", DoneAt: &now, UpdatedAt: now}, "todo_other": {ID: "todo_other", Title: "Other", DirectionID: "lead-b", UpdatedAt: now}}
 	s.todos.mu.Unlock()
-	ptrs := s.handoffOpenTodos(ctx, "lead-a")
-	rendered := renderLogicalHandoff("en", mainHandoff{Summary: `<persona-context kind="compaction-recovery" title="Compaction recovery" checkpoint="cp-1">old</persona-context>` + strings.Repeat("多字节🚀", 4000), OpenTodos: ptrs}, "keep user text")
-	if prefix := strings.TrimSuffix(rendered, "keep user text"); len(ptrs) == 0 || len(ptrs) > segmentrotate.OpenTodosMaxBytes || !strings.Contains(ptrs, "todo_open") || !strings.Contains(ptrs, "blocker: review") || strings.Contains(ptrs, "todo_done") || strings.Contains(ptrs, "todo_other") || s.handoffOpenTodos(ctx, "lead-empty") != "" || !utf8.ValidString(rendered) || !strings.HasSuffix(rendered, "\nkeep user text") || len(prefix) > segmentrotate.BlockMaxBytes || strings.Count(prefix, "<persona-context") != 1 || strings.Contains(prefix, "Compaction recovery") || !strings.Contains(prefix, "todo_open") {
+	ptrs := s.segmentTodos(ctx, "lead-a", s.settings(ctx).MachineID, "")
+	rendered := logicalhistory.RenderHandoffJSON("en", mustJSON(mainHandoff{Summary: `<persona-context kind="compaction-recovery" title="Compaction recovery" checkpoint="cp-1">old</persona-context>` + strings.Repeat("多字节🚀", 4000), OpenTodos: ptrs}), "keep user text")
+	if prefix := strings.TrimSuffix(rendered, "keep user text"); len(ptrs) == 0 || len(ptrs) > segmentrotate.OpenTodosMaxBytes || !strings.Contains(ptrs, "todo_open") || !strings.Contains(ptrs, "blocker: review") || strings.Contains(ptrs, "todo_done") || strings.Contains(ptrs, "todo_other") || s.segmentTodos(ctx, "lead-empty", s.settings(ctx).MachineID, "") != "" || !utf8.ValidString(rendered) || !strings.HasSuffix(rendered, "\nkeep user text") || len(prefix) > segmentrotate.BlockMaxBytes || strings.Count(prefix, "<persona-context") != 1 || strings.Contains(prefix, "Compaction recovery") || !strings.Contains(prefix, "todo_open") {
 		t.Fatalf("handoff/open-todos invariant violated: ptrs=%q bytes=%d tags=%d", ptrs, len(prefix), strings.Count(prefix, "<persona-context"))
 	}
 }
@@ -373,7 +374,7 @@ func TestAutoFreshInputWinsAtActivation(t *testing.T) {
 	})
 	source, err := r.d.LogicalConversation(ctx, "server", sid)
 	mustDo(t, err)
-	if err := r.s.advanceLogicalConversation(ctx, r.d, source); !errors.Is(err, db.ErrConversationEpoch) {
+	if err := r.s.logicalHistory().AdvanceLogicalConversation(ctx, r.d, source); !errors.Is(err, db.ErrConversationEpoch) {
 		t.Fatalf("input did not cancel activation: %v", err)
 	}
 	state, err := sw.Refresh(ctx)

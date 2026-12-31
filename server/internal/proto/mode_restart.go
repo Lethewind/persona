@@ -3,7 +3,7 @@ package proto
 import "github.com/nwverse/persona/server/internal/wireids"
 
 // ModeRestartEvent is a node's session.mode_restart event (#10297, docs/protocol/protocol.md「Session mode changes」):
-// what became of a queued restart into a permission mode (node/mode_restart.go). The manager keeps it with the
+// what became of a queued restart into a permission mode (node/sessionexec/switchflow/restart.go). The manager keeps it with the
 // session's mode changes and passes it on to no one.
 type ModeRestartEvent struct {
 	SessionID string `json:"session_id"`

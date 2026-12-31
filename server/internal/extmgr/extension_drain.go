@@ -17,7 +17,10 @@ import (
 const (
 	defaultDrainTimeout = 30 * time.Second
 	maxDrainTimeout     = 10 * time.Minute
-	shutdownDrainGrace  = 4 * time.Second
+	// shutdownDrainGrace gives in-flight extension handovers (e.g. context/media fetch plus channel.receive)
+	// enough room to finish cleanly during manager shutdown while staying safely inside systemd TimeoutStopSec=20.
+	// Idle extensions report SafeToCutover=true immediately without consuming this budget.
+	shutdownDrainGrace = 8 * time.Second
 )
 
 type ExtensionDrainRequest = extwire.ExtensionDrainRequest

@@ -320,7 +320,7 @@ func testPiFirstSend(t *testing.T, visitor, initial bool) {
 		t.Fatalf("start: %v\nherdr calls:\n%s", err, strings.Join(f.trace(), "\n"))
 	}
 	s := decodeSessions(t, []any{result["session"]})[0]
-	if s.SessionID != piSID || s.Agent != piAgent || s.Starting || n.isVisitorSession(piSID) != visitor {
+	if s.SessionID != piSID || s.Agent != piAgent || s.Starting || n.sessionFlags().Visitor(piSID) != visitor {
 		t.Fatalf("returned session %+v, want ready Pi session %s, visitor=%v", s, piSID, visitor)
 	}
 	rt := <-runtimes

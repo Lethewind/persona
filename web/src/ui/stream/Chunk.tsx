@@ -4,7 +4,8 @@
 import { memo, useMemo } from "react";
 import ReactMarkdown, { type Components, type UrlTransform } from "react-markdown";
 import type { Element, Root } from "hast";
-import type { PluggableList } from "unified";
+import type { Pluggable, PluggableList } from "unified";
+import { rehypeChunkPathLinks, samePathLinks, type ChunkPathLinks } from "./chunk-path-links";
 import { FadeListItem, FadeSpan } from "./FadeSpan";
 import { chunkState, rehypeStreamWordFade, type WordFadeState } from "./wordFade";
 
@@ -12,7 +13,11 @@ type StreamChunkProps = {
   start: number;
   content: string;
   remarkPlugins: PluggableList;
-  rehypePlugins: PluggableList;
+  /** The rehype plugins, with the path-link step (if any) in its place. Any other step that reads path answers would
+   *  leave sealed chunks stale: they are compared by `links` alone. */
+  rehypePlugins: (pathLinks: Pluggable[]) => PluggableList;
+  /** What is known of the paths by now, or null when none is linked. */
+  links: ChunkPathLinks | null;
   components: Components;
   urlTransform: UrlTransform;
   fade: WordFadeState | null;
@@ -54,6 +59,7 @@ function sameStreamChunk(previous: StreamChunkProps, next: StreamChunkProps): bo
     && previous.content === next.content
     && previous.remarkPlugins === next.remarkPlugins
     && previous.rehypePlugins === next.rehypePlugins
+    && samePathLinks(previous.links, next.links, next.start, next.content)
     && previous.components === next.components
     && previous.urlTransform === next.urlTransform
     && previous.plain === next.plain
@@ -67,6 +73,7 @@ export const StreamChunk = memo(function StreamChunk({
   content,
   remarkPlugins,
   rehypePlugins,
+  links,
   components,
   urlTransform,
   fade,
@@ -76,11 +83,11 @@ export const StreamChunk = memo(function StreamChunk({
 }: StreamChunkProps) {
   const state = fade ? chunkState(fade, String(start), wholeDocument) : null;
   const plugins = useMemo<PluggableList>(() => {
-    const all = [...rehypePlugins];
+    const all = rehypePlugins(links ? [rehypeChunkPathLinks(links, start, content)] : []);
     if (pendingCard) all.push([rehypePendingAssistantCard, pendingCard]);
     if (state) all.push([rehypeStreamWordFade, state, plain]);
     return all;
-  }, [rehypePlugins, state, plain, pendingCard]);
+  }, [rehypePlugins, links, start, content, state, plain, pendingCard]);
   const fadeComponents = useMemo<Components>(
     () =>
       state

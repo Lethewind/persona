@@ -15,7 +15,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/host"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/localext"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 )
 
@@ -141,7 +143,7 @@ func TestClaudeStartDirIsTheUserProfile(t *testing.T) {
 	fixed := map[string]any{"design": "off", "doctor": "off", "plugin-authoring": "off", "ui-ux-pro-max": "off"}
 
 	for _, profile := range []string{filepath.Join(home, ".claude-main"), filepath.Join(home, ".claude-work")} {
-		if n.privateProfile(profile) {
+		if n.profiles().Private(profile) {
 			t.Errorf("%s counts as private", profile)
 		}
 		s := writtenSettings(t, n, cwd, "", profile)
@@ -164,7 +166,7 @@ func TestClaudeStartDirIsTheUserProfile(t *testing.T) {
 		}
 	}
 	// Persona's profile root itself is no conversation's profile.
-	if n.privateProfile(filepath.Join(home, ".persona", "profiles")) {
+	if n.profiles().Private(filepath.Join(home, ".persona", "profiles")) {
 		t.Error("the profile root counts as private")
 	}
 
@@ -189,7 +191,7 @@ func TestGuestSettingsIgnoreThePrivateProfileAdditions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path, err := n.guestSettingsFile("guest-id", cwd, profile, start, false)
+	path, err := n.isolatedSettingsFile("guest-id", cwd, profile, start, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +200,7 @@ func TestGuestSettingsIgnoreThePrivateProfileAdditions(t *testing.T) {
 		t.Fatal(err)
 	}
 	alone := map[string]any{}
-	guestIsolation(alone, cwd, home, profile)
+	nodekit.ApplyGuestIsolation(alone, assistantguest.InstructionExcludes(cwd, home, profile, false))
 	if want, _ := alone["claudeMdExcludes"].([]string); !slices.Equal(excludesOf(got), want) {
 		t.Errorf("guest excludes %v, want %v", excludesOf(got), want)
 	}
@@ -521,7 +523,7 @@ func TestSessionSkillCatalogChecksLiveGuestDirectory(t *testing.T) {
 	a.Cwd = filepath.Join(n.home, ".persona", "guest", "example")
 	seedLiveAgent(n, sidA, a)
 	recordtest.Put(n.state, sidA, recordtest.Row{Launcher: "claude", Cwd: t.TempDir(), ConfigDir: t.TempDir()})
-	if !n.guestExtensionCwd(a.Cwd) {
+	if !n.guestPaths(nil).Extension(a.Cwd) {
 		t.Fatal("fixture is outside the guest directory")
 	}
 	_, err := n.sessionSkillCatalog(t.Context(), "agents:helper", sidA)

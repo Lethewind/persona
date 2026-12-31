@@ -53,11 +53,11 @@ func (c claudeSend) send(ctx context.Context, pane string) error {
 	}
 	switched := false
 	if ps != nil {
-		// The user's own message carries out the switch to another launcher they picked (launcher_switch.go): the
+		// The user's own message carries out the switch to another launcher they picked (sessionexec/switchflow/launcher.go): the
 		// agent is quit and resumed there, in the same terminal, and the message goes to it. While the agent is busy
 		// the message goes on the launcher it runs on and the switch waits; a failed switch is dropped with nothing
 		// typed. The assistant's (switch_now) is refused then instead, and dropped.
-		if pane, switched, err = n.applySwitch(ctx, id, pane, *ps, opts.SwitchNow); err != nil {
+		if pane, switched, err = n.switching().Apply(ctx, id, pane, *ps, opts.SwitchNow); err != nil {
 			return err
 		}
 	}
@@ -101,7 +101,7 @@ func (c claudeSend) deliver(ctx context.Context, pane string) error {
 			return err
 		}
 	}
-	// A switch to Claude Code whose first message a dialog held back (engine_switch.go): its handoff goes in front of
+	// A switch to Claude Code whose first message a dialog held back (sessionexec/switchflow/move.go): its handoff goes in front of
 	// this message, whoever sends it, and is cleared once the message is in. One the session got a message since (typed
 	// at the computer, or one sent with it whose arrival was not confirmed) or that it works without is dropped instead:
 	// put in front again, it would come twice or after the conversation went on.

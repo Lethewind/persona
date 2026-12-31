@@ -233,6 +233,9 @@ func TestDirPatternMayMatch(t *testing.T) {
 		{"~/bots", "/Users/user/bots/helper", true},
 		{"~/bots", "/root/bots/helper", true},
 		{"~/bots", `C:\Users\user\bots\helper`, true},
+		{`C:\Users\Example\bots`, `D:\users\example\Bots\helper`, true},
+		{`C:\Users\Example\bots`, `D:\users\other\Bots\helper`, false},
+		{"/home/Example/bots", "/data/home/example/bots", false},
 		{"~/bots", "/srv/home/bots/helper", true}, // the home may be /srv/home
 		{"~/bots", "/home/user/work/bots", true},  // or /home/user/work
 		{"~/work/bots", "/home/user/bots", false},

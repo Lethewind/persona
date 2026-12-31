@@ -86,8 +86,10 @@ export function harness(presentation = null) {
     ForEach, Wire, plainPreview, todoDecisionOptions, todoIsUserCheck, resolveBlockedDecisionRound,
     TaskTrayStartActions: props => starts.push(props),
     boardRowContent: (row, env, time, tint) => rows.push({ row, text: time().text, tint: tint(time().tone) }),
-    trayRowContent: (row, env, state, detail, note, time, expandable, expanded) =>
-      rows.push({ row, detail, note, expandable, expanded }),
+    trayRowContent: (row, env, state, detail, note, time, expandable, expanded, agentMeta) =>
+      rows.push({ row, detail, note, expandable, expanded, agentMeta }),
+    resolveTrayRowAgentMeta: () => undefined,
+    formatTrayRowA11y: (entry, detail, note) => [entry.title, detail, note].filter(v => !!v).join('、'),
     summaryTrayHeaderText: title => title, summaryTrayTitle: () => 'Summary', summaryEntryCount: () => 1,
     summaryEnvelopeItem: view => view, AssistantViewCard: props => cardsShown.push(props), PinnedProgressActionStrip: props => strips.push(props)
   };

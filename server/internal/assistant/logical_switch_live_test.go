@@ -5,16 +5,22 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"strings"
-	"testing"
-
+	"github.com/nwverse/persona/server/internal/assistant/conversation/cardbook/cardbooktest"
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 // The node lists a native Claude Code conversation without an agent. Its first explicit switch adopts it as a
@@ -25,9 +31,9 @@ func TestLogicalSwitchAdoptsANativeClaudeRowWithoutAnAgent(t *testing.T) {
 	f.known["fresh-chat"] = true
 	f.setSessions("server", proto.Session{SessionID: "fresh-chat", Assistant: true, Rev: 100})
 	f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-		return segmentTarget{Registered: true, Engine: "codex", SupervisionPolicy: true, Prepare: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: "codex", SupervisionPolicy: true, Prepare: true}, nil
 	})
-	if _, err := s.beginLogicalSwitch(ctx, "server", "fresh-chat", logicalSwitchRequest{OperationID: "first", ExpectedEpoch: 1, MachineID: "server", Launcher: "codex"}); err != nil {
+	if _, err := s.logicalHistory().Begin(ctx, "server", "fresh-chat", convswitch.LogicalSwitchRequest{OperationID: "first", ExpectedEpoch: 1, MachineID: "server", Launcher: "codex"}); err != nil {
 		t.Fatalf("native Claude Code source refused: %v", err)
 	}
 	c, err := d.LogicalConversation(ctx, "server", "fresh-chat")
@@ -35,7 +41,7 @@ func TestLogicalSwitchAdoptsANativeClaudeRowWithoutAnAgent(t *testing.T) {
 		t.Fatalf("adopted source: %+v %v", c, err)
 	}
 	// A runtime's row without an agent is still unknown: nothing is guessed for it.
-	if sessionEngineAgent(proto.Session{SourceKind: proto.SourceRuntime}) != "" || sessionEngineAgent(proto.Session{Agent: "codex"}) != "codex" {
+	if proto.SessionEngineAgent(proto.Session{SourceKind: proto.SourceRuntime}) != "" || proto.SessionEngineAgent(proto.Session{Agent: "codex"}) != "codex" {
 		t.Fatal("unexpected execution identity for runtime or explicit agent")
 	}
 }
@@ -121,11 +127,11 @@ func logicalPreparationPolicy(t *testing.T, directFirst bool, via string) {
 		t.Fatal(err)
 	}
 	mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "rejected", ""))
-	request, _ := json.Marshal(logicalSwitchRequest{OperationID: "lead", ExpectedEpoch: 1, MachineID: target, Launcher: "codex"})
+	request, _ := json.Marshal(convswitch.LogicalSwitchRequest{OperationID: "lead", ExpectedEpoch: 1, MachineID: target, Launcher: "codex"})
 	mustDo(t, d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "lead", ExpectedEpoch: 1, SourceSegment: "one", Request: request}))
 	mustDo(t, d.PutConversationHandoff(ctx, "server", "side-chat", "lead", json.RawMessage(`{"summary":"saved summary"}`)))
 	f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-		return segmentTarget{Registered: true, Engine: "codex", Prepare: true, SupervisionPolicy: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: "codex", Prepare: true, SupervisionPolicy: true}, nil
 	})
 	var prepared map[string]any
 	f.answerNode("assistant.segment.prepare", func(machine string, raw json.RawMessage) (any, error) {
@@ -148,7 +154,7 @@ func logicalPreparationPolicy(t *testing.T, directFirst bool, via string) {
 		nodes.setSessions("server", []proto.Session{source})
 		s.devs = spaceDevs{fleetDevs: nodes}
 	}
-	mustDo(t, s.advanceLogicalConversation(ctx, d, c))
+	mustDo(t, s.logicalHistory().AdvanceLogicalConversation(ctx, d, c))
 	if via == "space" {
 		waitFleetOrder(t, s)
 		s.devs = nil
@@ -239,7 +245,7 @@ func sendPreparedTurns(t *testing.T, s *Service, d *db.DB, directFirst bool) {
 		}
 		c, err := d.LogicalConversation(ctx, "server", "side-chat")
 		mustDo(t, err)
-		mustDo(t, s.drainLogicalInput(ctx, d, c))
+		mustDo(t, s.logicalHistory().DrainLogicalInput(ctx, d, c))
 	}
 }
 
@@ -255,14 +261,28 @@ func TestLogicalSwitchHandoffPreviousSession(t *testing.T) {
 		{"other machine", "agy", "agy-" + id, id, path, "other"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := logicalSummaryTestHandoff()
-			h.Summary = "Earlier work"
-			h.setPreviousSession(placeholderSegment("", 0, "local", tc.session, tc.engine+"|runtime:test", ""), tc.target, mainHandoff{NativeSessionID: tc.native, TranscriptPath: tc.path})
-			raw, err := json.Marshal(boundLogicalHandoff(h))
+			s, f, d, _ := logicalPair(t, "codex")
+			ctx := t.Context()
+			f.setSessions("local", proto.Session{SessionID: tc.session, Assistant: true, Agent: tc.engine, Rev: 100})
+			f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+				return map[string]any{"history": "gen-1", "items": []proto.Item{{ID: "u1", Seq: 1, Role: "user", Kind: proto.KindText, Text: "fake recent turn"}}}, nil
+			})
+			f.answerNode(DeviceAssistantHandoff, func(machine string, raw json.RawMessage) (any, error) {
+				if machine != "local" {
+					t.Fatalf("unexpected handoff machine %q", machine)
+				}
+				h := logicalSummaryTestHandoff()
+				h.Summary = "Earlier work"
+				h.NativeSessionID = tc.native
+				h.TranscriptPath = tc.path
+				return h, nil
+			})
+			mustDo(t, d.AdoptConversation(ctx, "local", tc.session, "seg-1", tc.engine+"|runtime:test", "gen-1"))
+			c, err := d.LogicalConversation(ctx, "local", tc.session)
 			mustDo(t, err)
-			var pending segmentHandoff
-			mustDo(t, json.Unmarshal(raw, &pending))
-			text := renderLogicalHandoff("en", pending.mainHandoff, "Continue")
+			h, err := s.logicalHistory().LogicalSwitchHandoff(ctx, d, c, tc.target, assistantwire.SegmentCarrySummary)
+			mustDo(t, err)
+			text := logicalhistory.RenderLogicalHandoff("en", h, "Continue")
 			if !strings.Contains(text, "Earlier work") || !strings.Contains(text, "fake recent turn") || !strings.HasSuffix(strings.TrimSpace(text), "Continue") {
 				t.Fatal(text)
 			}
@@ -301,9 +321,9 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 			return mainHandoff{Summary: "saved summary", NativeSessionID: "previous-thread"}, nil
 		})
 		f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-			return segmentTarget{Registered: true, Engine: "codex", Prepare: true, SupervisionPolicy: true}, nil
+			return devicewire.SegmentTarget{Registered: true, Engine: "codex", Prepare: true, SupervisionPolicy: true}, nil
 		})
-		_, err = s.beginLogicalSwitch(ctx, "server", "side-chat", logicalSwitchRequest{OperationID: "lead", ExpectedEpoch: 1, FreshSegment: true, Carry: carry})
+		_, err = s.logicalHistory().Begin(ctx, "server", "side-chat", convswitch.LogicalSwitchRequest{OperationID: "lead", ExpectedEpoch: 1, FreshSegment: true, Carry: carry})
 		mustDo(t, err)
 		c, err := d.LogicalConversation(ctx, "server", "side-chat")
 		mustDo(t, err)
@@ -328,7 +348,7 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 				_ = json.Unmarshal(raw, &prepared)
 				return map[string]any{"session_id": "lead-target", "prepared": true}, nil
 			})
-			mustDo(t, s.advanceLogicalConversation(ctx, d, c))
+			mustDo(t, s.logicalHistory().AdvanceLogicalConversation(ctx, d, c))
 			if !strings.Contains(s.prepared["server\x00"+s.assistantRel()].md, "Use metric units.") || skills.has != skills.digest || s.live.standing.Open("server", "side-chat", "") == pinned {
 				t.Fatal("fresh segment missed owner instructions, skill files or the memory reset")
 			}
@@ -373,7 +393,7 @@ func TestLogicalPreparationCarriesCurrentDirectionNotes(t *testing.T) {
 		f.answerNode("assistant.segment.prepare", func(string, json.RawMessage) (any, error) {
 			return nil, &rpc.Error{Code: assistantwire.CodeAssistantStartFailed, Message: "start failed", Data: json.RawMessage(`{"delivered":"none"}`)}
 		})
-		_ = s.advanceLogicalConversation(t.Context(), d, c)
+		_ = s.logicalHistory().AdvanceLogicalConversation(t.Context(), d, c)
 		if got := notesInEffectOf(s, "side-chat"); got == nil || *got != *before {
 			t.Fatalf("a refused preparation kept its notes as the source's: %v, want %q", got, *before)
 		}
@@ -386,4 +406,249 @@ func notesInEffectOf(s *Service, id string) *string {
 		return &v
 	}
 	return nil
+}
+
+type deletionHookStore struct {
+	*logicalExecutionMemStore
+	onDeletionsRead func()
+}
+
+func (s *deletionHookStore) Setting(ctx context.Context, key string, dst any) (bool, error) {
+	if key == db.ConversationDeletionsKey && s.onDeletionsRead != nil {
+		s.onDeletionsRead()
+	}
+	return s.logicalExecutionMemStore.Setting(ctx, key, dst)
+}
+
+type clearAnnounceDevs struct{ *aliasDevs }
+
+func (clearAnnounceDevs) NodeAnnounced(string, string) bool { return true }
+
+// Production wiring (historyWire.SetSessionsFromNode) must forward logicalhistory.Projection verbatim so a slow read
+// across a reconnect drops stale lists via Projection.Current and synchronous projection callbacks run before later
+// queued InOrder tasks.
+func TestNodeEventProjectionReconnectAndCallbackOrder(t *testing.T) {
+	t.Run("reconnect invalidates stale list", func(t *testing.T) {
+		ft := newFleetTestNoStore(t)
+		s, raw := ft.s, ft.d
+		n := raw.add("server", "Server")
+		conn1 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		gen1, gen2 := new(byte), new(byte)
+		raw.mu.Lock()
+		n.connected, n.generation = conn1, gen1
+		raw.mu.Unlock()
+		raw.setSessions("server", []proto.Session{{SessionID: "chat-1", Assistant: true, Status: proto.StatusIdle, Rev: 10}})
+		s.devs = logicalTestDevices(raw, s)
+
+		var switched sync.Once
+		st := &deletionHookStore{logicalExecutionMemStore: &logicalExecutionMemStore{memStore: &memStore{}}, onDeletionsRead: func() {
+			switched.Do(func() {
+				raw.mu.Lock()
+				n.connected, n.generation = conn1.Add(time.Minute), gen2
+				raw.mu.Unlock()
+			})
+		}}
+		s.setStore(func() Store { return st })
+		s.NodeEvent("server", "sessions.changed", nil)
+		waitFleetOrder(t, s)
+		if got := s.fleet.list.Previous("server").Len(); got != 0 {
+			t.Fatalf("stale pre-reconnect list populated Previous book: len=%d, want 0", got)
+		}
+	})
+
+	t.Run("callbacks run before later InOrder task", func(t *testing.T) {
+		ft := newFleetTestNoStore(t)
+		s, raw := ft.s, ft.d
+		raw.add("server", "Server")
+		raw.setSessions("server", []proto.Session{{SessionID: "chat-1", Assistant: true, Status: proto.StatusWorking, Rev: 11}})
+		s.devs = logicalTestDevices(raw, s)
+
+		s.supervise.mu.Lock()
+		s.supervise.endedUncertainHolds = map[string]supervisionHold{"chat-1": {At: time.Now()}}
+		s.supervise.mu.Unlock()
+
+		var seenHoldAtLaterTask atomic.Bool
+		var enqueued sync.Once
+		st := &deletionHookStore{logicalExecutionMemStore: &logicalExecutionMemStore{memStore: &memStore{}}, onDeletionsRead: func() {
+			enqueued.Do(func() {
+				s.logicalHistory().InOrder(func() {
+					s.supervise.mu.Lock()
+					_, stillPresent := s.supervise.endedUncertainHolds["chat-1"]
+					s.supervise.mu.Unlock()
+					seenHoldAtLaterTask.Store(stillPresent)
+				})
+			})
+		}}
+		s.setStore(func() Store { return st })
+		s.NodeEvent("server", "sessions.changed", nil)
+		waitFleetOrder(t, s)
+		if seenHoldAtLaterTask.Load() {
+			t.Fatal("projection callback ran after a later InOrder task instead of synchronously at projection end")
+		}
+	})
+}
+
+// Switch activation and direction clear must consult the authoritative pending interaction inventory across the
+// logical root, active physical segment and machine aliases — including supervisor-routed and folded cards that
+// visibility projections hide — and neither interrupt nor retire the source session.
+func TestSwitchAndClearRespectAuthoritativePendingInteractions(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name string
+		card cardbooktest.Card
+	}{
+		{"supervisor-routed on root", cardbooktest.Card{
+			Ix:    proto.Interaction{ID: "ix-routed", MachineID: "server", SessionID: "side-chat", Kind: proto.IxPermission, CreatedAt: now},
+			Route: cardbooktest.HeldBy("todo-1", "", nil, nil, now),
+		}},
+		{"folded card on root", cardbooktest.Card{
+			Ix: proto.Interaction{ID: "ix-folded", MachineID: "server", SessionID: "side-chat", FoldedUnder: "parent-chat", Kind: proto.IxPermission, CreatedAt: now},
+		}},
+		{"physical segment card on machine alias", cardbooktest.Card{
+			Ix: proto.Interaction{ID: "ix-phys-alias", MachineID: "old-worker", SessionID: "phys-seg", Kind: proto.IxPermission, CreatedAt: now},
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f, d, _ := logicalPair(t, "codex")
+			ctx := t.Context()
+			raw := newFleetDevs()
+			raw.add("server", "Server")
+			raw.add("worker", "Worker")
+			raw.setSessions("server", []proto.Session{{SessionID: "side-chat", Assistant: true, Agent: "claude", Rev: 100}})
+			raw.setSessions("worker", []proto.Session{{SessionID: "phys-seg", Assistant: true, Agent: "claude", Rev: 100}})
+			s.devs = logicalTestDevices(clearAnnounceDevs{&aliasDevs{fleetDevs: raw, alias: map[string]string{"old-worker": "worker"}}}, s)
+
+			mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "rejected", ""))
+			moveReq, _ := json.Marshal(convswitch.LogicalSwitchRequest{OperationID: "move", ExpectedEpoch: 1, MachineID: "worker", Launcher: "claude"})
+			mustDo(t, d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "move", ExpectedEpoch: 1, SourceSegment: "one", Request: moveReq}))
+			mustDo(t, d.PrepareConversationSegment(ctx, "server", "side-chat", "move", logwire.Segment{
+				ID: "seg-worker", MachineID: "worker", SessionID: "phys-seg", Engine: "claude", Launcher: "claude",
+			}, db.SegmentRoute{}, 1))
+			mustDo(t, d.ActivateConversationSegment(ctx, "server", "side-chat", "move", 1))
+			mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "move", "accepted", ""))
+			s.logicalChanged()
+
+			s.fleet.cards.TakeID(tc.card.Ix.ID)
+			pendCard(s, tc.card)
+			if len(s.pendingInteractionsForSession("server", "side-chat")) != 0 {
+				t.Fatalf("expected visibility helper pendingInteractionsForSession to hide %s", tc.name)
+			}
+
+			var retired, interrupted atomic.Int32
+			f.answerNode("assistant.segment.retire", func(string, json.RawMessage) (any, error) { retired.Add(1); return map[string]any{"ok": true}, nil })
+			f.answerNode("assistant.segment.interrupt", func(string, json.RawMessage) (any, error) { interrupted.Add(1); return map[string]any{"ok": true}, nil })
+
+			reqRaw, _ := json.Marshal(convswitch.LogicalSwitchRequest{OperationID: "sw-2", ExpectedEpoch: 2, MachineID: "server", Launcher: "codex"})
+			mustDo(t, d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "sw-2", ExpectedEpoch: 2, SourceSegment: "seg-worker", Request: reqRaw}))
+			mustDo(t, d.PrepareConversationSegment(ctx, "server", "side-chat", "sw-2", logwire.Segment{
+				ID: "seg-next", MachineID: "server", SessionID: "next-seg", Engine: "codex", Launcher: "codex",
+			}, db.SegmentRoute{}, 1))
+			conv, err := d.LogicalConversation(ctx, "server", "side-chat")
+			mustDo(t, err)
+			if err := s.logicalHistory().AdvanceLogicalSwitch(ctx, d, conv, nil); !isLogicalRefusal(err, "busy") {
+				t.Fatalf("prepared switch error = %v, want busy refusal", err)
+			}
+			if retired.Load() != 0 {
+				t.Fatalf("retire was called %d times despite pending interaction", retired.Load())
+			}
+
+			mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "sw-2", "rejected", "test"))
+			clearIntent := &logicalhistory.DirectionClearIntent{Target: convswitch.LogicalSwitchRequest{OperationID: "clr-1", ExpectedEpoch: 2, MachineID: "worker", Launcher: "claude"}}
+			clearRaw, _ := json.Marshal(logicalhistory.DirectionClearOperation{Clear: clearIntent})
+			mustDo(t, d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "clr-1", ExpectedEpoch: 2, SourceSegment: "seg-worker", Request: clearRaw, Phase: "preparing"}))
+			conv, err = d.LogicalConversation(ctx, "server", "side-chat")
+			mustDo(t, err)
+			mustDo(t, s.logicalHistory().PrepareDirectionClear(ctx, d, conv, clearIntent))
+			op, err := d.ConversationSwitch(ctx, "server", "side-chat", "clr-1")
+			mustDo(t, err)
+			if op == nil || op.Phase != "rejected" || op.Error != logicalhistory.ClearInteractionPending {
+				t.Fatalf("direction clear op = %+v, want rejected/%s", op, logicalhistory.ClearInteractionPending)
+			}
+			if interrupted.Load() != 0 || retired.Load() != 0 {
+				t.Fatalf("clear side effects: interrupted=%d retired=%d, want 0/0", interrupted.Load(), retired.Load())
+			}
+		})
+	}
+}
+
+// AdoptLogicalSwitchSource must classify a node's raw directory using the manager identity (s.id), never MachineID.
+func TestAdoptLogicalSwitchSourceUsesManagerIdentityForDirectory(t *testing.T) {
+	s, f, d, _ := historyFixture(t, func(string, ...any) {})
+	ctx := t.Context()
+	s.id = "m-abcdef"
+	setSettings(t, s, func(cfg *Settings) { cfg.MachineID = "server" })
+	mustDo(t, d.InsertTrack(ctx, db.Track{Slug: "alpha", Title: "Alpha", Kind: trackKindSpace, Template: trackTemplateSpace}))
+	f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
+		return map[string]any{"history": "gen-1", "items": []any{}}, nil
+	})
+
+	for _, tc := range []struct{ name, sid, cwd, wantSpace string }{
+		{"own manager space dir", "own-mgr", "/home/u/.persona/tracks-m-abcdef/alpha", "alpha"},
+		{"other manager space dir", "other-mgr", "/home/u/.persona/tracks-m-999999/alpha", ""},
+		{"machine named dir is not manager", "machine-dir", "/home/u/.persona/tracks-server/alpha", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := proto.Session{SessionID: tc.sid, Agent: "claude", Launcher: "claude", Cwd: tc.cwd}
+			if _, err := s.logicalHistory().AdoptLogicalSwitchSource(ctx, d, "server", tc.sid, row, true, false); err != nil {
+				t.Fatalf("AdoptLogicalSwitchSource(%s): %v", tc.sid, err)
+			}
+			spaces, err := d.ConversationSpaces(ctx, []string{tc.sid})
+			mustDo(t, err)
+			if got := spaces[tc.sid]; got != tc.wantSpace {
+				t.Fatalf("noted space for %s (%s) = %q, want %q", tc.sid, tc.cwd, got, tc.wantSpace)
+			}
+		})
+	}
+}
+
+// A direct send without client_msg_id on a switched leader segment must propagate decode errors from a malformed
+// prepared-supervision handoff, leaving the segment undispatched and sending nothing to the node.
+func TestDirectInputRefusesMalformedPreparedPolicy(t *testing.T) {
+	s, f, d, _ := logicalPair(t, "codex")
+	ctx := t.Context()
+	f.setSessions("server", proto.Session{SessionID: "side-chat", Assistant: true, Agent: "claude", Rev: 100})
+	if _, err := s.makeDirection(ctx, "side-chat", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	mustDo(t, d.ResolveConversationSwitch(ctx, "server", "side-chat", "operation", "rejected", ""))
+
+	reqRaw, _ := json.Marshal(convswitch.LogicalSwitchRequest{OperationID: "malformed", ExpectedEpoch: 1, MachineID: "server", Launcher: "codex"})
+	mustDo(t, d.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "malformed", ExpectedEpoch: 1, SourceSegment: "one", Request: reqRaw}))
+	mustDo(t, d.PutConversationHandoff(ctx, "server", "side-chat", "malformed", json.RawMessage(`{"prepared_supervision":123}`)))
+	mustDo(t, d.PrepareConversationSegment(ctx, "server", "side-chat", "malformed", logwire.Segment{
+		ID: "seg-2", MachineID: "server", SessionID: "lead-target", Engine: "codex", Launcher: "codex",
+	}, db.SegmentRoute{}, 1))
+	mustDo(t, d.ActivateConversationSegment(ctx, "server", "side-chat", "malformed", 1))
+	accepted, err := d.AcceptIdleConversationSwitch(ctx, "server", "side-chat", "malformed", 1)
+	if err != nil || !accepted {
+		t.Fatalf("accept idle switch: accepted=%v err=%v", accepted, err)
+	}
+	s.logicalChanged()
+
+	var nodeSends atomic.Int32
+	f.answerNode(DeviceAssistantSend, func(string, json.RawMessage) (any, error) {
+		nodeSends.Add(1)
+		return map[string]any{"session_id": "lead-target"}, nil
+	})
+	raw, _ := json.Marshal(map[string]any{"session_id": "side-chat", "text": "direct turn"})
+	inputCtx := context.WithValue(ctx, logicalTransportKey{}, devicewire.NodeCall{MachineID: "server", Method: DeviceAssistantSend})
+	_, handled, err := s.logicalCall(inputCtx, "server", DeviceAssistantSend, raw)
+	if !handled || err == nil {
+		t.Fatalf("direct send with malformed handoff: handled=%v err=%v, want handled=true and decode error", handled, err)
+	}
+	if nodeSends.Load() != 0 {
+		t.Fatalf("node received %d sends despite malformed handoff", nodeSends.Load())
+	}
+	c, err := d.LogicalConversation(ctx, "server", "side-chat")
+	mustDo(t, err)
+	active, ok := c.Active()
+	if !ok {
+		t.Fatalf("missing active segment: %+v", c)
+	}
+	dispatched, err := d.ConversationSegmentDispatched(ctx, "server", "side-chat", active.ID)
+	mustDo(t, err)
+	if dispatched {
+		t.Fatalf("active segment %s marked dispatched despite malformed handoff", active.ID)
+	}
 }

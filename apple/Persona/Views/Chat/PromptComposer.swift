@@ -13,6 +13,8 @@ import PersonaWire
 /// The callers keep their own state: the chat's drafts, SendSafety and uploads stay in `Composer`.
 struct PromptComposer: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.shellBaseTypeSize) private var shellBaseTypeSize
     var placeholder: String
     @Binding var text: String
     @Binding var selection: TextSelection?
@@ -55,8 +57,31 @@ struct PromptComposer: View {
 
     /// `PromptBar`'s control side, and how far its controls sit in from its edges (its composer's padding): where it
     /// draws send, which the shared buttons line up with.
-    private static let control: CGFloat = 34
+    static let control: CGFloat = 34
     private static let barInset: CGFloat = 6
+
+    /// Width of the overlaid `ComposerMicButton` (`tapTargetFrame()` inside `shellScaled()`) at the given Dynamic Type size.
+    static func overlaidMicWidth(for size: DynamicTypeSize, base: DynamicTypeSize? = nil) -> CGFloat {
+        let stepped = ShellScale.steppedTypeSize(for: size, base: base)
+        return max(Theme.Size.tapTarget, Theme.Size.tapTarget * Theme.sizeScale(stepped))
+    }
+
+    /// Trailing alignment offset placing `ComposerMicButton` before the stop/send button in `sharedButtons`.
+    nonisolated static func overlaidMicTrailingOffset(for micWidth: CGFloat) -> CGFloat {
+        micWidth / 2 + micWidth * Theme.Size.wellL / Theme.Size.tapTarget / 2 + Theme.Space.xs
+    }
+
+    /// Total width occupied from the bar's trailing control edge to the overlaid mic button's leading edge.
+    static func overlaidMicLeadingExtent(for size: DynamicTypeSize, base: DynamicTypeSize? = nil) -> CGFloat {
+        let micWidth = overlaidMicWidth(for: size, base: base)
+        return micWidth + overlaidMicTrailingOffset(for: micWidth)
+    }
+
+    /// Trailing width reserved in `PromptBar` beyond its own send control (`Self.control`) so `modelButton` stays clear
+    /// of the Dynamic-Type-scaled overlaid mic button at every text size (`docs/design/DESIGN_SYSTEM.md`, #51636).
+    static func trailingReservedWidth(for size: DynamicTypeSize, base: DynamicTypeSize? = nil) -> CGFloat {
+        max(0, overlaidMicLeadingExtent(for: size, base: base) - control)
+    }
 
     /// The bar would show its stop: the agent works and there is nothing to send. Ours stands in send's place.
     private var stopping: Bool {
@@ -90,7 +115,7 @@ struct PromptComposer: View {
         o.selection = $selection
         o.focus = focused
         o.showsDictation = false // the shared mic and stop, over the bar (`sharedButtons`)
-        o.trailingReservedWidth = Theme.Size.tapTarget + Theme.Space.xs
+        o.trailingReservedWidth = Self.trailingReservedWidth(for: dynamicTypeSize, base: shellBaseTypeSize)
         o.onAttachSource = onAttach
         o.onPickSource = onMention
         o.onPickCommand = onCommand
@@ -196,7 +221,7 @@ struct PromptComposer: View {
                 ComposerMicButton(dictation: dictation, text: $text)
                     // Its middle a tap area and `xs` before the stop's, as in the shell's composer.
                     .alignmentGuide(.trailing) { d in
-                        d[.trailing] + d.width / 2 + d.width * Theme.Size.wellL / Theme.Size.tapTarget / 2 + Theme.Space.xs
+                        d[.trailing] + Self.overlaidMicTrailingOffset(for: d.width)
                     }
             }
             .padding(Self.barInset)

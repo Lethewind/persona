@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -23,6 +24,9 @@ const (
 	briefTitleMost  = 60
 	maxSortAttempts = 5
 )
+
+// categoryLimit bounds the live and removed category lists independently.
+const categoryLimit = 32
 
 var clientOperationIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,128}$`)
 
@@ -101,11 +105,14 @@ type Category struct {
 // Classification is the asynchronous result. Tagged is separate from Categories: a successful tagging call with no
 // categories still proves the row was looked at; an untagged row remains sensitive outside the owner-only list.
 type Classification struct {
-	Title      string     `json:"title,omitempty"`
-	Track      string     `json:"track,omitempty"`
-	Action     string     `json:"action,omitempty"`
-	Confidence float64    `json:"confidence,omitempty"`
-	AutoFile   bool       `json:"auto_file,omitempty"`
+	Title      string  `json:"title,omitempty"`
+	Track      string  `json:"track,omitempty"`
+	Action     string  `json:"action,omitempty"`
+	Confidence float64 `json:"confidence,omitempty"`
+	// AutoFile is optional since the handoff. nil is the market plugin's historical default (every sorted row may be
+	// filed); an explicit false marks a built-in manual row that must never be auto-filed; true continues automatic
+	// filing. Online classification leaves it nil, preserving the released market behaviour.
+	AutoFile   *bool      `json:"auto_file,omitempty"`
 	Deep       bool       `json:"deep,omitempty"`
 	Categories []Category `json:"categories,omitempty"`
 	Tagged     bool       `json:"tagged"`
@@ -158,11 +165,22 @@ func (c Capture) VisibleCategories() []Category {
 	return out
 }
 
-// mergeCategories combines incoming classification tags with existing user-removed tombstones so classification
-// cannot resurrect a tag the owner removed, while bounding tombstones and live tags independently so tombstones
-// can never crowd out a new live sensitive category.
-func mergeCategories(existing, incoming []Category) []Category {
-	const categoryLimit = 32
+// Merge against the current record on every write attempt. With unknown space defaults,
+// only a category that survives user removals can establish a tag result.
+func (c *Capture) mergeClassification(result Classification) {
+	if result.AutoFile == nil {
+		result.AutoFile = c.Classification.AutoFile
+	}
+	categories, hasLive := mergeCategories(c.Classification.Categories, result.Categories)
+	result.Categories = categories
+	result.Tagged = result.Tagged || hasLive
+	c.Classification = result
+}
+
+// mergeCategories unions the retained live tags from the stored row with a new classification result so an imported
+// category survives a later model answer that omits it. User-removed tombstones win over every live source, and
+// tombstones and live tags are bounded independently so tombstones can never crowd out a sensitive category.
+func mergeCategories(existing, incoming []Category) (categories []Category, hasLive bool) {
 	removed := make(map[string]struct{})
 	tombstones := make([]Category, 0, len(existing))
 	addTombstone := func(category Category) {
@@ -186,33 +204,41 @@ func mergeCategories(existing, incoming []Category) []Category {
 	for _, category := range incoming {
 		addTombstone(category)
 	}
-	live := make([]Category, 0, len(incoming))
-	seen := make(map[string]struct{}, len(incoming))
-	for _, category := range incoming {
+	live := make([]Category, 0, len(existing)+len(incoming))
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	addLive := func(category Category) {
 		if category.RemovedByUser {
-			continue
+			return
 		}
 		name := strings.TrimSpace(category.Name)
 		if name == "" || len([]rune(name)) > 64 {
-			continue
+			return
 		}
 		key := strings.ToLower(name)
 		if _, wasRemoved := removed[key]; wasRemoved {
-			continue
+			return
 		}
 		if _, exists := seen[key]; exists || len(live) >= categoryLimit {
-			continue
+			return
 		}
 		seen[key] = struct{}{}
 		live = append(live, Category{Name: name})
 	}
+	// Stored tags first, then the model result: a re-classification must not drop a trusted imported tag merely
+	// because the model returned an empty category list.
+	for _, category := range existing {
+		addLive(category)
+	}
+	for _, category := range incoming {
+		addLive(category)
+	}
 	if len(tombstones) == 0 && len(live) == 0 {
-		return nil
+		return nil, false
 	}
 	out := make([]Category, 0, len(tombstones)+len(live))
 	out = append(out, tombstones...)
 	out = append(out, live...)
-	return out
+	return out, len(live) > 0
 }
 
 // Sensitive preserves the current product rule: an untagged capture, or one carrying any live category, is named
@@ -287,11 +313,17 @@ func oneLine(value string) string {
 }
 
 func clipRunes(value string, limit int) string {
-	if utf8.RuneCountInString(value) <= limit {
+	runes := []rune(value)
+	if len(runes) <= limit {
 		return value
 	}
-	runes := []rune(value)
-	return string(runes[:limit]) + "…"
+	if limit <= 0 {
+		return ""
+	}
+	// Reserve room for the ellipsis itself so the result never exceeds the component's string limit.
+	const ellipsis = "…"
+	head := limit - utf8.RuneCountInString(ellipsis)
+	return string(runes[:head]) + ellipsis
 }
 
 // CreateInput is one requested save. All fields are untrusted; Scope is deliberately absent and supplied by the
@@ -363,15 +395,11 @@ func normalizeCreate(in CreateInput) (normalizedCreate, error) {
 		return out, invalidCapture("url_required")
 	}
 	if out.URL != "" {
-		if len(out.URL) > urlMost || strings.ContainsFunc(out.URL, func(r rune) bool {
-			return unicode.IsControl(r) || unicode.IsSpace(r)
-		}) {
+		completed, ok := completeBareURL(out.URL)
+		if !ok || len(completed) > urlMost {
 			return out, invalidCapture("url")
 		}
-		u, err := url.Parse(out.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
-			return out, invalidCapture("url")
-		}
+		out.URL = completed
 	}
 	if out.SpaceHint != "" && (len(out.SpaceHint) > 128 || strings.ContainsFunc(out.SpaceHint, func(r rune) bool {
 		return unicode.IsControl(r)
@@ -379,6 +407,84 @@ func normalizeCreate(in CreateInput) (normalizedCreate, error) {
 		return out, invalidCapture("space_hint")
 	}
 	return out, nil
+}
+
+// completeBareURL adds https:// to a bare domain the owner typed without a scheme (example.com/path). Explicit
+// http(s) URLs pass through; other schemes, email addresses, userinfo and malformed hosts are rejected rather than
+// guessed. The scheme must start the string: a URL embedded in a query parameter does not count.
+func completeBareURL(raw string) (string, bool) {
+	if strings.ContainsFunc(raw, unicode.IsSpace) || strings.ContainsFunc(raw, func(r rune) bool {
+		return unicode.IsControl(r)
+	}) {
+		return "", false
+	}
+	if idx := strings.Index(raw, "://"); idx > 0 && validSchemeToken(raw[:idx]) {
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			return "", false
+		}
+		return raw, true
+	}
+	// A colon without "//" is host:port when the prefix looks like a host; otherwise it is a non-web scheme
+	// such as mailto: and must not be turned into https://mailto:….
+	if colon := strings.IndexByte(raw, ':'); colon > 0 {
+		prefix := raw[:colon]
+		if !looksLikeHostPrefix(prefix) && validSchemeToken(prefix) {
+			return "", false
+		}
+	}
+	candidate := "https://" + raw
+	u, err := url.Parse(candidate)
+	if err != nil || u.Hostname() == "" || u.User != nil || !validBareHost(u.Hostname()) {
+		return "", false
+	}
+	return candidate, true
+}
+
+func validSchemeToken(token string) bool {
+	if token == "" || len(token) > 32 {
+		return false
+	}
+	for i, r := range token {
+		switch {
+		case r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z':
+		case i > 0 && (r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func looksLikeHostPrefix(prefix string) bool {
+	return prefix == "localhost" || net.ParseIP(prefix) != nil || strings.Contains(prefix, ".")
+}
+
+func validBareHost(host string) bool {
+	if host == "localhost" || net.ParseIP(host) != nil {
+		return true
+	}
+	if host == "" || strings.Contains(host, "@") {
+		return false
+	}
+	host = strings.TrimSuffix(host, ".")
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' ||
+				unicode.IsLetter(r) || unicode.IsDigit(r) {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 // Receipt is the durable acknowledgement. Duplicate is true when this operation ID was already committed; ID and
@@ -403,4 +509,62 @@ func newPageOperationID() (string, error) {
 		return "", err
 	}
 	return "ui_" + hex.EncodeToString(raw[:]), nil
+}
+
+// captureIndexEntry is one index row a capture belongs to. The operations index stores the stable operation link;
+// every other index stores the capture itself. Both online writes and the offline legacy converter build their
+// batches from this single plan so keys, collections and sort keys can never drift.
+type captureIndexEntry struct {
+	Collection string
+	Key        string
+	SortKey    []byte
+	// Link marks the operation index, whose value is operationLink rather than the capture JSON.
+	Link bool
+}
+
+// captureIndexEntries returns every collection row for the capture's current state, in commit order. The main
+// captures row and the operations link always come first; the state indexes follow.
+func captureIndexEntries(capture Capture) []captureIndexEntry {
+	createdSort := captureSortKey(capture.CreatedAt)
+	entries := []captureIndexEntry{{
+		Collection: recordCollectionCaptures,
+		Key:        string(capture.ID),
+		SortKey:    createdSort,
+	}}
+	if capture.ClientOperationID != "" {
+		entries = append(entries, captureIndexEntry{
+			Collection: recordCollectionOperations,
+			Key:        string(capture.ClientOperationID),
+			SortKey:    createdSort,
+			Link:       true,
+		})
+	}
+	if activeStatus(capture.Status) {
+		entries = append(entries, captureIndexEntry{
+			Collection: recordCollectionActive,
+			Key:        string(capture.ID),
+			SortKey:    createdSort,
+		})
+	}
+	if needsSorting(capture) || needsNotice(capture) {
+		entries = append(entries, captureIndexEntry{
+			Collection: recordCollectionPending,
+			Key:        string(capture.ID),
+			SortKey:    createdSort,
+		})
+	}
+	if capture.Status == StatusFiled {
+		entries = append(entries, captureIndexEntry{
+			Collection: recordCollectionFiled,
+			Key:        string(capture.ID),
+			SortKey:    captureSortKey(capture.UpdatedAt),
+		})
+	}
+	return entries
+}
+
+// autoFileEnabled reports whether a sorted capture may continue into the knowledge base. nil keeps the released
+// market default (every sorted row files); an explicit false blocks a built-in manual row imported at handoff.
+func autoFileEnabled(classification Classification) bool {
+	return classification.AutoFile == nil || *classification.AutoFile
 }

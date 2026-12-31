@@ -23,7 +23,7 @@ const (
 const (
 	ModeAppliedNow     = "now"     // the agent runs in it already (shift+tab, or the next message of an assistant chat)
 	ModeAppliedQueued  = "queued"  // accepted but not effective; keep the original permission
-	ModeAppliedRestart = "restart" // a restart into it waits for the turn to end (node/mode_restart.go)
+	ModeAppliedRestart = "restart" // a restart into it waits for the turn to end (node/sessionexec/switchflow/restart.go)
 	ModeAppliedResume  = "resume"  // recorded on a stopped session to take effect on its next Resume (node/modes.go)
 )
 

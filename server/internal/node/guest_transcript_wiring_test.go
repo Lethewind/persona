@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 )
 
 // The table-driven classification parity (including the independent legacy
@@ -21,7 +21,7 @@ func TestGuestTranscriptPathNodeWiring(t *testing.T) {
 		filepath.Join(home, "MixedDisk"),
 		filepath.Join(home, ".persona", "guest", "custom"),
 	}
-	persona := ownPersonaWithHome(home, "", pass.files(), nodeassistant.W122GuestPathFold(), dataDirs...)
+	persona := ownPersonaWithHome(home, "", pass.files(), sessionassistant.GuestPathFold(), dataDirs...)
 	pass.persona = &persona
 	const uuid = "abcdef01-2345-6789-abcd-ef0123456789"
 	cases := []struct {
@@ -35,17 +35,21 @@ func TestGuestTranscriptPathNodeWiring(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			guest, meeting := guestTranscriptPath(tc.src, nodeassistant.W122GuestPathFold(), func() ownPersona {
-				return pass.ownPersona(n)
+			guest, meeting := sessionassistant.GuestTranscriptPath(tc.src, sessionassistant.GuestPathFold(), func() sessionassistant.ProjectMarkers {
+				return sessionassistant.ProjectMarkers{MeetingProjects: persona.meetingProjects, GuestProjects: persona.guestProjects}
 			})
-			if got := n.isGuestTranscriptPathIn(tc.src, pass); got != guest {
+			if got := n.guestPaths(pass).GuestTranscript(tc.src); got != guest {
 				t.Errorf("isGuestTranscriptPathIn(%q) = %t, core = %t", tc.src, got, guest)
 			}
-			if got := n.isMeetingRoomTranscriptPathIn(tc.src, pass); got != meeting {
+			if _, got := n.guestPaths(pass).Transcript(tc.src); got != meeting {
 				t.Errorf("isMeetingRoomTranscriptPathIn(%q) = %t, core = %t", tc.src, got, meeting)
 			}
 			// The nil-pass entry points build their own persona from the node.
-			if got := n.isGuestTranscriptPathIn(tc.src, nil); got != n.isGuestTranscriptPathIn(tc.src, nil) {
+			want, _ := sessionassistant.GuestTranscriptPath(tc.src, sessionassistant.GuestPathFold(), func() sessionassistant.ProjectMarkers {
+				own := (*listRound)(nil).ownPersona(n)
+				return sessionassistant.ProjectMarkers{MeetingProjects: own.meetingProjects, GuestProjects: own.guestProjects}
+			})
+			if got := n.guestPaths(nil).GuestTranscript(tc.src); got != want {
 				t.Errorf("isGuestTranscriptPath(%q) diverged from the nil-pass path", tc.src)
 			}
 		})

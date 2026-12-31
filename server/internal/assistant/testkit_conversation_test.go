@@ -6,6 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot/snapshottest"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,19 +30,6 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
-
-	"github.com/nwverse/persona/server/internal/assistant/convswitch"
-	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
-	"github.com/nwverse/persona/server/internal/assistant/livesnapshot/snapshottest"
-	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
-	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
-	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
-	"github.com/nwverse/persona/server/internal/conversationlog/logread"
-	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // Test helpers of the conversation tests that tests in other files also use. A testkit_*_test.go file
@@ -595,7 +595,7 @@ func askConversations(t *testing.T, s *Service, method, params string, out any) 
 func convCode(err error) string { return codeOf(err) }
 
 // conversationSwitchTestSettle waits until no sweep goroutine is advancing a conversation, so a test can change
-// logicalSwitchPrepareLimit without racing one.
+// logicalhistory.SwitchPrepareLimit without racing one.
 func conversationSwitchTestSettle(t *testing.T, s *Service) {
 	t.Helper()
 	waitFor(t, "segment sweeps to finish", func() bool {
@@ -982,7 +982,7 @@ func newConversationSwitchTestRigWithHub(t *testing.T, wrapHub func(Hub) Hub) *c
 		if p["launcher"] == "sub" || p["launcher"] == "claude" {
 			engine = "claude"
 		}
-		return segmentTarget{Registered: true, Engine: engine, SupervisionPolicy: true, Prepare: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: engine, SupervisionPolicy: true, Prepare: true}, nil
 	})
 	f.answerNode("assistant.segment.prepare", func(_ string, raw json.RawMessage) (any, error) {
 		var p map[string]any
@@ -1129,7 +1129,7 @@ func conversationSwitchTestDrive(t *testing.T, s *Service, id string, outcomes m
 		}
 	}()
 	waitFor(t, "conversation batch "+id+" to reach "+fmt.Sprint(outcomes), func() bool {
-		s.logicalSweep(context.Background())
+		s.logicalHistory().LogicalSweep(context.Background())
 		report = conversationSwitchTestStatus(t, s, id)
 		for conversation, want := range outcomes {
 			if conversationSwitchTestItemFor(t, report, conversation).Outcome != want {
@@ -1152,7 +1152,7 @@ func conversationSwitchTestPreparations(r *conversationSwitchTestRig) []map[stri
 
 func conversationSwitchTestPreparationFor(t *testing.T, r *conversationSwitchTestRig, item conversationSwitchTestItem) map[string]any {
 	t.Helper()
-	operation := logicalNodeOperation(&db.LogicalConversation{MachineID: item.Machine, SessionID: item.ConversationID}, item.OperationID)
+	operation := logicalhistory.LogicalNodeOperation(&db.LogicalConversation{MachineID: item.Machine, SessionID: item.ConversationID}, item.OperationID)
 	var found []map[string]any
 	for _, p := range conversationSwitchTestPreparations(r) {
 		if p["operation_id"] == operation {

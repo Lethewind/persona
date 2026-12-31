@@ -314,6 +314,17 @@ func PlatformOS(m *proto.Machine) string {
 	return strings.ToLower(strings.TrimSpace(m.OS))
 }
 
+// MachineOSFromDevices resolves the normalized lowercase OS name for machineID from a fleet resource source.
+func MachineOSFromDevices(devs interface {
+	MachineResources(string) (*proto.Machine, *proto.MetricSample, *bool)
+}, machineID string) string {
+	if devs == nil || machineID == "" {
+		return ""
+	}
+	m, _, _ := devs.MachineResources(machineID)
+	return PlatformOS(m)
+}
+
 // PlatformArch returns the normalized lowercase architecture reported for machine m.
 func PlatformArch(m *proto.Machine) string {
 	if m == nil {

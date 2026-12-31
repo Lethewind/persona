@@ -258,8 +258,9 @@ func TestAgyClearedSurvivesRestartingAndPartialRefreshThenEvictsOnShellQuit(t *t
 	}
 
 	// While session.clear is restarting the pane, an empty host snapshot must NOT evict the cleared conversation.
-	if !n.switches().begin(agyTestRow, proto.Session{SessionID: agyTestRow, Agent: agyAgent, PaneID: agyTestPane}) {
-		t.Fatal("switches().begin failed")
+	release, ok := n.switching().Occupy(agyTestRow, proto.Session{SessionID: agyTestRow, Agent: agyAgent, PaneID: agyTestPane})
+	if !ok {
+		t.Fatal("the row could not be occupied")
 	}
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	listSessions(t, n)
@@ -267,7 +268,7 @@ func TestAgyClearedSurvivesRestartingAndPartialRefreshThenEvictsOnShellQuit(t *t
 	if !stillCleared {
 		t.Fatal("empty snapshot during restarting session.clear prematurely evicted the cleared conversation")
 	}
-	n.switches().end(agyTestRow)
+	release()
 
 	// Once the user quits agy back to a bare shell (not restarting, herdr answered with no agy row),
 	// the cleared conversation is evicted so a manual `agy --conversation <old>` in the same pane works again.

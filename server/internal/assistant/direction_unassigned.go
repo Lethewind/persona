@@ -19,7 +19,7 @@ func (s *Service) directionUnassignedTodos(ctx context.Context, lead string) str
 		return ""
 	}
 	all := s.treeTodos()
-	owners := s.directionOwners(all)
+	owners := s.directionOwners(all, true)
 	cfg := s.settings(ctx)
 	owners.effectiveDirs = owners.resolveEffectiveDirections(all, s.todoDirectionLabels(ctx, cfg))
 	l := s.lang(ctx)

@@ -217,12 +217,13 @@ func (b cloneBook) cached(id string) *assistantwire.RolePipeline {
 }
 
 func (b cloneBook) cachedMany(ids []string) (map[string]*assistantwire.RolePipeline, []string) {
-	loaded := make(map[string]*assistantwire.RolePipeline, len(ids))
+	loaded, seen := make(map[string]*assistantwire.RolePipeline, len(ids)), map[string]bool{}
 	var missing []string
 	for _, id := range ids {
-		if _, seen := loaded[id]; seen {
+		if seen[id] {
 			continue
 		}
+		seen[id] = true
 		if p := b[id]; p != nil {
 			loaded[id] = Clone(p)
 		} else {
@@ -333,6 +334,23 @@ func TestBookReadsMatchCloneBook(t *testing.T) {
 	}
 	if outstandingSeen == 0 || quietSeen == 0 {
 		t.Fatalf("the documents do not cover both sides of Outstanding: %d outstanding, %d not", outstandingSeen, quietSeen)
+	}
+}
+
+// A cold document reads as Clone gives it, whatever its loader and earlier readers did to theirs.
+func TestBookColdReadsMatchClone(t *testing.T) {
+	for seed := range int64(20) {
+		p := docFiller{t, rand.New(rand.NewSource(seed)), true}.doc()
+		book, want := &Book{}, Clone(p)
+		book.SetColdCached(0, "cold", p)
+		scribble(reflect.ValueOf(p))
+		for range 2 {
+			loaded, missing := book.CachedMany([]string{"cold"})
+			if len(missing) != 0 || !reflect.DeepEqual(loaded["cold"], want) {
+				t.Fatalf("seed %d: CachedMany = %+v, %v, want %+v", seed, loaded["cold"], missing, want)
+			}
+			scribble(reflect.ValueOf(loaded["cold"]))
+		}
 	}
 }
 

@@ -86,7 +86,7 @@ func TestSortingAsksTheModelWithTheNoteAsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !got.Tagged || got.Title != "A placeholder title" || got.Action != "research" || !got.Deep ||
-		len(got.Categories) != 1 || got.Categories[0].Name != "finance" || got.Track != "" || got.AutoFile {
+		len(got.Categories) != 1 || got.Categories[0].Name != "finance" || got.Track != "" || got.AutoFile != nil {
 		t.Fatalf("classification = %+v", got)
 	}
 	call := model.calls[0]
@@ -361,7 +361,8 @@ func TestRoutineFactsFollowTheBriefingRules(t *testing.T) {
 		if len(result.Facts) != 2 || result.Facts[0] != words.count("brief_waiting", 1) || result.Facts[1] != words.count("brief_count", 1) {
 			t.Fatalf("%s: facts = %q", language, result.Facts)
 		}
-		if len(result.Sections) != 1 || strings.Count(result.Sections[0].Body, "\n") != briefRowsMost ||
+		if len(result.Sections) != 1 || strings.Count(result.Sections[0].Body, "\n") != briefRowsMost+1 ||
+			!strings.HasPrefix(result.Sections[0].Body, words.text("brief_window")+"\n") ||
 			!strings.Contains(result.Sections[0].Body, words.count("brief_more", 2)) {
 			t.Fatalf("%s: sections = %+v", language, result.Sections)
 		}

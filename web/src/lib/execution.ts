@@ -208,6 +208,8 @@ export interface ChannelConfig {
   has_headers?: boolean;
   auth?: string;
   proxy?: string;
+  /** True when proxy is a host-only mask of a credentialed historical value. */
+  proxy_masked?: boolean;
   no_proxy?: string;
   share?: string;
   scope_machines?: string[];
@@ -420,12 +422,15 @@ export const checkExecutionHealth = (params?: { machine?: string; channel?: stri
 
 export const executionChannels = () => api<ChannelCatalogView>("/execution/channels");
 
+/** Hub hello feature for proxy_changed preservation of historical credentialed proxies. */
+export const CHANNEL_PROXY_PRESERVE_FEATURE = "channel_proxy_preserve_v1";
+
 /** PUT /execution/channels/{name}; `revision`: the catalog's revision the change was made on (409 when it moved). */
-export const saveExecutionChannel = (config: ChannelConfig, revision?: number) => {
+export const saveExecutionChannel = (config: ChannelConfig, revision?: number, proxyTouched = false, existing = true) => {
   clearExecutionCatalogCache();
   return api<{ ok: boolean; revision: number; channel?: ChannelConfig }>(`/execution/channels/${enc(config.name)}`, {
     method: "PUT",
-    json: { ...writableChannel(config), ...(revision !== undefined ? { revision } : {}) },
+    json: { ...writableChannel(config, proxyTouched, existing), ...(revision !== undefined ? { revision } : {}) },
   });
 };
 
@@ -493,11 +498,18 @@ export const sameSpec = (a: ExecutionSpec, b: ExecutionSpec) => JSON.stringify(c
 
 /** What a PUT writes: never the read-only fields (has_key, has_headers, rev, updated); empty secrets are left out so the
  *  hub keeps the stored ones. */
-export function writableChannel(c: ChannelConfig): ChannelConfig {
+export function writableChannel(c: ChannelConfig, proxyTouched = false, existing = true): ChannelConfig {
   const { name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, runtime_settings, api_key, api_key_reference, headers } = c;
+  // A historical credentialed proxy is masked to host-only in the view. Send proxy only when the user edits it;
+  // omitting it preserves the stored credentials for unrelated edits. An explicit empty string clears it.
+  // Existing channels always send the view's proxy so N-1 hubs do not clear a normal stored value by omission.
+  // When a proxy value is present, proxy_changed tells new hubs whether it is a real edit or an unchanged view.
+  // If proxy is absent, omit this flag too: channel full PUT uses its absence to preserve N-1 Android clears.
+  // New channels send proxy only when the wizard supplied a value.
+  const sendProxy = existing ? proxy !== undefined : proxy !== undefined && proxy !== "";
   // runtime_settings is sent only when it names a change (lib/channel-runtime.ts runtimeSettingsPatch): left out, the hub keeps them
   const settings = runtime_settings?.length ? runtime_settings.map(({ alias: _alias, ...rest }) => rest) : undefined;
-  const rest = Object.fromEntries(Object.entries({ name, display_name, base_url, auth, proxy, no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, runtime_settings: settings }).filter(([, value]) => value !== undefined));
+  const rest = Object.fromEntries(Object.entries({ name, display_name, base_url, auth, ...(sendProxy ? { proxy, ...(proxy !== undefined ? { proxy_changed: proxyTouched } : {}) } : {}), no_proxy, share, scope_machines, delivery, endpoints, models, model_policy, quota, replace_launchers, runtime_settings: settings }).filter(([, value]) => value !== undefined));
   const keyField = api_key_reference?.trim()
     ? { api_key_reference: api_key_reference.trim() }
     : api_key?.trim()

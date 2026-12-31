@@ -1,5 +1,7 @@
 {
   "title": "Disconnect this browser?",
   "body": "Signs this browser out and revokes its access on the Persona server. You'll need to pair again to use Persona here.",
+  "title_app": "Disconnect this app?",
+  "body_app": "Signs this app out and revokes its access on the Persona server. You'll need to pair again to use Persona here.",
   "confirm": "Disconnect"
 }

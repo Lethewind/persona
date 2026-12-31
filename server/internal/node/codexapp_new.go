@@ -159,7 +159,12 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 		return nil, refusal("desktop_scope_unavailable", "Desktop sessions are unavailable in a scoped node.", nil)
 	}
 	home := n.codexHome()
-	projectID, err := parseCodexDesktopProjectID(home, p.DesktopProjectID)
+	projectID, err := codexdesktop.ParseProjectID(home, p.DesktopProjectID,
+		func(h string) string { return canonicalCodexHome(h, "") },
+		func(h, id string) string { return codexDesktopProjectID(h, id) },
+		func(h string) (codexdesktop.ProjectSnapshot, error) {
+			return codexDesktopProjectSnapshot(h)
+		})
 	if err != nil {
 		return nil, err
 	}

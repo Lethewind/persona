@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
+	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -105,7 +106,7 @@ func TestInboxRetryDeliversPendingNotes(t *testing.T) {
 	h.f.failSend = errors.New("delivery refused")
 	h.f.mu.Unlock()
 	h.Service.deliverPending(ctx)
-	failedAt := now.Add(agentTimeout(cfg) + time.Second)
+	failedAt := now.Add(inboxreconcile.AgentTimeout(cfg.TimeoutMinutes) + time.Second)
 	h.Service.sweepInboxAgents(ctx, cfg, failedAt)
 	// A source read can join the deferred queue after handling has failed.
 	h.Service.inbox.Hold()

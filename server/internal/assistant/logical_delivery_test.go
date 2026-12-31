@@ -5,17 +5,17 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"strings"
-	"testing"
-	"time"
-
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"strings"
+	"testing"
+	"time"
 )
 
 type historicalReceiptStore struct {
@@ -184,7 +184,7 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 		f.answerNode(DeviceSessionSend, capture)
 		// The owner's send names its launcher; the adopted segment has none, so the node is asked what it runs.
 		f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-			return segmentTarget{Registered: true, Engine: "claude", Prepare: true, SupervisionPolicy: true}, nil
+			return devicewire.SegmentTarget{Registered: true, Engine: "claude", Prepare: true, SupervisionPolicy: true}, nil
 		})
 		// The two loopbacks call the Service again, so they run without the fake's lock (answerNodeLoopback, #24233).
 		f.answerNodeLoopback(assistantwire.DeviceAssistantAnswerAgain, func(_ string, raw json.RawMessage) (any, error) {
@@ -308,7 +308,7 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 			gotPolicy, _ = p["supervision_instructions"].(string)
 			return map[string]any{"ok": true}, nodeErr
 		})
-		if err := s.drainLogicalInput(ctx, d, c); err == nil {
+		if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err == nil {
 			t.Fatal("expected busy drain refusal")
 		}
 		if !strings.Contains(gotPolicy, "Notes v2") || notesEffect(s) != v1 {
@@ -316,7 +316,7 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 		}
 		nodeErr = nil
 		c, _ = d.LogicalConversation(ctx, "server", "side-chat")
-		if err := s.drainLogicalInput(ctx, d, c); err != nil {
+		if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil {
 			t.Fatal(err)
 		}
 		if !strings.Contains(gotPolicy, "Notes v2") || !strings.Contains(notesEffect(s), "Notes v2") {
@@ -332,7 +332,7 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 			if err := d2.AdoptConversation(ctx, "server", "side-chat", "one", "claude", "h1"); err != nil {
 				t.Fatal(err)
 			}
-			req, _ := json.Marshal(logicalSwitchRequest{OperationID: "op-prep", ExpectedEpoch: 1, MachineID: "server", Launcher: "pi", Model: "target-model", Effort: "medium"})
+			req, _ := json.Marshal(convswitch.LogicalSwitchRequest{OperationID: "op-prep", ExpectedEpoch: 1, MachineID: "server", Launcher: "pi", Model: "target-model", Effort: "medium"})
 			if err := d2.BeginConversationSwitch(ctx, "server", "side-chat", db.ConversationSwitch{OperationID: "op-prep", ExpectedEpoch: 1, SourceSegment: "one", Request: req}); err != nil {
 				t.Fatal(err)
 			}
@@ -369,7 +369,7 @@ func TestLogicalNotesCarryDirectLoopbackQueueAndDrain(t *testing.T) {
 		if err := d2.EnqueueConversationInput(ctx, "server", "side-chat", "prep-1", c2.Epoch, json.RawMessage(`{"method":"session.send","params":{"session_id":"side-chat","text":"go"}}`)); err != nil {
 			t.Fatal(err)
 		}
-		if err := s2.drainLogicalInput(ctx, d2, c2); err != nil {
+		if err := s2.logicalHistory().DrainLogicalInput(ctx, d2, c2); err != nil {
 			t.Fatal(err)
 		}
 		if *seenDrain != "PREPARED-LEAD-POLICY" || notesEffect(s2) != "base-v1" {

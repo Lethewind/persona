@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
-	"testing"
-
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
@@ -14,6 +11,8 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"slices"
+	"testing"
 )
 
 type subagentDevices struct {
@@ -45,8 +44,9 @@ func (h subagentHost) LogicalConversation(_ context.Context, _ ports.LogicalConv
 	return nil, nil
 }
 
-type subagentWritePort struct {
-	WritePort
+type subagentServices struct {
+	DeviceServices
+	HistoryFeedServices
 	devs    ports.Devices
 	missing map[string]bool // subagents a node does not have
 	calls   *[]string
@@ -54,10 +54,10 @@ type subagentWritePort struct {
 	replay  map[string]any
 }
 
-func (w *subagentWritePort) DeviceLayer() ports.Devices                    { return w.devs }
-func (w *subagentWritePort) PhysicalSameMachine(a, b string) bool          { return a == b }
-func (w *subagentWritePort) HistorySignal(string, string, json.RawMessage) {}
-func (w *subagentWritePort) LogicalCall(_ context.Context, _, method string, raw json.RawMessage) (json.RawMessage, bool, error) {
+func (w *subagentServices) DeviceLayer() ports.Devices                    { return w.devs }
+func (w *subagentServices) PhysicalSameMachine(a, b string) bool          { return a == b }
+func (w *subagentServices) HistorySignal(string, string, json.RawMessage) {}
+func (w *subagentServices) LogicalCall(_ context.Context, _, method string, raw json.RawMessage) (json.RawMessage, bool, error) {
 	var p struct {
 		SessionID string `json:"session_id"`
 	}
@@ -65,7 +65,7 @@ func (w *subagentWritePort) LogicalCall(_ context.Context, _, method string, raw
 	*w.calls = append(*w.calls, "port "+method+" "+p.SessionID)
 	return nil, true, nil
 }
-func (w *subagentWritePort) NodeEvent(_, _ string, raw json.RawMessage) bool {
+func (w *subagentServices) NodeEvent(_, _ string, raw json.RawMessage) bool {
 	var p struct {
 		SessionID string `json:"session_id"`
 		History   string `json:"history"`
@@ -75,7 +75,7 @@ func (w *subagentWritePort) NodeEvent(_, _ string, raw json.RawMessage) bool {
 	return false
 }
 
-func (w *subagentWritePort) PhysicalCall(_ context.Context, _ PhysicalBasis, _ int64, _ *HeldLease, _, method string, params any) (json.RawMessage, error) {
+func (w *subagentServices) PhysicalCall(_ context.Context, _ PhysicalBasis, _ int64, _ *HeldLease, _, method string, params any) (json.RawMessage, error) {
 	p := params.(map[string]any)
 	id := p["session_id"].(string)
 	*w.calls = append(*w.calls, method+" "+id)
@@ -90,7 +90,7 @@ func (w *subagentWritePort) PhysicalCall(_ context.Context, _ PhysicalBasis, _ i
 
 // subagentFixture is a conversation switched from Claude (first) to another agent (second) and back (third), each
 // Claude segment with its own subagents, and one abandoned segment.
-func subagentFixture(t *testing.T) (*Component, *logicalDevices, *subagentWritePort, *db.LogicalConversation) {
+func subagentFixture(t *testing.T) (*Component, *logicalDevices, *subagentServices, *db.LogicalConversation) {
 	t.Helper()
 	seg := func(id string, ordinal int, session, state string) logwire.Segment {
 		return logwire.Segment{ID: id, Ordinal: ordinal, MachineID: "m", SessionID: session, State: state}
@@ -116,8 +116,8 @@ func subagentFixture(t *testing.T) (*Component, *logicalDevices, *subagentWriteP
 		*platformtest.MemStore
 		ports.LogicalConversationStore
 	}{base.MemStore(), nil})
-	w := &subagentWritePort{calls: calls, missing: map[string]bool{"third@old": true, "second@old": true, "third@gone": true, "second@gone": true, "first@gone": true}}
-	c := New(subagentHost{fakeHost{base}, conv}, w)
+	w := &subagentServices{calls: calls, missing: map[string]bool{"third@old": true, "second@old": true, "third@gone": true, "second@gone": true, "first@gone": true}}
+	c := New(subagentHost{fakeHost{base}, conv}, WithDeviceServices(w), WithHistoryFeedServices(w))
 	ld := NewLogicalDevices(devs, c)
 	w.devs = ld
 	return c, ld, w, conv

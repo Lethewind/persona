@@ -163,18 +163,18 @@ import PersonaWire
     /// A page after the first is as old as the first: the hub froze them together.
     @Test func aLaterPageOpensNothingThatWasShutSinceTheFirst() async throws {
         let blocks = store(), side = [try session("side", bot: ["id": "b-1", "name": "Helper"])]
-        let old = blocks.ask(page: nil)
+        let old = blocks.ask(page: nil, of: .sessions(""))
         blocks.hear(page: [], next: "old-2", group: "", asked: old)
         blocks.refuse(.chat(chat("side")))
         for cursor in ["old-2", "unknown"] {
-            blocks.hear(page: side, next: "old-3", group: "", asked: blocks.ask(page: cursor))
+            blocks.hear(page: side, next: "old-3", group: "", asked: blocks.ask(page: cursor, of: .sessions("")))
             #expect(blocks.shuts(chat: chat("side")), "\(cursor)")
         }
-        blocks.hear(page: side, next: nil, group: "", asked: blocks.ask(page: "old-3"))
+        blocks.hear(page: side, next: nil, group: "", asked: blocks.ask(page: "old-3", of: .sessions("")))
         #expect(blocks.shuts(chat: chat("side")))
-        blocks.hear(page: [], next: "new-2", group: "", asked: blocks.ask(page: nil))
+        blocks.hear(page: [], next: "new-2", group: "", asked: blocks.ask(page: nil, of: .sessions("")))
         #expect(blocks.shuts(chat: chat("side"))) // not on it, which says nothing
-        blocks.hear(page: side, next: nil, group: "", asked: blocks.ask(page: "new-2"))
+        blocks.hear(page: side, next: nil, group: "", asked: blocks.ask(page: "new-2", of: .sessions("")))
         #expect(!blocks.shuts(chat: chat("side")))
     }
 
@@ -312,6 +312,166 @@ import PersonaWire
         let defaults = try #require(UserDefaults(suiteName: folder.lastPathComponent))
         await PersonalAgentListModel().load(api, query: SessionListQuery(provider: "bot"), prefs: PersonalAgentPrefsStore(defaults: defaults))
         #expect(blocks.shuts(chat: chat("home")))
+    }
+
+    // MARK: The Bots list as its readers get it
+
+    /// A hub's list of Bots rows, one row a page: the first page freezes the list, or what changed `since`, for the pages after it,
+    /// and every other answer is as of now. Without a page size it gives all rows at once.
+    private final class ListHub {
+        private(set) var rows: [(id: String, json: [String: Any], revision: Int)] = []
+        private var revision = 0
+        private var frozen: [String: (rows: [[String: Any]], revision: Int)] = [:]
+        /// Runs before the answer is given: what else comes while it is on its way.
+        var meanwhile: () -> Void = {}
+
+        func set(_ id: String, _ bot: [String: Any]) {
+            revision += 1
+            let json: [String: Any] = ["id": id, "source": "bot_orca-example", "provider": "bot", "sessionKey": id, "title": "Helper", "canSend": bot["blocked"] == nil,
+                                       "unreadCount": 0, "rankTimeMs": 1, "bot": ["machineId": "m1", "status": "idle"].merging(bot) { _, given in given }]
+            if let i = rows.firstIndex(where: { $0.id == id }) { rows[i] = (id, json, revision) } else { rows.append((id, json, revision)) }
+        }
+
+        func answer(_ request: LocalRequest) throws -> Data {
+            let query = request.query, answer: [String: Any]
+            if request.path != "/api/v1/agents/sessions" {
+                guard let row = rows.first(where: { APIClient.agentPath($0.id) == request.path }) else { throw APIError(status: 404, message: "x") }
+                answer = ["session": row.json]
+            } else if query["limit"] == nil {
+                answer = ["sessions": rows.map(\.json)]
+            } else {
+                let at = query["cursor"]?.split(separator: "/").compactMap { Int($0) } ?? [frozen.count, 0]
+                if query["cursor"] == nil { frozen["\(at[0])"] = (rows.filter { $0.revision > Int(query["since"] ?? "") ?? 0 }.map(\.json), revision) }
+                guard at.count == 2, let list = frozen["\(at[0])"] else { throw APIError(status: 409, message: "x") }
+                let more = at[1] + 1 < list.rows.count
+                var page: [String: Any] = ["sessions": list.rows.dropFirst(at[1]).prefix(1).map(\.self), "remove": [], "has_more": more, "revision": "\(list.revision)", "total": rows.count]
+                if more { page["next_cursor"] = "\(at[0])/\(at[1] + 1)" }
+                answer = page
+            }
+            let data = try JSONSerialization.data(withJSONObject: answer)
+            meanwhile()
+            return data
+        }
+    }
+
+    private func api(_ hub: ListHub, _ blocks: BotBlocks, group: String = "") -> APIClient {
+        var api = APIClient(config: ServerConfig(url: URL(string: "http://127.0.0.1:9")!, token: "t"))
+        (api.bots, api.group) = (blocks, group)
+        api.transport = { @MainActor in try hub.answer($0) }
+        return api
+    }
+
+    private static let helper = "bot_orca-example:one", other = "bot_orca-example:other"
+
+    /// The app with the bot's chats known and a hub that lists another bot first, so the bot itself is on the second page.
+    private func listed(_ blocked: Bool) throws -> (BotBlocks, ListHub) {
+        let blocks = store(), hub = ListHub()
+        try helpers(blocks, "home", "side")
+        hub.set(Self.other, ["botId": "b-2", "sessionId": "other"])
+        hub.set(Self.helper, blocked ? ["botId": "b-1", "blocked": true] : ["botId": "b-1", "sessionId": "home"])
+        return (blocks, hub)
+    }
+
+    /// The user scrolls on in a list from before the block, or reads the rest of what changed before it. The page still has the row
+    /// without the block, and says nothing of now: nothing opens, and nothing is told as lifted, by which cards are read anew.
+    @Test(arguments: [false, true]) func aLaterPageFromBeforeTheBlockLiftsNothing(ofChanges: Bool) async throws {
+        let (blocks, hub) = try listed(false), api = api(hub, blocks), all = SessionListQuery(), since = ofChanges ? "0" : nil
+        let first = try await api.personalAgentListPage(all, since: since)
+        hub.set(Self.helper, ["botId": "b-1", "blocked": true])
+        try await api.personalAgentRow(BotRowID(rawValue: Self.helper))
+        let shut = blocks.subjects
+        #expect(blocks.bots == [try bot()] && shut.contains(.chat(chat("side"))))
+
+        var changes: [BotBlocks.Change] = []
+        blocks.changed = { changes.append($0) }
+        let next = try await api.personalAgentListPage(all, cursor: try #require(first.nextCursor), since: since)
+        #expect(next.sessions.map(\.id) == [Self.helper] && next.sessions.first?.bot?.blocked != true) // as the hub froze it
+        #expect(blocks.bots == [try bot()] && blocks.subjects == shut)
+        #expect(changes.isEmpty)
+
+        // Read anew after the block, the same list opens it.
+        hub.set(Self.helper, ["botId": "b-1", "sessionId": "home"])
+        let anew = try await api.personalAgentListPage(all)
+        #expect(blocks.bots == [try bot()]) // it is not on the first page, which says nothing
+        _ = try await api.personalAgentListPage(all, cursor: try #require(anew.nextCursor))
+        #expect(blocks.bots.isEmpty && changes.contains(where: \.lifted))
+    }
+
+    /// The other way round: a list from the time of the block shuts nothing once that is over.
+    @Test(arguments: [false, true]) func aLaterPageFromTheTimeOfTheBlockShutsNothingAfterIt(ofChanges: Bool) async throws {
+        let (blocks, hub) = try listed(true), api = api(hub, blocks), all = SessionListQuery(), since = ofChanges ? "0" : nil
+        try await api.personalAgentRow(BotRowID(rawValue: Self.helper))
+        let first = try await api.personalAgentListPage(all, since: since)
+        #expect(blocks.bots == [try bot()])
+        world.lists = [chat("home"), chat("side")]
+        hub.set(Self.helper, ["botId": "b-1", "sessionId": "home"])
+        try await api.personalAgentRow(BotRowID(rawValue: Self.helper))
+        #expect(blocks.subjects.isEmpty)
+        _ = try await api.personalAgentListPage(all, cursor: try #require(first.nextCursor), since: since)
+        #expect(blocks.subjects.isEmpty)
+    }
+
+    /// Searched, pinned, sorted or filtered here, the view reads every row at once (`AgentListLoadingPolicy`). What they say of a
+    /// block counts as on a page: heard as it comes, for this hub alone, and old once something newer was said.
+    @Test func theWholeListIsHeardLikeAPage() async throws {
+        let (blocks, hub) = try listed(true), api = api(hub, blocks), whole = SessionListQuery(legacy: true)
+        blocks.hear(sessions: [try session("home", bot: ["id": "b-1", "name": "Helper"], group: "work")], group: "work")
+        _ = try await api.personalAgentListPage(whole)
+        #expect(blocks.bots == [try bot()])
+        for id in ["home", "side"] { #expect(blocks.shuts(chat: chat(id)) && !blocks.shuts(chat: chat(id, group: "work"))) }
+        #expect(blocks.shuts(row: Self.helper, group: "") && !blocks.shuts(row: Self.other, group: ""))
+        #expect(!blocks.shuts(chat: chat("other")) && !blocks.shuts(row: Self.helper, group: "work"))
+
+        world.lists = [chat("home"), chat("side")]
+        hub.set(Self.helper, ["botId": "b-1", "sessionId": "home"])
+        _ = try await api.personalAgentListPage(whole)
+        #expect(blocks.subjects.isEmpty)
+
+        // Blocked while the whole list was on its way: that one left before.
+        let word = try row(bot: ["botId": "b-1", "blocked": true])
+        hub.meanwhile = { self.hear(word, by: blocks) }
+        _ = try await api.personalAgentListPage(whole)
+        #expect(blocks.bots == [try bot()] && blocks.shuts(chat: chat("side")))
+        hub.meanwhile = {}
+
+        // The bot of the same id on another computer is another one, and a chat shut for its own is not the bot's to open.
+        hub.set(Self.other, ["botId": "b-1", "machineId": "m2", "sessionId": "far"])
+        blocks.refuse(.chat(chat("side")))
+        _ = try await api.personalAgentListPage(whole)
+        #expect(blocks.subjects == [.chat(chat("side"))])
+        hub.set(Self.other, ["botId": "b-1", "machineId": "m2", "blocked": true])
+        _ = try await api.personalAgentListPage(whole)
+        #expect(blocks.bots == [try bot(on: "m2")] && !blocks.shuts(chat: chat("home")))
+    }
+
+    /// Two hubs, and two lists of one hub, can give the same cursor. A page is as old as its own list, and one of no known age
+    /// opens nothing that was kept from the last run.
+    @Test func aCursorIsItsOwnListsAlone() async throws {
+        let blocks = store(), open = BotWord(try row(bot: ["botId": "b-1", "sessionId": "home"]), group: ""), shut = BotWord(try row(bot: ["botId": "b-1", "blocked": true]), group: "")
+        blocks.hear(rows: [], next: "next", group: "", asked: blocks.ask(page: nil, of: .rows("")))
+        blocks.hear([shut], group: "", asked: blocks.ask())
+        blocks.hear(rows: [], next: "next", group: "work", asked: blocks.ask(page: nil, of: .rows("work")))
+        blocks.hear(page: [], next: "next", group: "", asked: blocks.ask(page: nil, of: .sessions("")))
+        blocks.hear(rows: [open], next: nil, group: "", asked: blocks.ask(page: "next", of: .rows("")))
+        #expect(blocks.bots == [try bot()])
+        await CacheWrites.drain()
+
+        let again = store()
+        again.restore()
+        #expect(again.bots == [try bot()])
+        again.hear(rows: [open], next: "third", group: "", asked: again.ask(page: "lost", of: .rows("")))
+        again.hear(rows: [open], next: nil, group: "", asked: again.ask(page: "third", of: .rows(""))) // nor what follows it
+        #expect(again.bots == [try bot()])
+        again.hear(rows: [open], next: nil, group: "", asked: again.ask(page: nil, of: .rows("")))
+        #expect(again.bots.isEmpty)
+
+        // Lists come and go; those read last are still known. A block that a page of no known age tells of is believed.
+        let fresh = store()
+        for i in 0 ..< 40 { fresh.hear(rows: [], next: "list-\(i)", group: "", asked: fresh.ask(page: nil, of: .rows(""))) }
+        #expect(fresh.ask(page: "list-39", of: .rows("")) == 40 && fresh.ask(page: "list-9", of: .rows("")) == 10)
+        #expect(fresh.ask(page: "list-0", of: .rows("")) == 0)
+        fresh.hear(rows: [shut], next: nil, group: "", asked: 0)
+        #expect(fresh.bots == [try bot()])
     }
 
     // MARK: A row registered by hand

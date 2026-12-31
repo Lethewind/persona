@@ -15,14 +15,6 @@ import (
 
 const codexAssistantRetry = 5 * time.Second
 
-var errAssistantDirectoryUnverified = errors.New("the current manager cannot verify the assistant directory")
-
-type codexAssistantMiss struct {
-	source  codexSource
-	manager *string
-	until   time.Time
-}
-
 func (n *Node) resolvedCodexAssistantDir(id, storedCwd string, pass *codexRound) string {
 	if storedCwd != "" {
 		if n.ownedCodexAssistantDir(storedCwd, n.assistantManagerID.Load(), pass.rolloutFacts().files()) != "" {
@@ -47,9 +39,9 @@ func (n *Node) resolvedCodexAssistantDir(id, storedCwd string, pass *codexRound)
 	source, _ := n.codexSource(id)
 	registry := n.codices
 	registry.mu.Lock()
-	miss, cached := registry.assistantMisses.get(id)
+	miss, cached := registry.assistantMisses.Get(id)
 	registry.mu.Unlock()
-	if cached && miss.source == source && miss.manager == manager && time.Now().Before(miss.until) {
+	if cached && miss.Source() == codexhome.NewAssistantSource(source.home, source.thread, source.path) && miss.Manager() == manager && time.Now().Before(miss.Until()) {
 		return ""
 	}
 
@@ -58,7 +50,7 @@ func (n *Node) resolvedCodexAssistantDir(id, storedCwd string, pass *codexRound)
 	if cwd == "" {
 		if !pass.rolloutFacts().homeUnavailable(rollout.home) && (rollout.home != "" || pass == nil || len(pass.rollouts.unavailableHomes) == 0) {
 			registry.mu.Lock()
-			registry.assistantMisses.put(id, codexAssistantMiss{source, manager, time.Now().Add(codexAssistantRetry)})
+			registry.assistantMisses.Put(id, codexhome.NewAssistantMiss(codexhome.NewAssistantSource(source.home, source.thread, source.path), manager, time.Now().Add(codexAssistantRetry)))
 			registry.mu.Unlock()
 		}
 		return ""
@@ -69,17 +61,19 @@ func (n *Node) resolvedCodexAssistantDir(id, storedCwd string, pass *codexRound)
 	return n.state.ReuseCodexDirectory(id, cwd, current.CreationID(), current.Incarnation(), current.TodoCreationID(), manager, n.assistantManagerID.Load)
 }
 
+func (n *Node) assistantDirScope() codexhome.AssistantDirScope {
+	if n.sessionScope != nil {
+		return codexhome.NewAssistantDirScope(n.home, n.dir, n.sessionScope.dir, true)
+	}
+	return codexhome.NewAssistantDirScope(n.home, n.dir, "", false)
+}
+
+func assistantDirResolver(pass *listFS) func(string) string {
+	return func(p string) string { return nodeassistant.ScopePathIn(p, pass.evalSymlinks) }
+}
+
 func (n *Node) checkAssistantDir(cwd string, manager *string) error {
-	cwd = stripWinExtendedPath(cwd)
-	if !filepath.IsAbs(cwd) || manager != nil && *manager == "" {
-		return errAssistantDirectoryUnverified
-	}
-	real := sessionScopePathIn(cwd, nil)
-	if !n.sessionScopeAllows(real) ||
-		(identity.IsAssistantDir(cwd) || identity.IsAssistantDir(real)) && n.ownedCodexAssistantDir(cwd, manager, nil) == "" {
-		return errAssistantDirectoryUnverified
-	}
-	return nil
+	return codexhome.CheckAssistantDir(cwd, manager, n.assistantDirScope(), assistantDirResolver(nil))
 }
 
 func (n *Node) checkLiveAssistantDir(ref nodeassistant.Ref) error {
@@ -89,9 +83,9 @@ func (n *Node) checkLiveAssistantDir(ref nodeassistant.Ref) error {
 	}
 	manager := n.assistantManagerID.Load()
 	if manager != nil && *manager == "" {
-		return errAssistantDirectoryUnverified
+		return codexhome.ErrAssistantDirectoryUnverified
 	}
-	if idn.Agent == "codex" || manager != nil && identity.IsAssistantDir(idn.Cwd) {
+	if codexhome.IsCodexAssistantAgent(idn.Agent) || manager != nil && identity.IsAssistantDir(idn.Cwd) {
 		return n.checkAssistantDir(idn.Cwd, manager)
 	}
 	return nil
@@ -185,43 +179,7 @@ func (n *Node) verifiedCodexAssistantDir(id string, src codexSource, manager *st
 }
 
 func (n *Node) ownedCodexAssistantDir(cwd string, manager *string, pass *listFS) string {
-	cwd = stripWinExtendedPath(cwd)
-	if !filepath.IsAbs(cwd) || manager != nil && *manager == "" {
-		return ""
-	}
-	cwd = filepath.Clean(cwd)
-	real := sessionScopePathIn(cwd, pass)
-	managerID := ""
-	if manager != nil {
-		managerID = *manager
-	}
-	if n.sessionScope != nil {
-		if !sessionScopeWithinIn(n.sessionScope.dir, real, pass) {
-			return ""
-		}
-		if identity.IsAssistantDir(real) && (managerID == "" || identity.IsAssistantDirOf(real, managerID)) {
-			return real
-		}
-		if cwd == filepath.Clean(n.sessionScope.dir) && identity.IsAssistantDir(cwd) &&
-			(managerID == "" || identity.IsAssistantDirOf(cwd, managerID)) {
-			return cwd
-		}
-		return ""
-	}
-	root := filepath.Dir(real)
-	if filepath.Base(root) == identity.TracksDirName(managerID) {
-		root = filepath.Dir(root)
-	}
-	if identity.IsAssistantDirOf(cwd, managerID) && identity.IsAssistantDirOf(real, managerID) {
-		dataDir := n.dir
-		if dataDir == "" {
-			dataDir = identity.DataDir(n.home)
-		}
-		if root == sessionScopePathIn(dataDir, pass) {
-			return cwd
-		}
-	}
-	return ""
+	return codexhome.OwnedAssistantDir(cwd, manager, n.assistantDirScope(), assistantDirResolver(pass))
 }
 
 func (n *Node) codexAssistantOwnedElsewhere(id string, src codexSource) bool {

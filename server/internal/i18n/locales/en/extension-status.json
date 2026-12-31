@@ -65,6 +65,7 @@
   "crash_paused": "auto-restart paused after {count} crashes within {window}; inspect logs or restart manually",
   "restart_disabled": "Extension {id} is turned off; enable it before restarting",
   "connection_closed": "the connection closed: {err}",
+  "cleanup_pending": "The previous program is still stopping.",
   "not_answering": "not answering",
   "missed_health": "missed {count} health checks",
   "health_timeout": "not answering /health within {duration}",

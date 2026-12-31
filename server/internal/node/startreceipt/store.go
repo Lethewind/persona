@@ -34,7 +34,7 @@ const (
 
 // Store is a node's start receipts. The disk record is authoritative across node restarts. The in-memory entry
 // lets duplicates on a live node wait for the original RPC's result; a resident node's connections share one Store
-// (the node's switchShare.starts). Its zero value is ready for use.
+// (resident.Books). Its zero value is ready for use.
 type Store struct {
 	mu      sync.Mutex
 	running map[string]chan struct{}

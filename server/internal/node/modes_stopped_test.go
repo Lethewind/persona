@@ -163,8 +163,8 @@ func TestLiveClaudeRecoveryBySessionIDAndOpenFD(t *testing.T) {
 		if str(ans["applied"]) != "restart" {
 			t.Fatalf("applied = %q, want restart (must ignore -p bypass process)", str(ans["applied"]))
 		}
-		waitFor(t, "restarted via cmdline recovery", func() bool { return restartTyped(f) != "" && n.switches().restartMode(sidA) == "" })
-		waitFor(t, "settled", func() bool { return !n.switches().inFlight(sidA) })
+		waitFor(t, "restarted via cmdline recovery", func() bool { return restartTyped(f) != "" && n.books().Switches().Restarts().Ticket(sidA).Mode() == "" })
+		waitFor(t, "settled", func() bool { return !n.books().Switches().InFlight(sidA) })
 	})
 
 	t.Run("recovers live process via open transcript fd and ignores cleared session", func(t *testing.T) {

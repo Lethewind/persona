@@ -203,11 +203,12 @@ func narrowActiveRecallDomain(ownership SpaceOwnership, requestedDomain string) 
 func recallItemAllowedForSceneDomain(
 	it wire.MemoryRecallItem,
 	callerScene wire.MemoryCallerScene,
+	callerSpace string,
 	effectiveDomain string,
 	explicitDomain string,
 	authorizedTiers []string,
 ) bool {
-	if !recallItemAllowedForScene(it, callerScene, effectiveDomain, authorizedTiers) {
+	if !recallItemAllowedForScene(it, callerScene, callerSpace, effectiveDomain, authorizedTiers) {
 		return false
 	}
 	req := strings.ToLower(strings.TrimSpace(explicitDomain))
@@ -318,11 +319,12 @@ func ExecuteActiveRecall(
 	}
 
 	source := strings.TrimSpace(extID)
+	callerSpace := strings.TrimSpace(in.ownership.space)
 	candidates := res.Items
 	if in.itemAllowed != nil && len(candidates) > 0 {
 		filtered := make([]wire.MemoryRecallItem, 0, len(candidates))
 		for _, it := range candidates {
-			if !recallItemAllowedForSceneDomain(it, callerScene, string(domain), in.requestedDomain, authTiers) {
+			if !recallItemAllowedForSceneDomain(it, callerScene, callerSpace, string(domain), in.requestedDomain, authTiers) {
 				continue
 			}
 			if !in.itemAllowed(callCtx, source, it.ID) {
@@ -332,6 +334,6 @@ func ExecuteActiveRecall(
 		}
 		candidates = filtered
 	}
-	items := ledger.SelectAndCommitActiveRecallForScene(session, candidates, callerScene, string(domain), in.requestedDomain, authTiers, maxItems, maxBytes, norm)
+	items := ledger.selectAndCommitActiveRecallForSceneSpace(session, candidates, callerScene, callerSpace, string(domain), in.requestedDomain, authTiers, maxItems, maxBytes, norm)
 	return ActiveRecallOutcome{items: items, extension: source, called: true}
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -41,7 +42,7 @@ func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassificationLegacy
 			t.Errorf("test did not reach the post-classification / pre-delivery window: %+v", it)
 			return
 		}
-		_, _, suggestErr = h.Service.suggest(context.Background(), "s1", suggestIn{Kind: record.SuggestReply,
+		_, _, suggestErr = h.Service.suggest(context.Background(), "s1", assist.SuggestIn{Kind: record.SuggestReply,
 			Text: "Old turn text that predates the classified content", ProcessingTurn: oldTurn})
 	}
 	h.Service.handPass(context.Background())
@@ -188,7 +189,7 @@ func TestInboxReplyPolicyOldTurnCannotPublishAfterNewContentClassification(t *te
 			t.Errorf("test did not reach the post-classification / pre-delivery window: %+v", it)
 			return
 		}
-		_, _, suggestErr = h.Service.suggest(context.Background(), "s1", suggestIn{Kind: record.SuggestReply,
+		_, _, suggestErr = h.Service.suggest(context.Background(), "s1", assist.SuggestIn{Kind: record.SuggestReply,
 			Text: "Old turn text that predates the classified content", ProcessingTurn: oldTurn})
 	}
 	h.Service.handPass(context.Background())

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "captures",
   "name": "Quick capture",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "icon": "assets/icon.png",
   "description": "Save a note or link immediately, without starting a conversation.",
   "publisher": "nwverse",

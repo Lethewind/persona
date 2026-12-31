@@ -36,12 +36,14 @@ const (
 	maxPullAttempts           = 12
 )
 
-type pullRoute string
+type pullRoute struct {
+	v string
+}
 
-const (
-	pullRouteAuto   pullRoute = "auto"
-	pullRouteDirect pullRoute = "direct"
-	pullRouteProxy  pullRoute = "proxy"
+var (
+	pullRouteAuto   = pullRoute{v: "auto"}
+	pullRouteDirect = pullRoute{v: "direct"}
+	pullRouteProxy  = pullRoute{v: "proxy"}
 )
 
 type pullAccelConfig struct {
@@ -102,9 +104,9 @@ func loadPullAccelConfig() pullAccelConfig {
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(envPullProxyMode))) {
-	case string(pullRouteDirect):
+	case pullRouteDirect.v:
 		cfg.proxyMode = pullRouteDirect
-	case string(pullRouteProxy):
+	case pullRouteProxy.v:
 		cfg.proxyMode = pullRouteProxy
 	default:
 		cfg.proxyMode = pullRouteAuto

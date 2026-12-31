@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -218,11 +219,11 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return err
 	}
-	if isGuest, isRoom, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
+	if isGuest, isRoom, _, _, _ := n.guests(nil).Resolve(id, ""); isGuest {
 		if isRoom {
-			return errRoomRecord
+			return assistantguest.ErrRoomRecord
 		}
-		return errGuestAgent
+		return assistantguest.ErrAgent
 	}
 	if err := n.a2aSendReady(ctx, id); err != nil {
 		return err
@@ -234,9 +235,9 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 	}
 	if opts.SwitchNow {
 		// The assistant's agent_switch (#5973): the switch it picked goes with this message now, or nothing does
-		// (launcher_switch.go switchNowRefusal). Anything but a running Claude Code agent with that switch waiting is
+		// (switchflow.Flow.ReadyNow). Anything but a running Claude Code agent with that switch waiting is
 		// refused here, before a path below could type the message on the launcher the agent runs on.
-		if err := n.switchNowReady(ctx, id); err != nil {
+		if _, err := n.switching().ReadyNow(ctx, id); err != nil {
 			return err
 		}
 		opts.ApplySwitch = true
@@ -297,8 +298,8 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		m.skills = localext.Instructions(selected)
 	}
 	if err != nil {
-		if opts.SwitchNow { // gone since switchNowReady: nothing below would carry the switch out
-			return n.switchNowDropped(id, refusal(proto.CodeSwitchUnsupported, fmt.Sprintf("session %s is not running in one of Persona's terminals: there is no agent to switch (%v)", id, err), nil))
+		if opts.SwitchNow { // gone since ReadyNow: nothing below would carry the switch out
+			return n.switching().Dropped(id, refusal(proto.CodeSwitchUnsupported, fmt.Sprintf("session %s is not running in one of Persona's terminals: there is no agent to switch (%v)", id, err), nil))
 		}
 		// A transcript a session of the desktop app went on from: the message goes on in that session (#14394).
 		if cur := n.desktopWentOn(ctx, id); cur != "" {
@@ -401,26 +402,17 @@ func (p paneSend) send(ctx context.Context, pane string) error {
 // escStops: an agent whose turn is not judged here always gets the Esc (#10827).
 func (paneSend) escStops(context.Context, string, host.Agent, bool) bool { return true }
 
-// engineSwitchFirst reads the switch the user picked, which their own message carries out (launcher_switch.go,
-// engine_switch.go), once for the turn. One kept with the record waits for the hub's copy of it after a node restart.
-// A switch to the other engine is carried out here: the agent in pane, a kind, is quit and the other engine started in
-// the same terminal with the message behind a handoff, before a Codex's app-server would take the message; handled says
-// the message went that way, or was refused with nothing typed. While the agent is busy the message goes to it as always
-// and the switch waits; a failed switch is dropped with nothing typed. ps is a switch to another launcher of the same
-// engine, nil when none waits.
+// engineSwitchFirst has the user's own message msg to session id's agent in pane, a kind, carry out the switch it waits
+// with (switchflow.Flow.First), before a Codex's app-server would take the message. handled says the message went that
+// way, or was refused with nothing typed; ps is a switch to another launcher of the same engine, nil when none waits.
 func (n *Node) engineSwitchFirst(ctx context.Context, id, pane, kind string, msg agentexec.Delivery, opts sendOpts) (ps *proto.PendingSwitch, handled bool, err error) {
 	if !opts.ApplySwitch {
 		return nil, false, nil
 	}
-	_ = n.state.Loaded(ctx)
-	ps = n.pendingSwitch(id)
-	if ps == nil || ps.Agent == "" {
-		return ps, false, nil
-	}
-	if handled, err = n.applyEngineSwitch(ctx, id, pane, kind, *ps, msg.Text, msg.Images, opts); handled {
+	if ps, handled, err = n.switchingFor(opts).First(ctx, id, pane, kind, msg.Text, len(msg.Images) > 0); handled {
 		err = telemetry.NodeSendOf(ctx).Via("terminal").Handed(err)
 	}
-	return nil, handled, err
+	return ps, handled, err
 }
 
 // enterPane checks that pane takes a message for its agent, a kind, and interrupts the running turn first for a message
@@ -435,7 +427,7 @@ func (n *Node) enterPane(ctx context.Context, id, pane, kind string, opts sendOp
 	opts.lockedSession = id
 	if err := n.checkPaneFor(ctx, pane, kind, opts); err != nil {
 		if opts.SwitchNow {
-			n.dropSwitchNow(id, err) // a draft or a dialog: nothing typed, and no switch left waiting for the user
+			n.switching().Drop(id, err) // a draft or a dialog: nothing typed, and no switch left waiting for the user
 		}
 		return err
 	}
@@ -599,7 +591,7 @@ func (n *Node) attachSavedImages(text string, paths []string, images []proto.Ima
 func keepImagePaths(text string) string { return workspace.KeepImagePaths(text, imagePathLine) }
 
 func (n *Node) keys(ctx context.Context, id string, keys []string, text string) error {
-	if err := n.switchingRefusal(id); err != nil { // a launcher switch, maybe on the last connection's Node
+	if err := n.switching().Refusal(id); err != nil { // a launcher switch, maybe on the last connection's Node
 		return err
 	}
 	n.listPolicy.Suggestions().Drop(id) // whatever goes in replaces or sends it

@@ -64,7 +64,7 @@ func (e *larkTokenError) Error() string {
 
 func (e *larkTokenError) Unwrap() error { return e.err }
 
-func (e *larkTokenError) FeishuCode() int { return e.PlatformCode }
+func (e *larkTokenError) PlatformErrorCode() int { return e.PlatformCode }
 
 func (e *larkTokenError) RetryAfterDuration() time.Duration {
 	if e.RetryAfter <= 0 || math.IsNaN(e.RetryAfter) {

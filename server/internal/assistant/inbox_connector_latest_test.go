@@ -96,7 +96,7 @@ func TestConnectorChatLatestEligibility(t *testing.T) {
 			if tc.source == "" {
 				it.Connector = nil
 			}
-			got := prompts.RenderInboxItem(h.Service.inbox.triagePromptItem(it, ""))
+			got := prompts.RenderInboxItem(h.Service.inbox.sorter.TriagePromptItem(it, ""))
 			hasLatest := strings.Contains(got, "本次新消息：")
 			if hasLatest != tc.wantLatest {
 				t.Fatalf("Latest boundary presence = %v, want %v\nrendered:\n%s", hasLatest, tc.wantLatest, got)

@@ -250,7 +250,7 @@ Failures are cards, never toasts:
 
 **Scheduled tasks**: new hubs enable a weekday 09:00 morning briefing by default (`assistant/schedule/schedule.go:212`); with zero computers, it will always fail. Change this to skip while readiness is not `full`, record "Skipped: computer or model setup is incomplete," and send no failure notification. Mention it in main chat before the first run after setup. Do not change the default itself; old hubs are unaffected.
 
-Differences and additions in the implementation (#4253, `assistant/schedule_ready.go`):
+Differences and additions in the implementation (#4253, `assistant/schedule/ready_gate.go`):
 
 - Rather than "skip whenever `mode` is not `full`," skip only if the step blocking `mode` is needed by this run. A follow-up sent to a chat on another computer does not wait for the assistant's computer. A task using another launcher waits only for its computer, not main chat's Claude Code or model. This preserves tasks that can run even in `setup` mode (anything that ran before can still run).
 - The run record has `status: skipped` and an `error` saying "Computer or model setup is incomplete; skipping this run" (same phrasing as "The previous turn is still running; skipping this run"). No push notification or retry after 3 minutes. Do not block "Run now" or one-time tasks (reminders and assistant-created follow-ups): they disable themselves at their due time, so skipping would lose them. Send as before, and on failure push "Scheduled task failed" and retry once.

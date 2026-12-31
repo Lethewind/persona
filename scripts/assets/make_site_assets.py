@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """The website's generated assets (site/public, docs/operations/site.md "Home page"):
-  python3 scripts/assets/make_site_assets.py                 # all three
+  python3 scripts/assets/make_site_assets.py                 # mascot and serif
   python3 scripts/assets/make_site_assets.py serif           # only the headline font, after editing headline text
   python3 scripts/assets/make_site_assets.py --serif-font /path/NotoSerifCJKsc-Bold.otf serif
+  python3 scripts/assets/make_site_assets.py --recording-dir /path/to/hero-assets recording
 
 - img/paper.webp: the mascot alone, cut from Apple Vision Pro's front icon layer (the drawing without its paper).
-- img/recording.webp: the Chinese README's demo-mode recording (docs/assets/readme/hero-dark.zh-CN.webp), copied as is.
-- img/recording-en.webp: the English README's demo-mode recording (docs/assets/readme/hero-dark.webp), copied as is.
+- img/recording.webp: Chinese demo-mode recording, copied from `<recording-dir>/hero-dark.zh-CN.webp` when updating
+  recordings (generated with `scripts/assets/make_readme_assets.py` outside `docs/`).
+- img/recording-en.webp: English demo-mode recording, copied from `<recording-dir>/hero-dark.webp`.
 - fonts/persona-serif.woff2: Noto Serif CJK SC Bold, subset to the characters the pages set in it (h1, h2 and .hello
   of the home page, the extensions page and the releases page),
   encoded as WOFF2 with fontTools and Brotli. The source font is not in the repository: pass it
@@ -16,6 +18,7 @@ import argparse
 import os
 import shutil
 import sys
+import tempfile
 from html.parser import HTMLParser
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -26,8 +29,7 @@ PAGES = [os.path.join(SITE, "index.html"), os.path.join(SITE, "extensions", "ind
          os.path.join(SITE, "releases", "index.html")]
 FRONT = os.path.join(ROOT, "apple/Persona/Resources/Assets.xcassets/AppIcon-Vision.solidimagestack",
                      "Front.solidimagestacklayer/Content.imageset/front.png")
-RECORDING = os.path.join(ROOT, "docs/assets/readme/hero-dark.zh-CN.webp")
-RECORDING_EN = os.path.join(ROOT, "docs/assets/readme/hero-dark.webp")
+DEFAULT_RECORDING_DIR = os.path.join(tempfile.gettempdir(), "persona-readme-assets")
 # (path, font number) of system copies of Noto Serif CJK SC Bold, tried in order
 SERIF_CANDIDATES = [
     ("/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc", 2),
@@ -53,8 +55,21 @@ def mascot():
     print(f"mascot: {out} ({art.width}x{art.height}, {os.path.getsize(out)} bytes)")
 
 
-def recording():
-    for name, source in [("recording.webp", RECORDING), ("recording-en.webp", RECORDING_EN)]:
+def recording(recording_dir=None):
+    source_dir = recording_dir or DEFAULT_RECORDING_DIR
+    sources = [
+        ("recording.webp", os.path.join(source_dir, "hero-dark.zh-CN.webp")),
+        ("recording-en.webp", os.path.join(source_dir, "hero-dark.webp")),
+    ]
+    missing = [src for _, src in sources if not os.path.isfile(src)]
+    if missing:
+        sys.exit(
+            "recording: missing source file(s): "
+            + ", ".join(missing)
+            + "; generate them with `scripts/assets/make_readme_assets.py hero <shots> --out <dir>` "
+              "and pass --recording-dir <dir>"
+        )
+    for name, source in sources:
         out = os.path.join(SITE, "img", name)
         shutil.copyfile(source, out)
         print(f"recording: {out} ({os.path.getsize(out)} bytes)")
@@ -106,18 +121,19 @@ def serif(font, number):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("only", nargs="*", help="mascot, recording and/or serif (default: all)")
+    ap.add_argument("only", nargs="*", help="mascot, recording and/or serif (default: mascot and serif; add recording with --recording-dir)")
+    ap.add_argument("--recording-dir", help="Directory containing hero-dark.webp and hero-dark.zh-CN.webp for the recording step")
     ap.add_argument("--serif-font", help="Noto Serif CJK SC Bold (.otf, or .ttc with --font-number)")
     ap.add_argument("--font-number", type=int, default=0, help="font index inside a .ttc")
     args = ap.parse_args()
-    steps = args.only or ["mascot", "recording", "serif"]
+    steps = args.only or (["mascot", "recording", "serif"] if args.recording_dir else ["mascot", "serif"])
     unknown = set(steps) - {"mascot", "recording", "serif"}
     if unknown:
         ap.error("unknown step: " + ", ".join(sorted(unknown)))
     if "mascot" in steps:
         mascot()
     if "recording" in steps:
-        recording()
+        recording(args.recording_dir)
     if "serif" in steps:
         serif(args.serif_font, args.font_number)
 

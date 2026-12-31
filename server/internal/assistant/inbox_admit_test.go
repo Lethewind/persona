@@ -129,13 +129,13 @@ func cameIn(h *inboxHub, things []connector.InboxThing) (in int) {
 }
 
 // inboxTriageOf is GET /api/v1/inbox?sources=all: the items and the triage status.
-func inboxTriageOf(t *testing.T, h *inboxHub) ([]any, InboxTriage) {
+func inboxTriageOf(t *testing.T, h *inboxHub) ([]any, assist.TriageStatus) {
 	t.Helper()
 	code, out := inboxCall(t, h.routes(), "GET", "/api/v1/inbox?sources=all", "")
 	if code != 200 {
 		t.Fatalf("GET /api/v1/inbox: %d", code)
 	}
-	var st InboxTriage
+	var st assist.TriageStatus
 	raw, _ := json.Marshal(out["triage"])
 	if err := json.Unmarshal(raw, &st); err != nil {
 		t.Fatalf("triage %s: %v", raw, err)
@@ -157,7 +157,7 @@ func TestInboxHoldsNewItemsWithoutFallback(t *testing.T) {
 		t.Fatalf("an untriaged item without a fallback came in: %+v", it)
 	}
 	items, status := inboxTriageOf(t, h)
-	want := InboxTriageSource{Source: "example", Name: "Example", State: assist.Paused, Reason: "模型没有额度", Waiting: 1}
+	want := assist.TriageSource{Source: "example", Name: "Example", State: assist.Paused, Reason: "模型没有额度", Waiting: 1}
 	if len(items) != 0 || status.State != assist.Paused || status.Reason != "模型没有额度" || status.Waiting != 1 ||
 		len(status.Sources) != 1 || status.Sources[0] != want {
 		t.Fatalf("%d items, triage %+v", len(items), status)

@@ -110,7 +110,7 @@ describe("conversation tasks draw the trays' row (#24888)", () => {
   it("builds every status pill from the shared one, outlined labels included", () => {
     // the filled default a state uses, and the outline a label that names something else uses: one shape, one size
     expect(pillClass()).toContain("rounded-full");
-    expect(pillClass()).toContain("text-[11px]");
+    expect(pillClass()).toContain("text-submeta"); // 11 px, the floor (#51485)
     expect(pillClass({ tone: "outline" })).toContain("border border-line");
     // an outline pill takes its colour from what it says (an archived conversation is dimmer), so it carries none
     expect(pillClass({ tone: "outline" })).not.toContain("text-ink-2");

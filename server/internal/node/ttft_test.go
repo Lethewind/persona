@@ -111,15 +111,7 @@ func TestLiveReplyHooksMeasureTTFT(t *testing.T) {
 	const sid = "11111111-0000-4000-8000-000000000011"
 	n := &Node{state: newRecords()}
 	n.liveTurnHook(hookInput{HookEventName: "UserPromptSubmit", SessionID: sid, PromptID: "prompt-1"})
-	displayRaw, _ := json.Marshal(displayInput{
-		HookEventName: "MessageDisplay",
-		SessionID:     sid,
-		PromptID:      "prompt-1",
-		TurnID:        "turn-1",
-		MessageID:     "msg-1",
-		Index:         0,
-		Delta:         "First chunk",
-	})
+	displayRaw, _ := json.Marshal(map[string]any{"hook_event_name": "MessageDisplay", "session_id": sid, "prompt_id": "prompt-1", "message_id": "m1", "index": 0, "final": true, "delta": "x"})
 	n.displayHook(displayRaw)
 
 	items := []proto.Item{{ID: "a1#0", Seq: 1, TS: time.Now(), Role: "assistant", Kind: proto.KindText, Text: "First chunk"}}

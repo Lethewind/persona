@@ -4,5 +4,8 @@
   "scope": "请选择方向、空间或全部。",
   "ended": "空间主管已卸任，主对话接手了「{title}」。",
   "warning": "未能迁移空间 {space} 的主管，请检查任命。",
-  "unreachable": "督办对话收不了消息，请你来定。"
+  "unreachable": "督办对话收不了消息，请你来定。",
+  "review_timeout": "督办对话没能及时回答，请你来定。",
+  "review_undecided": "督办对话两次都没做决定，请你来定。",
+  "owner_decision": "Persona 在后台处理时遇到了这个问题，只有你能决定。"
 }

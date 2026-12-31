@@ -169,7 +169,7 @@ only after it has run switched on, on the owner's hub, for a week without a diff
 - **How**: the mail connector gets an Inbox whose `Collect` hands each account's latest page (its mailboxes' messages
   with UIDs, Message-IDs, seen and answered flags, UIDVALIDITY) as rows carrying a mail block, a new `ThingExtra`
   block as Lark's and GitHub's have theirs. Each account gets a default subscription. The assistant routes a switched
-  account's rows back into its existing mail path (`collectMail` in `server/internal/assistant/inbox_mail.go`), so
+  account's rows back into its existing mail path (`CollectMail` in `server/internal/assistant/inbox/source/mail_round.go`), so
   replies with threading headers, peeked bodies, seen and answered flags, off-page settling and per-account read
   errors stay what they are. The rows are the built-in's by construction, and the regression risk is in the routing
   only.

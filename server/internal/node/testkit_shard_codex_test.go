@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/assistant/tui"
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
@@ -24,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -312,11 +314,8 @@ func (c *taskInventoryWaitContext) Done() <-chan struct{} {
 
 func resetTUICooldown(t *testing.T) {
 	t.Helper()
-	reset := func() {
-		tuiCooldown.Hold("", time.Time{})
-	}
-	reset()
-	t.Cleanup(reset)
+	tui.Cooldown().Hold("", time.Time{})
+	t.Cleanup(func() { tui.Cooldown().Hold("", time.Time{}) })
 }
 
 func clearCodexNode(t *testing.T) (*Node, *fakeHerdr, string, string) {
@@ -745,11 +744,12 @@ func blockCodexGlobsFor(t *testing.T, n *Node, home string, globs ...*func(strin
 	t.Helper()
 	entered := make(chan struct{})
 	release := make(chan struct{})
+	var activeGlobs atomic.Int32
 	markEntered := sync.OnceFunc(func() { close(entered) })
 	closeRelease := sync.OnceFunc(func() { close(release) })
 	unblock := func() {
 		closeRelease()
-		waitCodexIndexIdle(n)
+		waitFor(t, "blocked Codex globs returned", func() bool { return activeGlobs.Load() == 0 })
 		// The worker returns its slot after publishing the result.
 		synctest.Wait()
 	}
@@ -757,6 +757,8 @@ func blockCodexGlobsFor(t *testing.T, n *Node, home string, globs ...*func(strin
 	for _, glob := range globs {
 		old := *glob
 		*glob = func(pattern string) ([]string, error) {
+			activeGlobs.Add(1)
+			defer activeGlobs.Add(-1)
 			if strings.HasPrefix(filepath.Clean(pattern), prefix) {
 				markEntered()
 				<-release
@@ -770,20 +772,6 @@ func blockCodexGlobsFor(t *testing.T, n *Node, home string, globs ...*func(strin
 	}
 	return entered, unblock
 }
-
-const sampleCodexConfig = `# my codex
-model = "gpt-old"   # the default one
-model_reasoning_effort = 'high'
-hide_agent_reasoning = false
-notify = ["a", "b"]
-
-[model_providers.example]
-name = "example"
-model = "not-top-level"
-
-[projects."/home/me/code"]
-trust_level = "trusted"
-`
 
 // cxToday moves the fixtures' timestamps (2026-11-01 13:40 on) to an hour ago, keeping their order: async questions
 // older than codexask.AskMaxAge are dropped, and with the fixed day every test that lists one failed from 2026-11-02
@@ -814,30 +802,6 @@ func catalogEntry(slug, visibility string, levels ...string) map[string]any {
 func catalogJSON(entries ...map[string]any) string {
 	b, _ := json.Marshal(map[string]any{"models": entries})
 	return string(b)
-}
-
-func waitCodexIndexIdle(n *Node) {
-	for {
-		n.codices.index.mu.Lock()
-		var waits []chan struct{}
-		for _, s := range n.codices.index.homes {
-			if s != nil && s.run != nil {
-				waits = append(waits, s.run.done)
-			}
-		}
-		for _, p := range n.codices.index.probes {
-			if p != nil {
-				waits = append(waits, p.done)
-			}
-		}
-		n.codices.index.mu.Unlock()
-		if len(waits) == 0 {
-			return
-		}
-		for _, ch := range waits {
-			<-ch
-		}
-	}
 }
 
 func connectFixtureEndpoint(t *testing.T, n *Node, home, id, endpoint string) *codexRemote {

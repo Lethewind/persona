@@ -56,7 +56,7 @@ export function RuntimeSearchNotice({ search, onReturnFocus }: { search: ReturnT
     action();
   };
   if (!search.enabled && !search.fallback) return null;
-  return <div ref={controls} data-runtime-search-status className="relative z-10 space-y-2 px-2.5 py-2 text-xs text-ink-3">
+  return <div ref={controls} data-runtime-search-status className="relative z-10 space-y-2 px-2.5 py-2 text-label text-ink-3">
     {search.fallback && <p role="status">{t("runtime-search.loaded_only")}</p>}
     {search.loading && <p role="status">{t("runtime-search.searching")}</p>}
     {(search.error || search.moreError) && <div className="flex flex-wrap items-center gap-2">

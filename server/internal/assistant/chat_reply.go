@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"maps"
 	"slices"
@@ -629,7 +630,7 @@ func ownerSpokeAfterSend(msgs []settleMsg, feed string, rows []db.SentAsUser, w 
 			continue
 		}
 		for mi, m := range msgs {
-			if claimedMsg[mi] || !m.Mine || m.Text == recalledText || m.ID != r.MessageRef {
+			if claimedMsg[mi] || !m.Mine || m.Text == inboxcontext.RecalledMessageText || m.ID != r.MessageRef {
 				continue
 			}
 			claimedRow[ri] = true
@@ -714,13 +715,13 @@ func ownerSpokeAfterSend(msgs []settleMsg, feed string, rows []db.SentAsUser, w 
 
 	var latest time.Time
 	for mi, m := range msgs {
-		if claimedMsg[mi] || !m.Mine || m.Text == recalledText {
+		if claimedMsg[mi] || !m.Mine || m.Text == inboxcontext.RecalledMessageText {
 			continue
 		}
 		var cand time.Time
 		switch {
 		case wPos != "" && m.Pos != "":
-			if !positionAfter(m.Pos, wPos) {
+			if !inboxcontext.PositionAfter(m.Pos, wPos) {
 				continue
 			}
 			cand = w.at
@@ -753,7 +754,7 @@ func matchUnreferencedRow(r db.SentAsUser, msgs []settleMsg, msgAt []time.Time, 
 	best, bestDelta := -1, time.Duration(0)
 	timedCount, untimedCount, untimedIdx := 0, 0, -1
 	for mi, m := range msgs {
-		if claimedMsg[mi] || !m.Mine || m.Text == recalledText || !match(mi, m) {
+		if claimedMsg[mi] || !m.Mine || m.Text == inboxcontext.RecalledMessageText || !match(mi, m) {
 			continue
 		}
 		if !msgHasAt[mi] {

@@ -3,7 +3,6 @@
 // values for display.
 import { formatNumber } from "../../../i18n";
 import type {
-  OkrEvidence,
   OkrMetricBoard,
   OkrMetricSpec,
   OkrSeriesState,
@@ -277,13 +276,4 @@ export function deriveOkrFreshness(seriesState: OkrSeriesState | null): OkrFresh
     return { state: "provisional", lastMeasuredAt };
   }
   return { state: "fresh", lastMeasuredAt };
-}
-
-/** Collects key-result judgment milestones in reverse chronological order. */
-export function extractMilestones(evidence: readonly OkrEvidence[] | undefined): OkrEvidence[] {
-  if (!evidence?.length) return [];
-  return evidence
-    .filter((item) => item.kind === "milestone")
-    .slice()
-    .sort((a, b) => (b.occurred_at ?? "").localeCompare(a.occurred_at ?? ""));
 }

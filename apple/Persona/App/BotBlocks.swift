@@ -112,8 +112,8 @@ nonisolated struct BotWord: Hashable, Sendable {
     @ObservationIgnored private var shutAt: [SessionKey: Shut] = [:]
     /// When a chat was last opened: a list of cards asked for before says nothing of it now.
     @ObservationIgnored private var openedAt: [SessionKey: Date] = [:]
-    /// The mark of the list a later page belongs to, by its cursor: the hub froze it with the first page.
-    @ObservationIgnored private var windows: [String: Int] = [:]
+    /// The mark of the list a later page belongs to: the hub froze it with the first page.
+    @ObservationIgnored private var windows: [Window: Int] = [:]
     /// Blocked bots of which a list had a chat since.
     @ObservationIgnored private var doubted: Set<BotAddress> = []
     /// The groups whose rows are being read, and whether to read them once more after.
@@ -147,12 +147,27 @@ nonisolated struct BotWord: Hashable, Sendable {
     /// The mark a read takes before it leaves, for `hear(_:group:asked:)`.
     func ask() -> Int { clock += 1; return clock }
 
-    /// The mark of one page of a list, for `hear(sessions:)`: a page after the first is as old as that one.
-    func ask(page cursor: String?) -> Int { cursor.map { windows[$0] ?? 0 } ?? ask() }
+    /// A list that a group's hub gives in pages. A cursor is one list's own word: another list's, or another hub's, can read the same.
+    nonisolated enum Paged: Hashable { case sessions(String), rows(String) }
+    private struct Window: Hashable { let list: Paged, cursor: String }
+
+    /// The mark of one page of a list, for `hear(page:)` and `hear(rows:)`: a page after the first is as old as that one, and 0 is of no known age.
+    func ask(page cursor: String?, of list: Paged) -> Int { cursor.map { windows[Window(list: list, cursor: $0)] ?? 0 } ?? ask() }
     func hear(page: [Session], next cursor: String?, group: String, asked: Int) {
-        if windows.count > 32 { windows = [:] }
-        if let cursor { windows[cursor] = asked }
+        keep(cursor, of: .sessions(group), asked: asked)
         hear(sessions: page, group: group, asked: asked)
+    }
+    /// A page of no known age can say that a bot is blocked, and never that one is not: a block kept from the last run has no mark
+    /// to be compared with.
+    func hear(rows page: [BotWord], next cursor: String?, group: String, asked: Int) {
+        keep(cursor, of: .rows(group), asked: asked)
+        hear(asked > 0 ? page : page.filter(\.blocked), group: group, asked: asked)
+    }
+
+    private func keep(_ cursor: String?, of list: Paged, asked: Int) {
+        guard let cursor else { return }
+        if windows.count >= 32, let oldest = windows.min(by: { $0.value < $1.value })?.key { windows[oldest] = nil }
+        windows[Window(list: list, cursor: cursor)] = asked
     }
 
     func hear(_ words: [BotWord], group: String, asked: Int) {

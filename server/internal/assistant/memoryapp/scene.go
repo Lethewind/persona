@@ -150,7 +150,7 @@ func (e Entry) domain() string {
 	switch {
 	case e.record.OriginSpace == "health" || slices.Contains(e.record.Categories, "health") || slices.Contains(e.record.Subjects, "track:health"):
 		return "health"
-	case e.record.OriginSpace == "life" || slices.Contains(e.record.Subjects, "track:life") || slices.Contains(e.record.Subjects, "track:portrait"):
+	case slices.Contains(e.record.Subjects, "track:life") || slices.Contains(e.record.Subjects, "track:portrait"):
 		return "life"
 	case slices.Contains(e.record.Subjects, "track:work"):
 		return "work"
@@ -283,7 +283,7 @@ func ResolveAssemblyCallerScene(assemblyRole int, memoryRole, space string, spac
 		return wire.MemoryCallerSceneWorkSpace
 	}
 	if sp != "" {
-		if dom == "life" || dom == "personal" || dom == "health" || (dom == "" && (sp == "life" || sp == "personal" || sp == "health")) {
+		if dom == "life" || dom == "personal" || dom == "health" || (dom == "" && sp == "health") {
 			return wire.MemoryCallerSceneOwnerPrivateSpace
 		}
 		return wire.MemoryCallerSceneWorkSpace

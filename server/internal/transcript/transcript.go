@@ -50,12 +50,13 @@ type entry struct {
 	} `json:"compactMetadata"`
 	Content json.RawMessage `json:"content"`
 	Message *struct {
-		StopReason string                `json:"stop_reason"`
-		Role       string                `json:"role"`
-		Model      string                `json:"model"`
-		ID         string                `json:"id"`
-		Content    json.RawMessage       `json:"content"`
-		Usage      *tokenuse.ClaudeUsage `json:"usage"`
+		StopReason  string                `json:"stop_reason"`
+		StopDetails json.RawMessage       `json:"stop_details"`
+		Role        string                `json:"role"`
+		Model       string                `json:"model"`
+		ID          string                `json:"id"`
+		Content     json.RawMessage       `json:"content"`
+		Usage       *tokenuse.ClaudeUsage `json:"usage"`
 	} `json:"message"`
 	AITitle        string      `json:"aiTitle"`
 	CustomTitle    string      `json:"customTitle"`
@@ -302,6 +303,7 @@ type Meta struct {
 	// UpstreamErrorStreak: consecutive turns that ended in an upstream 5xx/capacity failure with no assistant work in
 	// between (#13372); turnErrorCounted ensures at most one increment per turn.
 	turnWorked          bool
+	turnRefused         bool // structured refusal awaiting a possible fallback reply
 	turnProgress        bool // visible text or a tool call, unlike thinking-only deltas that a cut-off stream may leave
 	turnSucceeded       bool
 	turnErrorCounted    bool
@@ -1028,6 +1030,9 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		return all
 	case "system":
 		if strings.HasPrefix(e.Subtype, "model_refusal_") {
+			if e.Subtype == "model_refusal_no_fallback" {
+				meta.turnRefused = true
+			}
 			return meta.claudeModelRefusal(e.Subtype, line, mk(0, "system", proto.KindNotice))
 		}
 		var text string
@@ -1041,7 +1046,11 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 			fallthrough
 		case "turn_duration":
 			meta.endTurn(seq, e.Timestamp)
-			meta.turnSucceeded = meta.turnWorked && meta.TurnError == ""
+			meta.turnSucceeded = meta.turnWorked && !meta.turnRefused && meta.TurnError == ""
+			if meta.turnRefused && meta.TurnError == "" {
+				meta.TurnErrorAfterWork = meta.turnWorked
+			}
+			meta.turnRefused = false
 			if meta.turnSucceeded {
 				meta.resetUpstreamStreak()
 			}
@@ -1256,6 +1265,10 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		if e.Message == nil {
 			return nil
 		}
+		refused := e.Message.StopReason == "refusal" || refusalDetails(e.Message.StopDetails)
+		if refused {
+			meta.turnRefused = true
+		}
 		model := e.Message.Model
 		runtimePlaceholder := model == "<synthetic>"
 		if runtimePlaceholder { // Claude Code's own lines (an API error, an interruption): no model wrote them
@@ -1341,7 +1354,8 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 				meta.trackBackground(b.ID, b.Name, b.Input, e.Timestamp)
 			}
 		}
-		meta.claudeReply(&e, blocks, len(out) > 0)
+		// Refusal text is visible but cannot answer its own refusal. Keep explicit API errors.
+		meta.claudeReply(&e, blocks, len(out) > 0 && !refused)
 		var round string
 		if mid := strings.TrimSpace(e.Message.ID); mid != "" && !e.IsAPIErrorMessage && !e.IsSidechain && !meta.Sidechain {
 			sum := sha256.Sum256([]byte("claude-message\x00" + mid))

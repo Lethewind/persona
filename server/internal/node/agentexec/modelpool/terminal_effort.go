@@ -29,13 +29,13 @@ func (n TerminalEdits) SetTerminalEffort(ctx context.Context, id, pane, effort s
 			return n.port.NoPaneForModes(id)
 		}
 		share := n.picks
-		if q := n.port.QueuedModel(id); q != nil && n.activeOn(q, id, pane) {
+		if q := n.switches.QueuedModel(id); q != nil && n.activeOn(q, id, pane) {
 			if err := n.validateTerminalEffort(ctx, id, q.Model, effort); err != nil {
 				return err
 			}
 			next := *q
 			next.Effort, next.At = effort, time.Now().UTC()
-			n.port.PutQueuedModel(id, &next)
+			n.switches.QueueModel(id, &next)
 			share.SetEffortChange(id, effortChange{})
 			*pending = true
 			return nil
@@ -49,7 +49,7 @@ func (n TerminalEdits) SetTerminalEffort(ctx context.Context, id, pane, effort s
 		if err := n.validateTerminalEffort(ctx, id, "", effort); err != nil {
 			return err
 		}
-		wait := !ModelAtRest(a.AgentStatus) || n.port.Restarting(id)
+		wait := !ModelAtRest(a.AgentStatus) || n.switches.UnderWay(id)
 		if !wait {
 			wait, err = n.terminalDialog(ctx, id, pane)
 			if err != nil {
@@ -127,7 +127,7 @@ func (n TerminalEdits) TryEffortChange(id string) {
 		return
 	}
 	defer unlock()
-	unlockEffort, ok := n.port.TryModesInput(id)
+	unlockEffort, ok := n.picks.input.TryTake(id)
 	if !ok {
 		return
 	}
@@ -140,7 +140,7 @@ func (n TerminalEdits) TryEffortChange(id string) {
 func (n TerminalEdits) ApplyTerminalEffort(ctx context.Context, id string) {
 	share := n.picks
 	change := share.EffortChange(id)
-	if change.target == "" || n.port.InFlight(id) {
+	if change.target == "" || n.switches.InFlight(id) {
 		return
 	}
 	h, _, err := n.port.PaneHost(change.pane)

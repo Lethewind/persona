@@ -21,8 +21,8 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
-	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordtest"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -494,18 +494,7 @@ func assertAssistantBypassClassification(t *testing.T, command string, cards int
 	}
 }
 
-func newMainWriteBoundaryNode(t *testing.T, mode proto.AssistantWriteMode) (*Node, *fakeHub, string, string) {
-	t.Helper()
-	n, fh, _, repo := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{}, proto.ModeBypass, false)
-	cwd := n.assistantDirOf(".persona/assistant")
-	if err := os.MkdirAll(filepath.Join(cwd, "memory"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	st, _ := recordtest.Get(n.state, testThread)
-	st.IsMain, st.Cwd = true, cwd
-	recordtest.Put(n.state, testThread, st)
-	n.mu.Lock()
-	n.editPolicy(func(c *proto.AssistantLark) { c.WriteBoundary.Mode = mode })
-	n.mu.Unlock()
-	return n, fh, cwd, repo
+// permIs says fi has the permission bits want, where a FileInfo carries real ones (osproc.PosixFileMode, #33026).
+func permIs(fi os.FileInfo, want os.FileMode) bool {
+	return !osproc.PosixFileMode || fi.Mode().Perm() == want
 }

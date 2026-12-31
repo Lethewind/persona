@@ -45,9 +45,9 @@ func TestQueuedEffortWaitsForTheTurnAndConfirmation(t *testing.T) {
 
 func TestQueuedEffortConfirmationSurvivesReconnect(t *testing.T) {
 	worker, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
-	share := worker.switches()
+	share := worker.books()
 	const pane = "w1:p1"
-	share.SetEffortChange(sidA, modelpool.NewEffortChange("high", pane, false))
+	share.Picks().SetEffortChange(sidA, modelpool.NewEffortChange("high", pane, false))
 	readRow := func(n *Node, pane string, m quickMeta) proto.Session {
 		row := proto.Session{SessionID: sidA, PaneID: pane, Agent: "claude"}
 		n.terminalModesRow(&row, m)
@@ -56,8 +56,9 @@ func TestQueuedEffortConfirmationSurvivesReconnect(t *testing.T) {
 
 	// The new Node starts serving before the old connection's worker finishes the picker.
 	serving, _ := testNode(t)
-	serving.share.Store(share)
-	share.receive(serving)
+	serving.carriedBooks = share
+	share.Switches().Join(switchConnection{serving})
+	share.Switches().Receive(switchConnection{serving}, serving.state)
 	old := quickMeta{effort: "low", effortAt: time.Now().Add(-time.Hour)}
 	if row := readRow(serving, pane, old); row.PendingEffort == nil || row.Effort != "low" {
 		t.Fatalf("reconnect lost the pending pick: %+v", row)
@@ -73,8 +74,9 @@ func TestQueuedEffortConfirmationSurvivesReconnect(t *testing.T) {
 	}
 
 	later, _ := testNode(t)
-	later.share.Store(share)
-	share.receive(later)
+	later.carriedBooks = share
+	share.Switches().Join(switchConnection{later})
+	share.Switches().Receive(switchConnection{later}, later.state)
 	if row := readRow(later, pane, old); row.PendingEffort != nil || row.Effort != "high" {
 		t.Fatalf("later connection lost the confirmation: %+v", row)
 	}
@@ -126,7 +128,7 @@ func TestQueuedEffortRechecksIdleBeforeTyping(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlock()
-	if change := n.switches().EffortChange(sidA); change.Target() != "high" || change.Failed() {
+	if change := n.books().Picks().EffortChange(sidA); change.Target() != "high" || change.Failed() {
 		t.Fatalf("the effort request did not stay pending: %+v", change)
 	}
 	if got := drove(f); len(got) != 0 {
@@ -144,10 +146,10 @@ func sendWaitingForEffort(t *testing.T, n *Node) error {
 
 func TestFailedQueuedEffortClearsWhenPaneCloses(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusBlocked, nil)
-	n.switches().SetEffortChange(sidA, modelpool.NewEffortChange("high", "w1:p1", true))
+	n.books().Picks().SetEffortChange(sidA, modelpool.NewEffortChange("high", "w1:p1", true))
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	n.terminalEdits().TryEffortChange(sidA)
-	if change := n.switches().EffortChange(sidA); change.Target() != "" || change.Failed() {
+	if change := n.books().Picks().EffortChange(sidA); change.Target() != "" || change.Failed() {
 		t.Fatalf("closed pane left a failed effort change: %+v", change)
 	}
 }

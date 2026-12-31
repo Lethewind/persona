@@ -34,11 +34,13 @@ func (a *progressApp) call(_ context.Context, method string, params, result any)
 }
 
 func (a *progressApp) progress(message string, most int) Progress {
-	run := channel.Run{ID: "r1", ReplyTo: "m1", Ext: map[string]string{"chat_kind": "direct"}}
+	run := channel.Run{ID: "r1", Channel: "c", ReplyTo: "m1", Ext: map[string]string{"chat_kind": "direct"}}
 	if message != "" {
 		run.Ext["card"] = message
 	}
-	return NewProgress(channel.View{ID: "c", Capabilities: channel.Capabilities{MaxText: most, Progress: true}}, run, i18n.En, a.call, func(string, ...any) {})
+	view := channel.View{ID: "c", Kind: channel.KindIM, Source: channel.SourcePlugin, Installed: true, Enabled: true,
+		State: channel.StateConnected, Capabilities: channel.Capabilities{MaxText: most, Progress: true}}
+	return NewProgress(view, run, i18n.En, a.call, func(string, ...any) {})
 }
 
 func TestProgressIsOneMessage(t *testing.T) {

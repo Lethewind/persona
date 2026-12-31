@@ -156,7 +156,7 @@ func (s *Store) UndoLaunchSwitch(id string, restore *LaunchRestore, had bool, la
 }
 
 // AdoptSwitch takes what a launcher switch carried out on another connection wrote of a session
-// (switch_share.go), and writes it through this connection's hub: the fields the switch owns (launcher, model,
+// (switchflow/book.go), and writes it through this connection's hub: the fields the switch owns (launcher, model,
 // directory and the engine runtime whose start it is, start time, plan mode, pane, pending switch, the conversation's
 // earlier stretches and a handoff waiting for the next message) over this connection's record, the rest of it as this
 // connection has it (an ultracode observation the new claude's hooks made on this connection); the whole copy when there

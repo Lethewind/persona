@@ -71,7 +71,7 @@ func newSettling(t *testing.T) *settling {
 
 // manager is one that starts now: it knows the store alone.
 func (s *settling) manager(host logicalhistory.Host) *logicalhistory.Component {
-	return logicalhistory.New(host, nil, logicalhistory.WithRewound(&sync.Mutex{}, func(_ context.Context, to string, signal json.RawMessage, told time.Time) bool {
+	return logicalhistory.New(host, logicalhistory.WithRewound(&sync.Mutex{}, func(_ context.Context, to string, signal json.RawMessage, told time.Time) bool {
 		s.did = append(s.did, fmt.Sprintf("raise %s of %s", signal, to))
 		return s.keep && !told.IsZero()
 	}, func(_ context.Context, sender, to, id string, sent time.Time) bool {

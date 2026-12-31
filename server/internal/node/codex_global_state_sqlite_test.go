@@ -6,6 +6,7 @@ package node
 
 import (
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,9 +95,7 @@ func TestCodexDesktopChatRecognizesUnarchivedStateDBThreadWithRollout(t *testing
 		codexAppRow(subagentRun, paths[subagentRun], cwd, "Subagent", now, 0, "Codex Desktop")+
 		codexAppRow(unlistedShared, paths[unlistedShared], cwd, "Unlisted shared", now, 0, "persona")+
 		codexAppRow(listedShared, paths[listedShared], cwd, "Listed shared", now, 0, "persona"))
-	codexAppDBs.Lock()
-	clear(codexAppDBs.byHome)
-	codexAppDBs.Unlock()
+	appdb.StateRows.Reset()
 
 	for _, tc := range []struct {
 		name, id string

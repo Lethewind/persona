@@ -68,6 +68,7 @@ function compileSheet() {
     ...directionsCore,
     indexLeaderMachines: multiComputer.indexLeaderMachines,
     reconcileBoundRows,
+    assistantChatBranchRunKind: () => 'none',
     assistantChatState: () => '',
     ResourceRow,
     Wire,

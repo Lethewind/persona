@@ -111,13 +111,16 @@ func (b *feishuBot) diagnose(ctx context.Context, req wire.MCPToolCallParams) (s
 	}
 	ctx, cancel := context.WithTimeout(ctx, 50*time.Second)
 	defer cancel()
-	data, err := q.query(ctx, b.cfg)
+	started := time.Now()
+	data, err := b.queryReader(ctx, q)
 	if err != nil {
+		b.recordQuery(q, started, "", err)
 		return "", err
 	}
 	if !b.canDiagnose(q) {
 		return "", errors.New("run ended or query permissions changed")
 	}
+	b.recordQuery(q, started, data, nil)
 	return data, nil
 }
 

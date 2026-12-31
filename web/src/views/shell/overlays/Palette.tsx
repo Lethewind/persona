@@ -53,6 +53,7 @@ import { When } from "../../../ui/When";
 import { useCloseOnBack } from "../../../lib/back-close";
 import { copyFileMention, FilesHeading, FilesNotice, FileResultRow, openFileHit, usePaletteFiles, type FileRow, type PaletteFiles } from "../../palette/FilesSection";
 import { AgentConditions } from "../../palette/AgentConditions";
+import { PALETTE_TYPE } from "../../palette/palette-type";
 import { onDemand } from "../../../lib/on-demand";
 import type { PaletteAiSearchState } from "../../palette/AiSearchSection";
 import { useSavedSearches, type SavedSearchPanel } from "../../palette/SavedSearches";
@@ -101,10 +102,10 @@ type Row =
   | FileRow;
 
 // A result row's title, the line under it, and what its end says (a time, "Terminal"), as the Inbox, pane and
-// conversation rows write them.
-const ROW_TITLE = "block truncate text-[13px] font-medium text-ink";
-const ROW_DETAIL = "block truncate text-[11.5px] text-ink-3";
-const ROW_END = "shrink-0 text-[11px] text-ink-3";
+// conversation rows write them, on the palette's four sizes (PALETTE_TYPE).
+const ROW_TITLE = `block truncate ${PALETTE_TYPE.row} font-medium text-ink`;
+const ROW_DETAIL = `block truncate ${PALETTE_TYPE.detail} text-ink-3`;
+const ROW_END = `shrink-0 ${PALETTE_TYPE.detail} text-ink-3`;
 
 /** A Persona chat's line under its title: the words left unsent in its box while some wait, as on its sidebar row
  *  (#38161), else what it said last (`meta`). */
@@ -115,7 +116,7 @@ function ChatDetail({ s, meta }: { s: Session; meta: string }) {
 
 /** A group's heading above its first row ("Inbox", "Go to"), in a label's capitals; `asWritten`: one that holds a name
  *  (the pane's, the space's), which capitals would rewrite. */
-const groupHeadingClass = "px-2.5 pt-2 pb-1 text-[10.5px] font-medium tracking-[0.06em] text-ink-3";
+const groupHeadingClass = `px-2.5 pt-2 pb-1 ${PALETTE_TYPE.heading} font-medium tracking-[0.06em] text-ink-3`;
 function GroupHeading({ children, asWritten = false }: { children: React.ReactNode; asWritten?: boolean }) {
   return <div className={asWritten ? groupHeadingClass : `${groupHeadingClass} uppercase`}>{children}</div>;
 }
@@ -1274,7 +1275,7 @@ function PaletteView({
               }
             }}
             placeholder={command ? t("palette.command_placeholder") : files.ctx ? t("files-find.searching_placeholder") : t("palette.search_placeholder")}
-            className="min-w-0 flex-1 bg-transparent text-[14px] text-ink outline-none placeholder:text-ink-3"
+            className={`min-w-0 flex-1 bg-transparent ${PALETTE_TYPE.input} text-ink outline-none placeholder:text-ink-3`}
           />
           {/* the Agents list's filter choices, written into the query as its operators (#6589) */}
           {!command && aiMod && aiState && <aiMod.AiSearchHeaderControls ai={aiState} hasQuery={text.trim().length > 0} />}
@@ -1318,9 +1319,9 @@ function PaletteView({
                 row: (
                   <button ref={ref} type="button" {...option} onMouseMove={() => setActive(i)} onClick={() => pick(r)} className={rowClass}>
                     <span className="flex size-5 shrink-0 items-center justify-center">{c.icon && <Icon name={c.icon} size={13} className={c.danger ? "text-red" : "text-ink-3"} />}</span>
-                    <span className={`min-w-0 flex-1 truncate text-[13px] ${c.danger ? "text-red" : "text-ink"}`}>
+                    <span className={`min-w-0 flex-1 truncate ${PALETTE_TYPE.row} ${c.danger ? "text-red" : "text-ink"}`}>
                       {c.title}
-                      {c.detail && <span className="ml-2 text-[12px] text-ink-3">{c.detail}</span>}
+                      {c.detail && <span className={`ml-2 ${PALETTE_TYPE.detail} text-ink-3`}>{c.detail}</span>}
                     </span>
                     {c.chord && (
                       <span className="flex shrink-0 items-center gap-1 [@media(pointer:coarse)]:hidden">
@@ -1369,7 +1370,7 @@ function PaletteView({
                         templateSize={15}
                       />
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-ink">{r.hit.place.title}</span>
+                    <span className={`min-w-0 flex-1 truncate ${PALETTE_TYPE.row} font-medium text-ink`}>{r.hit.place.title}</span>
                   </>
                 );
               return {
@@ -1447,9 +1448,9 @@ function PaletteView({
                 <span className="flex size-5 shrink-0 items-center justify-center">{h.assistant ? <Icon name={isMain ? "home" : "spark"} size={14} className="text-ink-3" /> : <StatusMark state={st} />}</span>
                 <span className="min-w-0 flex-1">
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate text-[13px] font-medium text-ink" title={cli || undefined}>{chatTitle(h.s, Boolean(h.assistant), isMain, preferTab)}</span>
-                    {h.s.archived && <span data-archived-badge className="shrink-0 rounded-[5px] bg-field px-1.5 text-xs text-ink-3 shadow-hairline">{t("palette.archived")}</span>}
-                    {r.previous && <span className="shrink-0 rounded-[5px] bg-field px-1.5 text-[10.5px] text-ink-3 shadow-hairline">{t("palette.previous")}</span>}
+                    <span className={`truncate ${PALETTE_TYPE.row} font-medium text-ink`} title={cli || undefined}>{chatTitle(h.s, Boolean(h.assistant), isMain, preferTab)}</span>
+                    {h.s.archived && <span data-archived-badge className="shrink-0 rounded-[5px] bg-field px-1.5 text-label text-ink-3 shadow-hairline">{t("palette.archived")}</span>}
+                    {r.previous && <span className="shrink-0 rounded-[5px] bg-field px-1.5 text-label text-ink-3 shadow-hairline">{t("palette.previous")}</span>}
                   </span>
                   {h.evidence ? (
                     <span className={ROW_DETAIL} data-evidence={h.evidence.role}>
@@ -1479,8 +1480,8 @@ function PaletteView({
           )}
           {shown.length === 0 && command && !settingsLoading && (
             <div className="px-4 py-10 text-center">
-              <p className="text-[13px] font-medium text-ink">{t("palette.no_commands")}</p>
-              <p className="mt-0.5 text-[12px] text-ink-3">{t("palette.no_commands_hint")}</p>
+              <p className={`${PALETTE_TYPE.row} font-medium text-ink`}>{t("palette.no_commands")}</p>
+              <p className={`mt-0.5 ${PALETTE_TYPE.detail} text-ink-3`}>{t("palette.no_commands_hint")}</p>
             </div>
           )}
           {!command && runtimeSearch.Notice && <runtimeSearch.Notice search={runtimeSearch} onReturnFocus={() => input.current?.focus({ preventScroll: true })} />}
@@ -1490,9 +1491,9 @@ function PaletteView({
             <saved.module.EmptySearch query={q} onNewAgent={() => { onClose(); onNewAgent(); }} />}
         </div>
         {!command && saved.module && <saved.module.SavedSearchFooter query={text} state={saved.state} onSave={() => manage(true)} />}
-        {!command && saved.failed && <div role="alert" className="px-4 py-2 text-xs text-red">{t("palette.saved_searches_failed")} <button type="button" className="text-accent-ink underline" onClick={saved.retry}>{t("palette.saved_searches_retry")}</button></div>}
+        {!command && saved.failed && <div role="alert" className="px-4 py-2 text-label text-red">{t("palette.saved_searches_failed")} <button type="button" className="text-accent-ink underline" onClick={saved.retry}>{t("palette.saved_searches_retry")}</button></div>}
         {listable && saved.module && <saved.module.FilterAgentsList query={text} onFilter={filterList} show={showAgentsFilter} />}
-        <div className="flex items-center gap-3 border-t border-line bg-inset px-4 py-2 text-[11px] text-ink-3 [@media(pointer:coarse)]:hidden">
+        <div className="flex items-center gap-3 border-t border-line bg-inset px-4 py-2 text-label text-ink-3 [@media(pointer:coarse)]:hidden">
           <span className="flex items-center gap-1">
             <Kbd>↑</Kbd>
             <Kbd>↓</Kbd> {t("palette.select")}

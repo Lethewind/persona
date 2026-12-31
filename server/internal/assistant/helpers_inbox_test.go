@@ -74,6 +74,17 @@ func waitNeedsYouIdle(t *testing.T, s *Service) {
 	waitFor(t, "the inbox count teller to finish", func() bool { return !s.inbox.look().Telling() })
 }
 
+func renderNote(n record.InboxNote, owner string) string { return renderNoteIn(n, owner, "") }
+
+func renderNoteIn(n record.InboxNote, owner, language string) string {
+	return assist.RenderHandlingNote(n, owner, language)
+}
+
+// chainLine is a chain entry as the conversation reads it, its time in loc (the user's zone).
+func chainLine(e record.InboxChainEntry, loc *time.Location) string {
+	return inboxreconcile.FormatChainLine(e.At, e.Text, e.Detail, loc)
+}
+
 // speak has b write for people in lang, whatever the user's language is.
 func speak(b *inboxBook, lang i18n.Lang) { b.look().Speak(lang) }
 

@@ -84,6 +84,12 @@ export interface PlanTaskDispatch {
   args?: Record<string, string | number | boolean>;
 }
 
+export interface PlanTaskReroute {
+  from_machine: string;
+  to_machine: string;
+  reason?: string;
+}
+
 export interface PlanTask {
   title: string;
   prompt: string;
@@ -103,7 +109,10 @@ export interface PlanTask {
     choice?: string;
     session_id?: string;
     at?: string;
+    reroute?: PlanTaskReroute;
   };
+  /** Hub-owned reroute trail when a task moved off its originally requested computer. */
+  reroute?: PlanTaskReroute;
   cwd: string;
   workspace?: TaskWorkspace;
   workspace_inferred?: boolean;

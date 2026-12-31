@@ -15,6 +15,8 @@ import (
 const (
 	// CodeRateLimited is the open platform's generic frequency-limit business code.
 	CodeRateLimited = 99991400
+	// codeOpRateLimited is Feishu's operation-level frequency-limit business code.
+	codeOpRateLimited = 230429
 	// CodeChatRateLimited is the per-chat / per-message frequency-limit business code.
 	CodeChatRateLimited = 230020
 	// CodeMessageBeingSent is Feishu's transient send/reply code indicating the message is still being sent.
@@ -39,13 +41,13 @@ const (
 	WSMaxReconnectDelay = WSMaxReconnectInterval + WSMaxReconnectNonce
 )
 
-// RetryWait is the least wait before an answer is tried again. A throttled answer (HTTP 429, or code 99991400 on the
-// older APIs' 400) names it in x-ogw-ratelimit-reset, the seconds until the gateway's window resets; a standard
-// Retry-After counts when it is longer. The per-chat send limit's window is chatLimitWindow.
+// RetryWait is the least wait before an answer is tried again. A throttled answer (HTTP 429, or code 99991400 /
+// 230429 on 400 or 200 responses) names it in x-ogw-ratelimit-reset, the seconds until the gateway's window resets; a
+// standard Retry-After counts when it is longer. The per-chat send limit's window is chatLimitWindow.
 // https://open.feishu.cn/document/server-docs/api-call-guide/frequency-control
 func RetryWait(h http.Header, status, code int, chatLimitWindow time.Duration) time.Duration {
 	after := RetryAfterDelay(h.Get("Retry-After"))
-	if status == http.StatusTooManyRequests || code == CodeRateLimited {
+	if status == http.StatusTooManyRequests || code == CodeRateLimited || code == codeOpRateLimited {
 		if d, ok := parseDeltaSeconds(h.Get("X-Ogw-Ratelimit-Reset")); ok && d > 0 {
 			after = max(after, d)
 		}

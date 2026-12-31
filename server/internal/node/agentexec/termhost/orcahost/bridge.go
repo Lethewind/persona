@@ -105,8 +105,9 @@ type BridgeLocal interface {
 	KeepBotQuestions([]orcawire.BotQuestion)
 	PublishChats(map[string]string)
 	PublishBotHomes(*BotHomes)
-	// BotsChanged tells the manager that what BotRoster answers changed.
-	BotsChanged()
+	// BotsChanged tells the manager that what BotRoster answers changed, or whose a chat is. With ofBots, the chats that Orca lists of its
+	// bots, by its session ids, it does so only when the book had one of them, open or closed, as nobody's. It has it as the bot's then.
+	BotsChanged(ofBots map[string]proto.BotRef)
 	Watched(session string) bool // whether the hub watches the session
 	Preview(string) string
 	Images([]proto.Image) ([]string, error)
@@ -315,7 +316,8 @@ func (b *Bridge) refresh(ctx context.Context) {
 	if running {
 		b.recheckBots(ctx, chats)
 	}
-	names := chatNames(chats, tabTitles, tabCustomTitles, b.bots.botMeta())
+	meta := b.bots.botMeta()
+	names := chatNames(chats, tabTitles, tabCustomTitles, meta)
 	var st *orcart.Status
 	var agents []string // the agents Orca found installed and runs as chats (bridge_start.go)
 	if running {
@@ -352,6 +354,9 @@ func (b *Bridge) refresh(ctx context.Context) {
 		entry, name := bookEntry(c.orca, c.agent, h.provider, c.tree, c.rev), names[c.orca]
 		entry.Title, entry.Named, entry.BotID, entry.Bot, entry.Home, entry.Untitled = name.title, name.named, name.botID, name.bot, name.home, name.untitled
 		entry.Nobodys = name.nobodys
+		if meta != nil {
+			_, entry.OwnershipChecked = meta.nobodys[c.orca]
+		}
 		entry = b.local.NoteChat(entry, now)
 		persona := entry.Persona
 		nobodys[persona] = entry.Nobodys

@@ -72,6 +72,6 @@ func (s *Service) criterionEvidenceRefreshRoutes() {
 			apierr.Write(w, http.StatusNotFound, errors.New("to-do not found"))
 			return
 		}
-		apierr.WriteJSON(w, map[string]any{"todo": s.withBrief(formatTodo(current))})
+		apierr.WriteJSON(w, map[string]any{"todo": s.withBrief(formatTodo(*current.Told(r.Context(), s.taskRunLinks)))})
 	})
 }

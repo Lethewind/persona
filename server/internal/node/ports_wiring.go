@@ -33,7 +33,7 @@ func (s portSources) IsShellCommand(cmd string) bool        { return shellProgra
 func init() {
 	nodeRequest("port.dial", func(n *Node, ctx context.Context, raw json.RawMessage) (any, error) {
 		dialer := machineops.NewPortDialer(
-			&n.ports, n.streams, n.screenLinks, n.screenMedia,
+			&n.ports, n.streams, &n.links, screenLinksOn, n.screenMedia,
 			func(pair string, conn net.Conn) net.Conn {
 				if n.inputs != nil {
 					return n.inputs.Wrap(pair, conn)

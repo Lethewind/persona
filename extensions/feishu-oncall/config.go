@@ -10,10 +10,18 @@ import (
 )
 
 type extConfig struct {
-	DiagnosticCommands string `json:"diagnostic_commands"`
-	AlertURLPattern    string `json:"alert_url_pattern"`
-	AlertTitlePattern  string `json:"alert_title_pattern"`
-	Playbook           string `json:"playbook"`
+	TestChat           string   `json:"test_chat_id"`
+	Machines           []string `json:"diagnostic_machines"`
+	TraceRoot          string   `json:"trace_directory"`
+	TraceChats         string   `json:"trace_chat_ids"`
+	JoinMode           string   `json:"owner_join_mode"`
+	JoinProfile        string   `json:"owner_join_profile"`
+	JoinInviters       string   `json:"owner_join_inviters"`
+	JoinChats          string   `json:"owner_join_chats"`
+	DiagnosticCommands string   `json:"diagnostic_commands"`
+	AlertURLPattern    string   `json:"alert_url_pattern"`
+	AlertTitlePattern  string   `json:"alert_title_pattern"`
+	Playbook           string   `json:"playbook"`
 
 	EvidenceMode          string `json:"evidence_mode"`
 	JoinDebounceMS        int    `json:"join_debounce_ms"`

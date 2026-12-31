@@ -21,6 +21,12 @@ import (
 // The tests below moved out of the assistant root package so their coverage lives with the placement component.
 // They drive the Service through the same MCP tool and HTTP surface external schedulers use.
 
+type queuePlanReroute struct {
+	FromMachine string `json:"from_machine"`
+	ToMachine   string `json:"to_machine"`
+	Reason      string `json:"reason"`
+}
+
 type queuePlanTask struct {
 	Machine              string                              `json:"machine"`
 	Cwd                  string                              `json:"cwd"`
@@ -28,6 +34,7 @@ type queuePlanTask struct {
 	Queue                *queuePlanQueue                     `json:"queue"`
 	PlacementConstraints *assistantwire.PlacementConstraints `json:"placement_constraints"`
 	Placement            *queuePlanAudit                     `json:"placement,omitempty"`
+	Reroute              *queuePlanReroute                   `json:"reroute,omitempty"`
 }
 
 type queuePlanQueue struct {
@@ -439,6 +446,143 @@ func TestProactiveSpillBeforeRefusalHonorsPlacementPins(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAdmissionSpillSameOSGuardAndRerouteTrail(t *testing.T) {
+	t.Run("linux target refuses cross-OS spill to darwin and stays queued", func(t *testing.T) {
+		svc, hub, devs, st := newQueuePlacementServiceAdm(t, map[string]any{
+			"enabled":       true,
+			"dynamic_slots": "on",
+			"spill":         "on_refusal",
+		}, nil)
+		// Overload linux-heavy and make all other Linux machines unreachable, leaving only darwin mac-1 healthy.
+		devs.samples["linux-heavy"] = makeSample(99.0, 32, 31, 16)
+		devs.samples["mac-1"] = makeSample(0.2, 32, 4, 0)
+		for i := range hub.devices {
+			if hub.devices[i].ID != "linux-heavy" && hub.devices[i].ID != "mac-1" {
+				hub.devices[i].Reachable = false
+			}
+		}
+		planID := startQueueTask(t, svc, st, `{"tasks":[{"title":"Linux build","prompt":"Run linux toolchain","machine":"linux-heavy","cwd":"~/repo","role":"worker","readonly":true,"goal":"Build","user_requested":true,"why":"Linux target"}]}`)
+		assertNoQueueStart(t, hub)
+		tasks := queuePlanTasks(t, st, planID)
+		if len(tasks) != 1 || tasks[0].Machine != "linux-heavy" || tasks[0].Reroute != nil {
+			t.Fatalf("linux task must not spill to darwin: %+v", tasks)
+		}
+	})
+
+	t.Run("darwin target refuses cross-OS spill to linux", func(t *testing.T) {
+		svc, hub, devs, st := newQueuePlacementServiceAdm(t, map[string]any{
+			"enabled":       true,
+			"dynamic_slots": "on",
+			"spill":         "on_refusal",
+		}, nil)
+		// Exhaust mac-1 memory so it refuses while linux-idle has plenty of headroom.
+		devs.samples["mac-1"] = makeSample(0.2, 16, 15, 4)
+		devs.samples["linux-idle"] = makeSample(0.2, 32, 4, 0)
+		for i := range hub.devices {
+			if hub.devices[i].ID != "mac-1" && hub.devices[i].ID != "linux-idle" {
+				hub.devices[i].Reachable = false
+			}
+		}
+		planID := startQueueTask(t, svc, st, `{"tasks":[{"title":"macOS build","prompt":"Run xcodebuild","machine":"mac-1","cwd":"~/repo","role":"worker","readonly":true,"goal":"Build","user_requested":true,"why":"macOS target"}]}`)
+		assertNoQueueStart(t, hub)
+		tasks := queuePlanTasks(t, st, planID)
+		if len(tasks) != 1 || tasks[0].Machine != "mac-1" || tasks[0].Reroute != nil {
+			t.Fatalf("darwin task must not spill to linux: %+v", tasks)
+		}
+	})
+
+	t.Run("linux target spills to same-OS linux candidate and persists reroute trail", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, policy string
+		}{
+			{"unset policy", ""},
+			{"explicit flexible", "flexible"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				svc, hub, devs, st := newQueuePlacementServiceAdm(t, map[string]any{
+					"enabled":       true,
+					"dynamic_slots": "on",
+					"spill":         "on_refusal",
+				}, nil)
+				devs.samples["linux-heavy"] = makeSample(99.0, 32, 31, 16)
+				devs.samples["linux-idle"] = makeSample(0.2, 32, 4, 0)
+				// mac-1 has even more headroom than linux-idle, proving the OS guard excludes it rather than luck.
+				devs.samples["mac-1"] = makeSample(0.1, 64, 4, 0)
+				for i := range hub.devices {
+					id := hub.devices[i].ID
+					if id != "linux-heavy" && id != "linux-idle" && id != "mac-1" {
+						hub.devices[i].Reachable = false
+					}
+				}
+				task := map[string]any{
+					"title": "Linux build", "prompt": "Run checks", "machine": "linux-heavy", "cwd": "~/repo",
+					"role": "worker", "readonly": true, "goal": "Build", "user_requested": true, "why": "Linux target",
+				}
+				if tc.policy != "" {
+					task["machine_policy"] = tc.policy
+				}
+				raw, err := json.Marshal(map[string]any{"tasks": []any{task}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				planID := startQueueTask(t, svc, st, string(raw))
+				waitQueueStart(t, hub, "linux-idle")
+				waitQueuePlacementChoice(t, st, planID, "linux-idle")
+				tasks := queuePlanTasks(t, st, planID)
+				if len(tasks) != 1 || tasks[0].Machine != "linux-idle" {
+					t.Fatalf("expected same-OS spill to linux-idle, got %+v", tasks)
+				}
+				if r := tasks[0].Reroute; r == nil || r.FromMachine != "linux-heavy" || r.ToMachine != "linux-idle" || r.Reason == "" {
+					t.Fatalf("persisted reroute trail missing or wrong: %+v", r)
+				}
+			})
+		}
+	})
+
+	t.Run("proactive spill skips higher-headroom darwin machine for linux task", func(t *testing.T) {
+		svc, hub, devs, st := newQueuePlacementServiceAdm(t, map[string]any{
+			"enabled":       true,
+			"dynamic_slots": "on",
+			"spill":         "proactive",
+		}, nil)
+		devs.samples["linux-heavy"] = makeSample(6.5, 32, 12, 1)
+		devs.samples["mac-1"] = makeSample(0.1, 64, 4, 0)
+		for i := range hub.devices {
+			if hub.devices[i].ID != "linux-heavy" && hub.devices[i].ID != "mac-1" {
+				hub.devices[i].Reachable = false
+			}
+		}
+		planID := startQueueTask(t, svc, st, `{"tasks":[{"title":"Linux proactive check","prompt":"Run checks","machine":"linux-heavy","cwd":"~/repo","role":"worker","readonly":true,"goal":"Verify","user_requested":true,"why":"Linux target"}]}`)
+		waitQueueStart(t, hub, "linux-heavy")
+		tasks := queuePlanTasks(t, st, planID)
+		if len(tasks) != 1 || tasks[0].Machine != "linux-heavy" || tasks[0].Reroute != nil {
+			t.Fatalf("proactive spill crossed OS boundary: %+v", tasks)
+		}
+	})
+
+	t.Run("explicit placement_constraints.os allows cross-OS spill when requested", func(t *testing.T) {
+		svc, hub, devs, st := newQueuePlacementServiceAdm(t, map[string]any{
+			"enabled":       true,
+			"dynamic_slots": "on",
+			"spill":         "on_refusal",
+		}, nil)
+		devs.samples["linux-heavy"] = makeSample(99.0, 32, 31, 16)
+		devs.samples["mac-1"] = makeSample(0.2, 32, 4, 0)
+		for i := range hub.devices {
+			if hub.devices[i].ID != "linux-heavy" && hub.devices[i].ID != "mac-1" {
+				hub.devices[i].Reachable = false
+			}
+		}
+		planID := startQueueTask(t, svc, st, `{"tasks":[{"title":"Explicit darwin fallback","prompt":"Run checks","machine":"linux-heavy","cwd":"~/repo","role":"worker","readonly":true,"goal":"Verify","user_requested":true,"why":"Allow macOS","placement_constraints":{"os":"darwin"}}]}`)
+		waitQueueStart(t, hub, "mac-1")
+		waitQueuePlacementChoice(t, st, planID, "mac-1")
+		tasks := queuePlanTasks(t, st, planID)
+		if len(tasks) != 1 || tasks[0].Machine != "mac-1" || tasks[0].Reroute == nil || tasks[0].Reroute.FromMachine != "linux-heavy" || tasks[0].Reroute.ToMachine != "mac-1" {
+			t.Fatalf("explicit placement_constraints.os did not allow spill to mac-1: %+v", tasks)
+		}
+	})
 }
 
 func TestPlacementAssignHardConstraintsAdmissionCASAndAudit(t *testing.T) {

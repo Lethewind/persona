@@ -1,6 +1,10 @@
 package assistantwire
 
-import "time"
+import (
+	"time"
+
+	"github.com/nwverse/persona/server/internal/aiwire"
+)
 
 // ChannelPaceState is the lifecycle state of shared HTTP 429 coordination for one upstream channel.
 type ChannelPaceState string
@@ -127,6 +131,8 @@ func (m ChannelPaceMode) Valid() bool {
 type ChannelPacePolicy struct {
 	// Mode toggles shared channel 429 pacing and cooldown coordination (empty or "enabled": active; "disabled": off).
 	Mode ChannelPaceMode `json:"mode,omitempty"`
+	// ModelLimits bounds manager model calls independently of worker wake pacing.
+	ModelLimits []aiwire.ModelLimit `json:"model_limits,omitempty"`
 	// DispatchPacing opts concurrent non-429 wakes and task starts into gentle per-channel pacing when the channel
 	// is cooling or recovering (default: false).
 	DispatchPacing bool `json:"dispatch_pacing,omitempty"`

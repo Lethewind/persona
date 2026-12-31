@@ -5,12 +5,12 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/assistant/models"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestRetryLaunchersPriorityAndTaskTypeGuard(t *testing.T) {
@@ -404,9 +404,9 @@ func TestMachineFallbackLauncherOrder(t *testing.T) {
 		_ = json.Unmarshal(raw, &p)
 		name, _ := p["launcher"].(string)
 		if name == "primary" {
-			return segmentTarget{Registered: false}, nil
+			return devicewire.SegmentTarget{Registered: false}, nil
 		}
-		return segmentTarget{Registered: true, Engine: models.ReplacementAgentKind(name, ""), SupervisionPolicy: true, Prepare: true}, nil
+		return devicewire.SegmentTarget{Registered: true, Engine: models.ReplacementAgentKind(name, ""), SupervisionPolicy: true, Prepare: true}, nil
 	})
 	s, ctx := newTestService(t, f), context.Background()
 	check := func(label, want string, cfg Settings) {

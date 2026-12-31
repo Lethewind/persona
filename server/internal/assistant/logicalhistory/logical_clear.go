@@ -8,9 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
@@ -23,6 +20,8 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"net/http"
+	"time"
 )
 
 const (
@@ -145,10 +144,10 @@ func clearRefusal(ctx context.Context, out assistantwire.DirectionClearResponse,
 }
 
 func (c *Component) DirectionClearEligible(ctx context.Context, id string) bool {
-	if seat, ok := c.w.ActiveSupervisor(ctx, id); ok && seat.IsSpace() {
+	if seat, ok := c.supervision.ActiveSupervisor(ctx, id); ok && seat.IsSpace() {
 		return true
 	}
-	outside, ended, loaded := c.w.DirectionClearFacts(ctx, id)
+	outside, ended, loaded := c.spaces.DirectionClearFacts(ctx, id)
 	return loaded && !outside && !ended
 }
 
@@ -158,7 +157,7 @@ func (c *Component) SupportsDirectionClear(machine string) bool {
 }
 
 func (c *Component) directionClearTurn(ctx context.Context, machine, session string) (*assistantwire.DirectionClearTurn, error) {
-	body, err := c.w.PhysicalCall(ctx, PhysicalReadOnly, 0, nil, machine, "assistant.segment.turn", map[string]any{"session_id": session})
+	body, err := c.devices.PhysicalCall(ctx, PhysicalReadOnly, 0, nil, machine, "assistant.segment.turn", map[string]any{"session_id": session})
 	if err != nil {
 		return nil, err
 	}
@@ -209,8 +208,12 @@ func directionClearTurnAtRest(status assistantwire.DirectionClearTurnStatus) boo
 }
 
 func (c *Component) ClearHasInteraction(machine, id, physicalMachine, physicalSession string) bool {
-	for _, ix := range c.w.PendingInteractions() {
-		if ix.MachineID == machine && ix.SessionID == id || c.w.PhysicalSameMachine(ix.MachineID, physicalMachine) && ix.SessionID == physicalSession {
+	if c.supervision == nil {
+		return false
+	}
+	for _, ix := range c.supervision.PendingInteractions() {
+		if c.sameMachine(ix.MachineID, machine) && ix.SessionID == id ||
+			c.sameMachine(ix.MachineID, physicalMachine) && ix.SessionID == physicalSession {
 			return true
 		}
 	}
@@ -224,7 +227,7 @@ func (s *Component) clearDirection(ctx context.Context, id string, p assistantwi
 	if !ok {
 		return clearRefusal(ctx, out, clearUnavailable), nil
 	}
-	if rootMachine != s.w.SettingsMachineID(ctx) || !s.DirectionClearEligible(ctx, id) {
+	if p.MachineID != s.platform.Settings(ctx).MachineID || !s.DirectionClearEligible(ctx, id) {
 		return clearRefusal(ctx, out, clearIneligible), nil
 	}
 	c, err := s.host.LogicalConversation(ctx, st, rootMachine, id)
@@ -256,10 +259,10 @@ func (s *Component) clearDirection(ctx context.Context, id string, p assistantwi
 		}
 		return s.DirectionClearReceipt(ctx, st, c, old, out)
 	}
-	if !s.w.SegmentsEnabled(ctx) {
+	if !s.platform.SegmentsEnabled(ctx) {
 		return clearRefusal(ctx, out, clearUnavailable), nil
 	}
-	_, guest, err := s.w.GuestOf(ctx, rootMachine, id)
+	_, guest, err := s.supervision.GuestOf(ctx, rootMachine, id)
 	if err != nil {
 		return out, err
 	}
@@ -326,22 +329,22 @@ func (s *Component) clearDirection(ctx context.Context, id string, p assistantwi
 	// A pick saved in place out of a managed private profile left sends refused; Clear moves on where it last ran, and
 	// says so once it commits (signedOut, clearSignedOutNotice).
 	var signedOut string
-	if ran, known := s.PhysicalDevices().Session(machine, session); known && s.w.Models().SignedOutFallback(ctx, machine, target.Launcher, ran.Launcher) {
+	if ran, known := s.PhysicalDevices().Session(machine, session); known && s.models.Models().SignedOutFallback(ctx, machine, target.Launcher, ran.Launcher) {
 		signedOut, target.Launcher, target.Runtime, target.Channel, target.Model, target.Effort = target.Launcher, ran.Launcher, "", "", "", ""
 	}
-	supervisionPolicy, engine, err := s.w.LogicalTargetCheck(ctx, machine, target.Launcher)
+	targetInfo, err := s.models.LogicalTarget(ctx, machine, target.Launcher, "")
 	if err != nil {
 		return out, err
 	}
-	if !supervisionPolicy {
-		return out, s.w.SupervisionRuntimeRefusal(ctx, machine)
+	if !targetInfo.SupervisionPolicy {
+		return out, s.supervision.SupervisionRuntimeRefusal(ctx, machine)
 	}
-	target.ConfigDir, err = s.w.Models().SwitchConfigDir(ctx, engine, "")
+	target.ConfigDir, err = s.models.Models().SwitchConfigDir(ctx, targetInfo.Engine, "")
 	if err != nil {
 		return out, err
 	}
 	if c == nil {
-		c, err = s.w.AdoptLogicalSwitchSource(ctx, st, rootMachine, id, row, known, false)
+		c, err = s.AdoptLogicalSwitchSource(ctx, st, rootMachine, id, row, known, false)
 		if err != nil {
 			return out, err
 		}
@@ -378,7 +381,7 @@ func (s *Component) DirectionClearReceipt(ctx context.Context, st LogicalSwitchS
 		if err := s.AdvanceDirectionClear(context.WithoutCancel(ctx), st, c, op.OperationID); err != nil {
 			s.host.Logf("assistant: direction clear awaits reconciliation: %v", err)
 		}
-		s.w.HistoryWake()
+		s.historyFeed.HistoryWake()
 		var err error
 		op, err = st.ConversationSwitch(ctx, c.MachineID, c.SessionID, op.OperationID)
 		if err != nil || op == nil {
@@ -420,7 +423,7 @@ func (s *Component) directionClearContext(ctx context.Context, st LogicalConvers
 	if !active || !ok {
 		return ctx, nil
 	}
-	handoff, err := s.w.ConversationInputHandoff(ctx, switches, conv, a.ID)
+	handoff, err := convswitch.InputHandoff(ctx, switches, conv, a.ID)
 	if err != nil || len(handoff) == 0 {
 		return ctx, err
 	}
@@ -435,7 +438,7 @@ func (s *Component) directionClearContext(ctx context.Context, st LogicalConvers
 
 func (s *Component) DirectionClearInProgress(ctx context.Context, machine, id string) bool {
 	st, ok := s.host.Store().(LogicalConversationStore)
-	if !ok || !s.w.SupervisionRoleOf(ctx, id).IsLeader() {
+	if !ok || !s.supervision.SupervisionRoleOf(ctx, id).IsLeader() {
 		return false
 	}
 	c, err := st.LogicalConversation(ctx, machine, id)
@@ -484,33 +487,33 @@ func (s *Component) AdvanceDirectionClear(ctx context.Context, st LogicalSwitchS
 	if intent == nil {
 		return db.ErrConversationEpoch
 	}
-	if s.w.ExpireLogicalSwitch(ctx, st, current, time.Now()) {
+	if s.ExpireLogicalSwitch(ctx, st, current, time.Now()) {
 		return nil
 	}
 	if !s.DirectionClearEligible(ctx, current.SessionID) {
 		return s.RejectDirectionClear(ctx, st, current, clearIneligible)
 	}
 	if !s.SupportsDirectionClear(intent.Target.MachineID) {
-		if s.w.MachinePhysicallyOffline(ctx, intent.Target.MachineID) {
+		if s.devices.MachinePhysicallyOffline(ctx, intent.Target.MachineID) {
 			return apierr.ErrOffline
 		}
 		return s.RejectDirectionClear(ctx, st, current, clearUnsupported)
 	}
-	return s.w.AdvanceLogicalSwitch(ctx, st, current, intent)
+	return s.AdvanceLogicalSwitch(ctx, st, current, intent)
 }
 
 func (s *Component) RejectDirectionClear(ctx context.Context, st LogicalSwitchStore, c *db.LogicalConversation, reason string) error {
 	cancelled, err := st.CancelConversationSwitch(ctx, c.MachineID, c.SessionID, c.Switch.OperationID, c.Epoch, reason)
 	if cancelled {
-		s.w.AfterLogicalSwitchCancel(ctx, st, c.MachineID, c.SessionID)
+		s.AfterLogicalSwitchCancel(ctx, st, c.MachineID, c.SessionID)
 		s.ResumeDirectionClearDeliveries(c.MachineID, c.SessionID)
 	}
 	return err
 }
 
 func (c *Component) ResumeDirectionClearDeliveries(machine, session string) {
-	c.w.WakeSchedule()
-	c.w.WakeRelaysFor(machine, session)
+	c.schedule.WakeSchedule()
+	c.delivery.WakeRelaysFor(machine, session)
 }
 
 func (s *Component) PrepareDirectionClear(ctx context.Context, st LogicalSwitchStore, c *db.LogicalConversation, intent *DirectionClearIntent) error {
@@ -549,9 +552,9 @@ func (s *Component) PrepareDirectionClear(ctx context.Context, st LogicalSwitchS
 // there too. It is dated after the clear floor, so the cleared feed shows it, and a clear that never commits writes none.
 func (s *Component) ClearSignedOutNotice(ctx context.Context, c *db.LogicalConversation, operation string, intent *DirectionClearIntent) {
 	if a, ok := c.Active(); ok && intent.SignedOut != "" && c.ClearFloorAt != nil {
-		s.w.Models().SignedOutPinMoved(ctx, c.SessionID, intent.SignedOut, a.Launcher)
+		s.models.Models().SignedOutPinMoved(ctx, c.SessionID, intent.SignedOut, a.Launcher)
 		text := i18n.T(s.host.Lang(ctx), "assistant-conversation_segments.clear_signed_out_notice", i18n.Args{"launcher": intent.SignedOut, "fallback": a.Launcher})
-		_, _, _ = s.w.AppendFeedItem(ctx, "clear-signed-out-"+operation, true, c.SessionID, assistantwire.FeedNotice, "", assistantwire.FeedNoticeBody{Text: text}, c.ClearFloorAt.Add(time.Microsecond))
+		_, _, _ = s.historyFeed.AppendFeedItem(ctx, "clear-signed-out-"+operation, true, c.SessionID, assistantwire.FeedNotice, "", assistantwire.FeedNoticeBody{Text: text}, c.ClearFloorAt.Add(time.Microsecond))
 	}
 }
 
@@ -563,7 +566,7 @@ func (s *Component) ActivateDirectionClear(ctx context.Context, st LogicalSwitch
 	if !ok || !active {
 		return db.ErrConversationEpoch
 	}
-	end, err := s.w.LogicalSwitchTail(histguard.WithLiveRead(ctx), c, a)
+	end, err := s.LogicalSwitchTail(histguard.WithLiveRead(ctx), c, a)
 	if err != nil {
 		return err
 	}
@@ -586,12 +589,12 @@ func (s *Component) interruptDirectionTurn(ctx context.Context, st LogicalSwitch
 	if !ok || a.ID != current.Switch.SourceSegment {
 		return "", db.ErrConversationEpoch
 	}
-	data, err := s.w.PhysicalCall(ctx, PhysicalLeased, 0, lease, a.MachineID, "assistant.segment.interrupt", map[string]any{
+	data, err := s.devices.PhysicalCall(ctx, PhysicalLeased, 0, lease, a.MachineID, "assistant.segment.interrupt", map[string]any{
 		"session_id": a.SessionID, "expected_turn_id": proof.TurnID, "expires_at": proof.ExpiresAt, "segment_epoch": current.Epoch,
 	})
 	if err != nil {
 		var refusal *rpc.Error
-		if errors.As(s.w.BusError(err), &refusal) {
+		if errors.As(s.supervision.BusError(err), &refusal) {
 			return clearStoredCode(refusal.Code), nil
 		}
 		return clearInterruptUnconfirmed, nil

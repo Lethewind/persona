@@ -16,7 +16,10 @@
 //persona:layer library
 package inboxread
 
-import "reflect"
+import (
+	"reflect"
+	"sync"
+)
 
 // Clone returns a deep, fully independent copy of in. Scalar values are copied;
 // pointers, interfaces, slices, arrays and maps are duplicated recursively, so
@@ -27,67 +30,112 @@ import "reflect"
 // by the root's listed projection before a snapshot leaves the book. A nil
 // pointer, map, slice or interface clones to the same nil kind.
 func Clone[T any](in T) T {
-	v := reflect.ValueOf(in)
-	if !v.IsValid() {
-		return in
-	}
-	return deepCopy(v).Interface().(T)
+	detach(reflect.ValueOf(&in).Elem())
+	return in
 }
 
-func deepCopy(v reflect.Value) reflect.Value {
-	switch v.Kind() {
-	case reflect.Ptr:
-		if v.IsNil() {
-			return reflect.Zero(v.Type())
+// clonePlan is what a copy has to visit in the values of one type.
+type clonePlan struct {
+	refs   bool  // a plain assignment would leave memory shared that Clone promises to duplicate
+	fields []int // a struct's exported fields for which refs holds
+}
+
+var clonePlans sync.Map // reflect.Type -> clonePlan, for structs and arrays
+
+// planOf follows only what a value holds in place, so a recursive type ends at its first pointer, slice or map.
+func planOf(t reflect.Type) clonePlan {
+	switch t.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map:
+		return clonePlan{refs: true}
+	case reflect.Struct, reflect.Array:
+	default:
+		return clonePlan{}
+	}
+	if cached, ok := clonePlans.Load(t); ok {
+		return cached.(clonePlan)
+	}
+	var p clonePlan
+	if t.Kind() == reflect.Array {
+		p.refs = planOf(t.Elem()).refs
+	} else {
+		for i := range t.NumField() {
+			// An unexported field is left out: the whole-struct copy already holds its value.
+			if f := t.Field(i); f.IsExported() && planOf(f.Type).refs {
+				p.fields = append(p.fields, i)
+			}
 		}
-		cp := reflect.New(v.Elem().Type())
-		cp.Elem().Set(deepCopy(v.Elem()))
+		p.refs = len(p.fields) > 0
+	}
+	clonePlans.Store(t, p)
+	return p
+}
+
+// detach gives v, a settable plain copy, its own copy of everything it still shares with its source, except through
+// unexported fields.
+func detach(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map:
+		if !v.IsNil() {
+			v.Set(deepCopy(v))
+		}
+	case reflect.Struct:
+		for _, i := range planOf(v.Type()).fields {
+			detach(v.Field(i))
+		}
+	case reflect.Array:
+		if planOf(v.Type()).refs {
+			for i := range v.Len() {
+				detach(v.Index(i))
+			}
+		}
+	}
+}
+
+// deepCopy returns an independent copy of v and only reads v, which may be the source's own memory.
+func deepCopy(v reflect.Value) reflect.Value {
+	t := v.Type()
+	switch t.Kind() {
+	case reflect.Pointer:
+		if v.IsNil() {
+			return v
+		}
+		cp := reflect.New(t.Elem())
+		cp.Elem().Set(v.Elem())
+		detach(cp.Elem())
 		return cp
 	case reflect.Interface:
 		if v.IsNil() {
-			return reflect.Zero(v.Type())
+			return v
 		}
-		cp := reflect.New(v.Type()).Elem()
-		cp.Set(deepCopy(v.Elem()))
-		return cp
-	case reflect.Struct:
-		cp := reflect.New(v.Type()).Elem()
-		cp.Set(v) // copies every field, including unexported scalars and time.Location pointers
-		t := v.Type()
-		for i := 0; i < v.NumField(); i++ {
-			f := t.Field(i)
-			if f.PkgPath != "" {
-				continue // unexported: the whole-struct copy already holds its value
-			}
-			// Recurse every exported field: a nested struct's slices and pointers
-			// (for example an embedded offers block's Actions) must not stay shared.
-			cp.Field(i).Set(deepCopy(v.Field(i)))
-		}
-		return cp
+		return deepCopy(v.Elem())
 	case reflect.Slice:
 		if v.IsNil() {
-			return reflect.Zero(v.Type())
+			return v
 		}
-		cp := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-		for i := 0; i < v.Len(); i++ {
-			cp.Index(i).Set(deepCopy(v.Index(i)))
+		cp := reflect.MakeSlice(t, v.Len(), v.Len())
+		reflect.Copy(cp, v)
+		if planOf(t.Elem()).refs {
+			for i := range cp.Len() {
+				detach(cp.Index(i))
+			}
 		}
 		return cp
 	case reflect.Map:
 		if v.IsNil() {
-			return reflect.Zero(v.Type())
+			return v
 		}
-		cp := reflect.MakeMapWithSize(v.Type(), v.Len())
-		it := v.MapRange()
-		for it.Next() {
+		cp := reflect.MakeMapWithSize(t, v.Len())
+		for it := v.MapRange(); it.Next(); {
 			cp.SetMapIndex(deepCopy(it.Key()), deepCopy(it.Value()))
 		}
 		return cp
-	case reflect.Array:
-		cp := reflect.New(v.Type()).Elem()
-		for i := 0; i < v.Len(); i++ {
-			cp.Index(i).Set(deepCopy(v.Index(i)))
+	case reflect.Struct, reflect.Array:
+		if !planOf(t).refs {
+			return v
 		}
+		cp := reflect.New(t).Elem()
+		cp.Set(v)
+		detach(cp)
 		return cp
 	default:
 		return v

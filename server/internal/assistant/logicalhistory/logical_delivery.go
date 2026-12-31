@@ -4,14 +4,13 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"net/http"
-
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"net/http"
 )
 
 type LogicalDeliveryStore interface {
@@ -49,7 +48,7 @@ func (s *Component) ReconcileLogicalInput(ctx context.Context, st LogicalSwitchS
 	if input.DispatchSegment == "" || input.DispatchMachine == "" || input.DispatchSession == "" || input.DispatchEpoch <= 0 {
 		return blocked("original dispatch identity unknown; explicit audited resolution required")
 	}
-	raw, err := s.w.PhysicalCall(ctx, PhysicalReadOnly, 0, nil, input.DispatchMachine, "assistant.segment.input", map[string]any{"session_id": input.DispatchSession, "client_msg_id": input.ClientMsgID})
+	raw, err := s.devices.PhysicalCall(ctx, PhysicalReadOnly, 0, nil, input.DispatchMachine, "assistant.segment.input", map[string]any{"session_id": input.DispatchSession, "client_msg_id": input.ClientMsgID})
 	var receipt struct {
 		Accepted bool `json:"accepted"`
 		Rejected bool `json:"rejected"`
@@ -88,11 +87,11 @@ func (s *Component) ReconcileLogicalInput(ctx context.Context, st LogicalSwitchS
 	}
 	s.LogicalRebind(ctx, next)
 	if operation != "" && outcome == "rejected" && c.Switch != nil && ClearIntent(c.Switch) == nil {
-		s.w.LogicalSwitchRejectedNotice(ctx, cmp.Or(next, c), c.Switch, "first turn refused")
+		s.LogicalSwitchRejectedNotice(ctx, cmp.Or(next, c), c.Switch, "first turn refused")
 	}
 	s.LogicalChanged()
-	s.w.PublishSoon()
-	s.w.HistoryWake()
+	s.historyFeed.PublishSoon()
+	s.historyFeed.HistoryWake()
 	if receipt.Rejected {
 		s.LogicalInputFailed(ctx, st, c.MachineID, c.SessionID, input.ClientMsgID)
 	}
@@ -117,7 +116,7 @@ func (s *Component) LogicalDeliveryRoutes() {
 			apierr.Call(w, err)
 			return
 		}
-		if c == nil || c.Deleted || c.MachineID != machine || c.SessionID != session || !s.w.Models().KeepsPickOn(r.Context(), session, machine) {
+		if c == nil || c.Deleted || c.MachineID != machine || c.SessionID != session || !s.models.Models().KeepsPickOn(r.Context(), session, machine) {
 			apierr.Call(w, s.host.Refusal(r.Context(), "unavailable"))
 			return
 		}
@@ -138,7 +137,7 @@ func (s *Component) LogicalDeliveryRoutes() {
 			return
 		}
 		s.LogicalChanged()
-		s.w.HistoryWake()
+		s.historyFeed.HistoryWake()
 		apierr.WriteJSON(w, map[string]any{"request_id": p.RequestID, "action": p.Action, "recorded": true})
 	})
 }

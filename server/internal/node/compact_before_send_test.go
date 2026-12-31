@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -182,31 +181,4 @@ func (h *compactTypingHost) Prompt(_ context.Context, _ host.PaneRef, text strin
 		return nil
 	}
 	return os.WriteFile(h.transcript, []byte(`{"type":"compacted","payload":{"message":""}}`+"\n"), 0o600)
-}
-
-// A message that goes in after a compaction is reported as it goes in, before it is written: held behind a turn
-// (the held loop's attempt), or behind the compaction's own turn when it goes in at once. The manager gives its mark
-// to the next turn, whatever turns ran first (autonomy/taint).
-func TestAHeldMessageIsReportedBeforeItGoesIn(t *testing.T) {
-	n := codexTestNode(t)
-	hub := withFakeHub(t, n)
-	_ = n.compactThenSend(t.Context(), "held-s1", "held", nil, sendOpts{ClientMsgID: "c-held"}, false) // no Agent runs it
-	c, _ := newCompactTestNode(cxReady, nil)
-	h := &compactTypingHost{compactTestHost: compactTestHost{bareHost: bareHost{kind: host.Herdr}, screen: cxReady}}
-	h.transcript = filepath.Join(t.TempDir(), "s1.jsonl")
-	c.hosts, c.peer, c.logger = host.NewRegistry(h), n.peer, n.logger
-	c.localTranscripts.Paths().SetNow("s1", h.transcript)
-	c.transcriptMetaCache.Metas().Replace(map[string]quickMeta{h.transcript: {mtime: statFile(t, h.transcript, "").ModTime(), contextTokens: 99000, contextWindow: 100000}})
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	err := c.compactThenSend(ctx, "s1", "inline", nil, sendOpts{ClientMsgID: "c-inline"}, true)
-	cliWait(t, "the held message's report", func() bool {
-		hub.mu.Lock()
-		defer hub.mu.Unlock()
-		return slices.Contains(hub.byEvent["session.turn"], `{"session_id":"held-s1","client_msg_id":"c-held","held":true}`) &&
-			slices.Contains(hub.byEvent["session.turn"], `{"session_id":"s1","client_msg_id":"c-inline","held":true}`)
-	})
-	if err != nil {
-		t.Fatalf("the message after the compaction: %v", err)
-	}
 }

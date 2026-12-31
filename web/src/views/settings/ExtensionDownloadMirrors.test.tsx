@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { loadPages } from "../../lib/lazy-page";
@@ -34,6 +34,9 @@ const edit = async (index: number, value: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 });
+beforeAll(async () => {
+  await loadPages();
+}, 60_000);
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   viewport.phone = false;
@@ -156,11 +159,13 @@ describe("independent extension download mirror settings", () => {
   it.each([false, true])("moves a saved, assistant-specific mirror link into market management at phone=%s", async (phone) => {
     viewport.phone = phone;
     history.replaceState(null, "", "/settings?tab=hub&manager=m-two#mirrors");
-    await loadPages();
     await act(async () => root.render(<Settings onToggleSidebar={() => {}} />));
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
+      expect(mirrors()).toHaveLength(1);
+    }, { timeout: 4000 });
     expect(Object.fromEntries(new URLSearchParams(location.search))).toMatchObject({ tab: "integrations", integration: "-markets", manager: "m-two" });
     expect(location.hash).toBe("#mirrors");
-    expect(mirrors()).toHaveLength(1);
     expect(mirrors()[0].path).toBe("/extensions/-/market-settings?manager=m-two");
     await answer(mirrors()[0], configured);
     const group = host.querySelector('[data-settings-group="mirrors"]');

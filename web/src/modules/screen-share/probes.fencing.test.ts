@@ -38,6 +38,8 @@ describe("probeHub visibility and lifecycle fencing", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
+    // Drop any ambient timers queued during module/setup evaluation (e.g. Icon.tsx's post-paint preload RAF).
+    vi.clearAllTimers();
     observers = [];
     visible = "visible";
     vi.stubGlobal(

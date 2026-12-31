@@ -622,7 +622,7 @@ func crossManagedProfileEnv(env []string, launcher, nodeDir string) bool {
 	profilesRoot := filepath.Join(nodeDir, "profiles")
 	cleanDir := filepath.Clean(dir)
 	owner := filepath.Base(cleanDir)
-	return owner != launcher && sameScopePath(cleanDir, filepath.Join(profilesRoot, owner))
+	return owner != launcher && nodeassistant.SameScopePath(cleanDir, filepath.Join(profilesRoot, owner))
 }
 
 func managedLaunchArgv(agent string, args, respArgs []string, options proto.CodexProviderOptions, respModel string, respEnv []string, codexCatalog string) []string {

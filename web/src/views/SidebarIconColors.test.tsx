@@ -100,7 +100,7 @@ describe("Monochrome (the default)", () => {
     act(() => root.render(<SidebarRail route={{ name: "home" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     for (const label of ["收件箱", "待办", "Garden"]) {
-      expect(link(label).className, label).toContain("text-ink-3 hover:bg-hover hover:text-ink");
+      expect(link(label).className, label).toContain("text-ink-3 hover:text-ink");
       expect(link(label).hasAttribute("style"), label).toBe(false);
     }
     expect(link("总览").hasAttribute("style")).toBe(false);
@@ -181,15 +181,15 @@ describe("Colored", () => {
     expect(iconBox("待办").style.color).toBe("var(--hue-blue)");
   });
 
-  it("colors the icon rail, kept under the pointer, and the open page keeps its ink", async () => {
+  it("colors the icon rail, kept under the pointer, and the open page takes the accent", async () => {
     act(() => root.render(<SidebarRail route={{ name: "todos" }} onSearch={() => {}} onNewAgent={() => {}} />));
     await flush();
     expect(link("收件箱").style.color).toBe("var(--hue-orange)");
-    expect(link("收件箱").className).toContain("text-ink-3 hover:bg-hover hover:text-ink");
+    expect(link("收件箱").className).toContain("text-ink-3 hover:text-ink");
     expect(link("Garden").style.color).toBe("var(--hue-green)");
     expect(link("Notes").hasAttribute("style")).toBe(false);
     expect(link("待办").hasAttribute("style")).toBe(false);
-    expect(link("待办").className).toContain("text-ink");
+    expect(link("待办").className).toContain("text-accent-ink");
     expect(link("待办").className).not.toContain("text-ink-3");
   });
 
@@ -211,5 +211,29 @@ describe("Colored", () => {
     act(() => { dispatchEvent(new StorageEvent("storage", { key: "persona.sidebar-icons" })); });
     await flush();
     expect(iconBox("收件箱").style.color).toBe("");
+  });
+
+  // #51485: every rail icon sits on one 28 px tile; only the open page's tile takes the accent fill
+  it("puts each rail icon on a 28 px tile, one icon size, the accent only on the open page", async () => {
+    act(() => root.render(<SidebarRail route={{ name: "todos" }} onSearch={() => {}} onNewAgent={() => {}} />));
+    await flush();
+    const rail = host.querySelector("[data-sidebar-rail] nav")!;
+    const tiles = [...rail.querySelectorAll<HTMLElement>("[data-rail-tile]")];
+    expect(tiles.length).toBeGreaterThan(2);
+    for (const tile of tiles) {
+      expect(tile.className).toContain("size-7");
+      expect(tile.className).toContain("rounded-control");
+      expect(tile.querySelector("svg")?.getAttribute("width") ?? "16").toBe("16");
+    }
+    const active = tiles.filter((tile) => tile.dataset.railTile === "active");
+    expect(active).toHaveLength(1);
+    expect(active[0]!.closest("a")).toBe(link("待办"));
+    expect(active[0]!.className).toContain("bg-accent-tint");
+    for (const tile of tiles.filter((tile) => tile.dataset.railTile !== "active")) {
+      expect(tile.className).not.toContain("bg-accent-tint");
+      expect(tile.className).toContain("group-hover/rail:bg-hover");
+    }
+    // the 36 px target around the tile carries no fill of its own
+    expect(link("收件箱").className).not.toMatch(/(?:^|\s)bg-/);
   });
 });

@@ -701,7 +701,9 @@ export function ProviderWizard({ existing, onClose, onSaved, draft = null, link 
         void readinessChanged();
       } else if (channelMode && step !== "local" && channelTarget) {
         const config = channelConfigFromWizard(f, endpoints, channelTarget.existingNames, disableOneMillionSuffix);
-        const r = await saveExecutionChannel(config, channelTarget.revision);
+        // The wizard can create a channel or edit an existing one. A new record's proxy is an explicit value even
+        // when the form did not touch it; existing-channel payloads preserve the view's proxy for N-1 hubs.
+        const r = await saveExecutionChannel(config, channelTarget.revision, f.proxy.trim() !== "", false);
         const name = providerTitle(r?.channel ?? { name: config.name, display_name: config.display_name });
         forgetProviderNames();
         toast(t("settings-providerwizard.added", { name }), "ok");
@@ -1742,7 +1744,7 @@ function Advanced({ f, setF, set, hadEnv, channelMode = false, channelAnthropic 
         />
       )}
       <div className="grid gap-3 sm:grid-cols-2">
-        <TextField label={t("settings-providerwizard.proxy")} value={f.proxy} onChange={set("proxy")} mono placeholder="http://127.0.0.1:7890" hint="HTTP_PROXY / HTTPS_PROXY" />
+        <TextField label={t("settings-providerwizard.proxy")} value={f.proxy} onChange={(v) => setF((x) => ({ ...x, proxy: v, proxy_touched: true }))} mono placeholder="http://127.0.0.1:7890" hint="HTTP_PROXY / HTTPS_PROXY" />
         <TextField label="NO_PROXY" value={f.no_proxy} onChange={set("no_proxy")} mono placeholder="localhost,127.0.0.1" />
         {!channelMode && !chat && <TextField label={t("settings-providerwizard.timeout")} value={f.timeout_ms} onChange={set("timeout_ms")} mono inputMode="numeric" placeholder="3000000" />}
         {(!channelMode || channelAnthropic) && !chat && (

@@ -248,6 +248,50 @@ func TestMainTaskHandoverKeepsMainSupervision(t *testing.T) {
 	}
 }
 
+func TestMainStateAcrossRecoveryAndEmptyStart(t *testing.T) {
+	ctx, f := t.Context(), newFakeHub().withMachine()
+	s := newTestService(t, f)
+	now := time.Now().UTC()
+	row := idleRotationFixture(t, s, f, now)
+	row.Workflows = []proto.Workflow{{RunID: "live", Name: "Analyze samples", Phase: "compare", Running: true, Status: proto.WorkflowRunning, StartedAt: now}}
+	f.setSessions("server", row)
+	putTodo(s, Todo{ID: "concern", Kind: db.KindConcern, Origin: "conv1", Title: "Is the sample complete?", UpdatedAt: now})
+	setTasks(s, schedule.Task{ID: "reminder", Title: "Check the samples", SessionID: "conv1", MachineID: "server", Repeat: schedule.RepeatOnce, Enabled: true, At: now.Add(time.Hour)})
+	p := ContextParams{SessionID: "conv1", MachineID: "server", RecoveryID: "checkpoint", RecoveryOnly: true}
+	data := s.compactRecoverySource(ctx, p)
+	for _, want := range []string{"Check the samples", "[today] compare - Analyze samples", "[open concern] Is the sample complete?"} {
+		mainHandoffCheck(t, strings.Contains(data.MainState, want), "missing %q: %q", want, data.MainState)
+	}
+	reads := make(chan string, 8)
+	for range cap(reads) {
+		go func() { reads <- (mainChatHost{s}).RollingState(ctx, "server", "conv1") }()
+	}
+	for range cap(reads) {
+		mainHandoffCheck(t, <-reads == data.MainState, "concurrent handoff differed from recovery")
+	}
+	mustDo(t, s.guestSet(ctx, "server", "conv1", []string{"example"}))
+	mainHandoffCheck(t, (mainChatHost{s}).RollingState(ctx, "server", "conv1") == "", "guest received main state")
+	mustDo(t, s.guestDrop(ctx, "conv1"))
+	prepareRecovery(t, s, "server", "conv1", data)
+	recovery := s.compactRecoveryContext(ctx, p).Recovery
+	c := s.mainConversation()
+	_, _, err := c.Renew(ctx, true, "conv1")
+	mustDo(t, err)
+	sess, err := c.Start(ctx, StartParams{})
+	mustDo(t, err)
+	first := c.FirstMessage(ctx, sess.SessionID, "", "Continue")
+	for name, got := range map[string]string{"recovery": recovery, "first message": first} {
+		mainHandoffCheck(t, strings.Count(got, data.MainState) == 1 && strings.Count(got, "Check the samples") == 1, "%s missing scoped follow-up: %s", name, got)
+	}
+	mainHandoffCheck(t, c.FirstMessage(ctx, sess.SessionID, "", "Again") == "Again", "replayed handoff")
+}
+
+func requireFollowup(t *testing.T, s *Service, id, session, machine string) {
+	t.Helper()
+	got, ok := taskByID(s, id)
+	mainHandoffCheck(t, ok && got.SessionID == session && (machine == "" || got.MachineID == machine), "%s follow-up: got %+v, want session %q, machine %q", id, got, session, machine)
+}
+
 func TestNewMainConversationHandsOverScheduledFollowups(t *testing.T) {
 	f := newFakeHub().withMachine()
 	f.setSessions("box")
@@ -256,9 +300,7 @@ func TestNewMainConversationHandsOverScheduledFollowups(t *testing.T) {
 	s := newTestService(t, f)
 	ctx := context.Background()
 	setSettings(t, s, func(v *Settings) {
-		v.MachineID = "server"
-		v.Main = "conv1"
-		v.MainMachineID = "server"
+		v.MachineID, v.Main, v.MainMachineID = "server", "conv1", "server"
 		v.Leaders = []string{"lead1"}
 	})
 	now := time.Now().UTC()
@@ -278,37 +320,22 @@ func TestNewMainConversationHandsOverScheduledFollowups(t *testing.T) {
 	f.setHello(func(h *Hello) { h.Assistant.MachineID = "box" })
 	setSettings(t, s, func(v *Settings) { v.MachineID = "box" })
 	sess, err := s.start(ctx, StartParams{Main: true})
-	if err != nil || sess.SessionID == "" || sess.MachineID != "box" {
-		t.Fatalf("start new main: %+v %v", sess, err)
-	}
+	mainHandoffCheck(t, err == nil && sess.SessionID != "" && sess.MachineID == "box", "start new main: %+v %v", sess, err)
 	next := sess.SessionID
 	f.mu.Lock()
 	f.known[next] = true
 	f.mu.Unlock()
 	f.setSessions("box", proto.Session{SessionID: next, MachineID: "box", Assistant: true, Status: proto.StatusIdle})
 
-	gotPending, _ := taskByID(s, "fu_pending")
-	if gotPending.SessionID != next || gotPending.MachineID != "box" {
-		t.Fatalf("fu_pending = (%q, %q), want (%q, %q)", gotPending.MachineID, gotPending.SessionID, "box", next)
-	}
+	requireFollowup(t, s, "fu_pending", next, "box")
 	if ran, err := runNow(t, s, "fu_pending"); err != nil || ran.SessionID != next || ran.MachineID != "box" {
 		t.Fatalf("fu_pending ran in (%q, %q) err=%v, want (%q, %q)", ran.MachineID, ran.SessionID, err, "box", next)
 	}
-	if gotDone, _ := taskByID(s, "fu_done"); gotDone.SessionID != "conv1" || gotDone.MachineID != "server" {
-		t.Fatalf("completed follow-up moved: %+v", gotDone)
-	}
-	if gotQuiet, _ := taskByID(s, "fu_quiet"); gotQuiet.SessionID != "" {
-		t.Fatalf("quiet follow-up was not isolated: %q", gotQuiet.SessionID)
-	}
-	if gotRepeat, _ := taskByID(s, "fu_repeat"); gotRepeat.SessionID != "" {
-		t.Fatalf("legacy repeating task was not isolated: %q", gotRepeat.SessionID)
-	}
-	if gotSide, _ := taskByID(s, "fu_side"); gotSide.SessionID != "side1" {
-		t.Fatalf("side conversation follow-up moved: %q", gotSide.SessionID)
-	}
-	if gotLeader, _ := taskByID(s, "fu_leader"); gotLeader.SessionID != "lead1" {
-		t.Fatalf("leader follow-up moved: %q", gotLeader.SessionID)
-	}
+	requireFollowup(t, s, "fu_done", "conv1", "server")
+	requireFollowup(t, s, "fu_quiet", "", "")
+	requireFollowup(t, s, "fu_repeat", "", "")
+	requireFollowup(t, s, "fu_side", "side1", "")
+	requireFollowup(t, s, "fu_leader", "lead1", "")
 }
 
 func TestClearMainHandsOverScheduledFollowupsOnNextStart(t *testing.T) {
@@ -317,22 +344,16 @@ func TestClearMainHandsOverScheduledFollowupsOnNextStart(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MainMachineID = "server" })
 	setTasks(s, schedule.Task{ID: "fu_clear", Title: "After clear", Prompt: "check", Repeat: schedule.RepeatOnce, At: time.Now().UTC().Add(time.Hour), Enabled: true, MachineID: "server", SessionID: "conv1"})
 
-	if old, err := s.mainConversation().Clear(ctx, "conv1"); err != nil || old != "conv1" {
-		t.Fatalf("clearMain: %q %v", old, err)
-	}
+	old, err := s.mainConversation().Clear(ctx, "conv1")
+	mainHandoffCheck(t, err == nil && old == "conv1", "clearMain: %q %v", old, err)
 	sess, err := s.start(ctx, StartParams{Main: true})
-	if err != nil || sess.SessionID == "" {
-		t.Fatalf("start after clear: %+v %v", sess, err)
-	}
+	mainHandoffCheck(t, err == nil && sess.SessionID != "", "start after clear: %+v %v", sess, err)
 	first := time.Now()
 	if err := s.call(ctx, sess.MachineID, DeviceAssistantSend, map[string]any{"session_id": sess.SessionID, "text": "First message"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	requireMainHandoverCard(t, s, sess.SessionID, todo.ID, first)
-	got, _ := taskByID(s, "fu_clear")
-	if got.SessionID != sess.SessionID || got.MachineID != sess.MachineID {
-		t.Fatalf("fu_clear after clear+start = (%q, %q), want (%q, %q)", got.MachineID, got.SessionID, sess.MachineID, sess.SessionID)
-	}
+	requireFollowup(t, s, "fu_clear", sess.SessionID, sess.MachineID)
 }
 
 func requireMainHandoverCard(t *testing.T, s *Service, conversation, todo string, first time.Time) {
@@ -383,8 +404,7 @@ func TestSettingsMainSwitchAndFormerPassHandOverScheduledFollowups(t *testing.T)
 	s := newTestService(t, f)
 	ctx := context.Background()
 	setSettings(t, s, func(v *Settings) {
-		v.Main = "conv1"
-		v.MainMachineID = "server"
+		v.Main, v.MainMachineID = "conv1", "server"
 		v.Leaders = []string{"conv0"}
 	})
 	setTasks(s,
@@ -394,12 +414,8 @@ func TestSettingsMainSwitchAndFormerPassHandOverScheduledFollowups(t *testing.T)
 	)
 
 	w, view := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", "", "full", `{"main":"conv2"}`)
-	if w.Code != 200 || view.Main != "conv2" {
-		t.Fatalf("PUT main: %d %s", w.Code, w.Body.String())
-	}
-	if got, _ := taskByID(s, "fu_put"); got.SessionID != "conv2" {
-		t.Fatalf("fu_put after PUT main = %q, want conv2", got.SessionID)
-	}
+	mainHandoffCheck(t, w.Code == 200 && view.Main == "conv2", "PUT main: %d %s", w.Code, w.Body.String())
+	requireFollowup(t, s, "fu_put", "conv2", "")
 
 	setSettings(t, s, func(v *Settings) {
 		v.Former = []FormerMain{
@@ -408,12 +424,8 @@ func TestSettingsMainSwitchAndFormerPassHandOverScheduledFollowups(t *testing.T)
 		}
 	})
 	s.handOverFormerMainTasks(ctx)
-	if got, _ := taskByID(s, "fu_former"); got.SessionID != "conv2" {
-		t.Fatalf("fu_former after former pass = %q, want conv2", got.SessionID)
-	}
-	if got, _ := taskByID(s, "fu_leader_former"); got.SessionID != "conv0" {
-		t.Fatalf("leader follow-up moved during former pass: %q", got.SessionID)
-	}
+	requireFollowup(t, s, "fu_former", "conv2", "")
+	requireFollowup(t, s, "fu_leader_former", "conv0", "")
 }
 
 func TestMainHandoverResolvesTargetMachineWhenMainMachineIDUnset(t *testing.T) {
@@ -442,10 +454,7 @@ func TestMainHandoverResolvesTargetMachineWhenMainMachineIDUnset(t *testing.T) {
 	}
 
 	s.handOverFormerMainTasks(ctx)
-	got, _ := taskByID(s, "fu_pass")
-	if got.MachineID != "box" || got.SessionID != "conv2" {
-		t.Fatalf("fu_pass after former pass = (%q, %q), want (box, conv2)", got.MachineID, got.SessionID)
-	}
+	requireFollowup(t, s, "fu_pass", "conv2", "box")
 }
 
 func TestFormerMainGapDoesNotMarkIsolatedTasksSourceUnavailable(t *testing.T) {
@@ -506,16 +515,11 @@ func TestSettingsMainAfterClearAndPendingOneOffRetryHandOver(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MainMachineID = "server" })
 	setTasks(s, schedule.Task{ID: "fu_after_clear", Title: "After clear", Prompt: "check", Repeat: schedule.RepeatOnce, At: now.Add(time.Hour), Enabled: true, MachineID: "server", SessionID: "conv1"})
 
-	if old, err := s.mainConversation().Clear(ctx, "conv1"); err != nil || old != "conv1" {
-		t.Fatalf("clearMain: %q %v", old, err)
-	}
+	old, err := s.mainConversation().Clear(ctx, "conv1")
+	mainHandoffCheck(t, err == nil && old == "conv1", "clearMain: %q %v", old, err)
 	w, view := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", "", "full", `{"main":"conv2"}`)
-	if w.Code != 200 || view.Main != "conv2" {
-		t.Fatalf("PUT main after clear: %d %s", w.Code, w.Body.String())
-	}
-	if got, _ := taskByID(s, "fu_after_clear"); got.SessionID != "conv2" {
-		t.Fatalf("fu_after_clear after clear + PUT main = %q, want conv2", got.SessionID)
-	}
+	mainHandoffCheck(t, w.Code == 200 && view.Main == "conv2", "PUT main after clear: %d %s", w.Code, w.Body.String())
+	requireFollowup(t, s, "fu_after_clear", "conv2", "")
 
 	// Failed one-off waiting for automatic retry (t.done() == true) must still migrate when PUT switches main.
 	sc := setTasks(s, schedule.Task{ID: "fu_retry", Title: "Retry me", Prompt: "check", Repeat: schedule.RepeatOnce, At: now.Add(-time.Minute),
@@ -524,12 +528,8 @@ func TestSettingsMainAfterClearAndPendingOneOffRetryHandOver(t *testing.T) {
 	sc.Runs = append(sc.Runs, schedule.ScheduleRun{ID: "run_fail", Kind: "followup", RefID: "fu_retry", At: now.Add(-30 * time.Second), Status: schedule.RunFailed, Error: "offline"})
 	sc.Mu.Unlock()
 	w, view = permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", "", "full", `{"main":"conv1"}`)
-	if w.Code != 200 || view.Main != "conv1" {
-		t.Fatalf("PUT main back to conv1: %d %s", w.Code, w.Body.String())
-	}
-	if got, _ := taskByID(s, "fu_retry"); got.SessionID != "conv1" {
-		t.Fatalf("fu_retry pending automatic retry = %q, want conv1", got.SessionID)
-	}
+	mainHandoffCheck(t, w.Code == 200 && view.Main == "conv1", "PUT main back to conv1: %d %s", w.Code, w.Body.String())
+	requireFollowup(t, s, "fu_retry", "conv1", "")
 	// conv1 is both active cfg.Main and still listed in cfg.Former; running a task bound to it must stay on conv1.
 	if ran, err := runNow(t, s, "fu_retry"); err != nil || ran.SessionID != "conv1" {
 		t.Fatalf("fu_retry ran in %q err=%v, want active main conv1", ran.SessionID, err)

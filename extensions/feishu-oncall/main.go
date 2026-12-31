@@ -22,6 +22,10 @@ func main() {
 	}
 	var m struct{ ID, Name, Version string }
 	_ = json.Unmarshal(manifest, &m)
+	if len(os.Args) == 2 && os.Args[1] == "node" {
+		ext.Main(diagnosticNode(m.ID, m.Version))
+		return
+	}
 	a := newExtensionApp(m.Name)
 	defer a.close()
 	ext.Main(programWithApp(a, m.ID, m.Version))

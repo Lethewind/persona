@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -279,7 +280,7 @@ func TestInboxWakeSlotsInstructAfterDeferredStopDoesNotRestoreAgent(t *testing.T
 		t.Fatalf("uncapped instruction at full capacity: %d %v", code, out)
 	}
 	toldConv(t, h, "Investigate after the stop") // the user's note and the held stop are both delivered immediately
-	if _, _, err := h.Service.suggest(ctx, "s1", suggestIn{ProcessingTurn: inboxTestProcessingTurn(h, "s1"), Recap: "Recap after the instruction and Agent result"}); err != nil {
+	if _, _, err := h.Service.suggest(ctx, "s1", assist.SuggestIn{ProcessingTurn: inboxTestProcessingTurn(h, "s1"), Recap: "Recap after the instruction and Agent result"}); err != nil {
 		t.Fatal(err)
 	}
 	state, _, back := handlingNow(h, it)
@@ -398,7 +399,7 @@ func TestInboxWakeSlotsStaleDeferredStopDoesNotWakeConfirmedAgent(t *testing.T) 
 	if got := len(wakeSlotsAgentTestStopEntries(&stored)); got != 1 {
 		t.Fatalf("Agent A has %d durable stop entries, want exactly one", got)
 	}
-	if _, _, err := h.Service.suggest(ctx, "s1", suggestIn{Recap: "Synthetic recap while Agent B runs", ProcessingTurn: inboxTestProcessingTurn(h, "s1")}); err != nil {
+	if _, _, err := h.Service.suggest(ctx, "s1", assist.SuggestIn{Recap: "Synthetic recap while Agent B runs", ProcessingTurn: inboxTestProcessingTurn(h, "s1")}); err != nil {
 		t.Fatal(err)
 	}
 	if state, _, _ := handlingNow(h, it); state != record.HandlingAgent {

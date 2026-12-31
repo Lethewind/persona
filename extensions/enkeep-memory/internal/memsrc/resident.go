@@ -544,6 +544,8 @@ type ResidentOptions struct {
 	// reports complete NoSend counts/IDs/reasons alongside standingItems.
 	wirePreExcludeAudit *WireApplicabilityAudit
 	ExitQuarantine      *entry.ExitQuarantine
+	// SpaceDomains optionally supplies Hub-resolved space -> domain overrides.
+	SpaceDomains map[string]string
 }
 
 type polarityTextKey struct {

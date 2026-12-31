@@ -41,63 +41,66 @@ import (
 )
 
 type app struct {
-	mu             sync.Mutex
-	c              *curate.Curator
-	hub            *ext.Hub
-	running        string // the run in progress, if any
-	lastErr        string
-	paused         []string     // a.tried keys of passes that found the model unavailable: tried again after the pause
-	tried          []string     // days a daily run started since this process did
-	member         bool         // a member hub of a group: the curator runs only on the centre
-	changed        int          // kb.changed events since start
-	dataDir        string       // the extension's data directory (trials leave their report there)
-	asOfDay        string       // optional explicit as-of day (YYYY-MM-DD) from `serve -as-of`; never read from env
-	lastTrial      string       // the last trial's summary (dryrun_hub.go)
-	source         kbsrc.Source // tests can inject a source before init; production uses the hub
-	hubAPI         hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
-	hubLoc         *time.Location
-	readLoc        atomic.Pointer[time.Location]         // hot override for localDay; collectors keep their startup clock
-	hubCaps        atomic.Pointer[[]string]              // immutable snapshot of hub capabilities reported at initialize
-	wireAuditEpoch atomic.Uint64                         // monotonic epoch bumped on cache invalidation to reject stale in-flight audit writes
-	wireAudit      atomic.Pointer[wireAuditBoard]        // latest snapshot-scoped per-pool wire applicability audits
-	wirePlaceIndex atomic.Pointer[memsrc.WirePlaceIndex] // latest immutable coordinate alignment snapshot for memory.entries
-	wireReader     memsrc.WireEntriesReader              // immutable after construction; nil in production (defaults to exitline.ReadingFromEntriesResolved)
-	wireReaderKey  string                                // immutable after construction; optional cache key paired with wireReader in tests
-	rt             string                                // the assistant's runtime, cached (page_v4.go)
-	rtAt           time.Time
-	exitDir        string           // where the exit files are when not in the store's directory (the page subcommand)
-	route          *model.Route     // initial model route (runtime readers use currentRoute())
-	routeRef       *model.RouteRef  // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
-	routeStats     *model.Stats     // shared model-routes.json stats preserved across hot route rebuilds
-	curationLimit  model.Limiter    // pass-scoped curation concurrency; the shared limiter keeps the process RPM
-	recalls        *store.RecallLog // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
-	marksMu        sync.Mutex       // the queued marks' file (marks.go)
-	rerunsMu       sync.Mutex       // the queued reruns' file (rerun_queue.go)
-	rerunsApplyMu  sync.Mutex       // one applyReruns at a time: it releases the store lock while saving
-	writes         map[string]*writeResult
-	done           []string         // completed actions.do request IDs in eviction order
-	ov             *overview.Holder // the periodic overview's state (overview_app.go); nil: off
-	ovRefreshMu    sync.Mutex       // protects ovRefreshValid/ovRefreshKey for immutable-snapshot dedup
-	ovRefreshValid bool
-	ovRefreshKey   overviewRefreshKey
-	ledMu          sync.RWMutex          // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
-	led            *ledger.Holder        // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
-	portraitIOMu   sync.Mutex            // serializes portrait.json disk reads/writes with snapshot swaps; never blocks portraitLoadedSnapshot()
-	portraitMu     sync.RWMutex          // protects portraitSnap and its disk/refresh tracking state
-	portraitSnap   *portrait.Portrait    // cached portrait.json snapshot for lock-free UI & memory.entries reads
-	portraitSeq    uint64                // monotonic sequence bumped on every snapshot swap or config reset for CAS validation
-	portraitDiskFP store.FileFingerprint // fingerprint of portrait.json matching portraitSnap
-	portraitHasFP  bool                  // true once portraitDiskFP has been recorded for portraitDir
-	portraitDir    string                // directory for which portraitDiskFP was recorded
-	portraitRefOK  bool                  // true when portraitRefKey already ran on an immutable projection
-	portraitRefKey portraitLightRefreshKey
-	memCacheMu     sync.RWMutex          // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
-	viewMu         sync.Mutex            // protects recentServedViews
-	recentViews    []servedView          // recently read room/verification views to prebuild before a swap
-	memCache       memorySourceCache     // immutable snapshot-keyed cache (memory_source.go)
-	memoryNotify   memoryChangedNotifier // coalesced, non-blocking memory.changed delivery (memory_changed_notify.go)
-	ppSF           personPortraitsSF     // singleflight guard for cold PersonPortraits rebuilds
-	extrasSF       extrasBuildSF         // singleflight guard for cold buildExtras rebuilds
+	mu              sync.Mutex
+	c               *curate.Curator
+	hub             *ext.Hub
+	running         string // the run in progress, if any
+	lastErr         string
+	paused          []string     // a.tried keys of passes that found the model unavailable: tried again after the pause
+	tried           []string     // days a daily run started since this process did
+	member          bool         // a member hub of a group: the curator runs only on the centre
+	changed         int          // kb.changed events since start
+	dataDir         string       // the extension's data directory (trials leave their report there)
+	asOfDay         string       // optional explicit as-of day (YYYY-MM-DD) from `serve -as-of`; never read from env
+	lastTrial       string       // the last trial's summary (dryrun_hub.go)
+	source          kbsrc.Source // tests can inject a source before init; production uses the hub
+	hubAPI          hubapi.Hub   // the hub beyond the knowledge base: the assistant's runtime, the weekly report's notify
+	hubLoc          *time.Location
+	readLoc         atomic.Pointer[time.Location]         // hot override for localDay; collectors keep their startup clock
+	hubCaps         atomic.Pointer[[]string]              // immutable snapshot of hub capabilities reported at initialize
+	wireAuditEpoch  atomic.Uint64                         // monotonic epoch bumped on cache invalidation to reject stale in-flight audit writes
+	wireAudit       atomic.Pointer[wireAuditBoard]        // latest snapshot-scoped per-pool wire applicability audits
+	wirePlaceIndex  atomic.Pointer[memsrc.WirePlaceIndex] // latest immutable coordinate alignment snapshot for memory.entries
+	spaceDomainsMu  sync.RWMutex
+	hubSpaceDomains map[string]string
+	spaceDomainsFP  string
+	wireReader      memsrc.WireEntriesReader // immutable after construction; nil in production (defaults to exitline.ReadingFromEntriesResolved)
+	wireReaderKey   string                   // immutable after construction; optional cache key paired with wireReader in tests
+	rt              string                   // the assistant's runtime, cached (page_v4.go)
+	rtAt            time.Time
+	exitDir         string           // where the exit files are when not in the store's directory (the page subcommand)
+	route           *model.Route     // initial model route (runtime readers use currentRoute())
+	routeRef        *model.RouteRef  // atomic active model route swapped by UpdateConfig without disturbing in-flight calls
+	routeStats      *model.Stats     // shared model-routes.json stats preserved across hot route rebuilds
+	curationLimit   model.Limiter    // pass-scoped curation concurrency; the shared limiter keeps the process RPM
+	recalls         *store.RecallLog // the old enkeep_recall's counts (recall.json, up to 0.2.0-beta.43), with their own lock
+	marksMu         sync.Mutex       // the queued marks' file (marks.go)
+	rerunsMu        sync.Mutex       // the queued reruns' file (rerun_queue.go)
+	rerunsApplyMu   sync.Mutex       // one applyReruns at a time: it releases the store lock while saving
+	writes          map[string]*writeResult
+	done            []string         // completed actions.do request IDs in eviction order
+	ov              *overview.Holder // the periodic overview's state (overview_app.go); nil: off
+	ovRefreshMu     sync.Mutex       // protects ovRefreshValid/ovRefreshKey for immutable-snapshot dedup
+	ovRefreshValid  bool
+	ovRefreshKey    overviewRefreshKey
+	ledMu           sync.RWMutex          // guards lazy init/reads of led across warmMemoryPoolAsync and UI/RPC goroutines
+	led             *ledger.Holder        // v0.5 rule & anti-misread guardrail ledger (ledger-state.json); nil: off
+	portraitIOMu    sync.Mutex            // serializes portrait.json disk reads/writes with snapshot swaps; never blocks portraitLoadedSnapshot()
+	portraitMu      sync.RWMutex          // protects portraitSnap and its disk/refresh tracking state
+	portraitSnap    *portrait.Portrait    // cached portrait.json snapshot for lock-free UI & memory.entries reads
+	portraitSeq     uint64                // monotonic sequence bumped on every snapshot swap or config reset for CAS validation
+	portraitDiskFP  store.FileFingerprint // fingerprint of portrait.json matching portraitSnap
+	portraitHasFP   bool                  // true once portraitDiskFP has been recorded for portraitDir
+	portraitDir     string                // directory for which portraitDiskFP was recorded
+	portraitRefOK   bool                  // true when portraitRefKey already ran on an immutable projection
+	portraitRefKey  portraitLightRefreshKey
+	memCacheMu      sync.RWMutex          // protects snapshot-keyed PersonPortraits, extras, and ExitTrace caches
+	viewMu          sync.Mutex            // protects recentServedViews
+	recentViews     []servedView          // recently read room/verification views to prebuild before a swap
+	memCache        memorySourceCache     // immutable snapshot-keyed cache (memory_source.go)
+	memoryNotify    memoryChangedNotifier // coalesced, non-blocking memory.changed delivery (memory_changed_notify.go)
+	ppSF            personPortraitsSF     // singleflight guard for cold PersonPortraits rebuilds
+	extrasSF        extrasBuildSF         // singleflight guard for cold buildExtras rebuilds
 	// Frozen self-card/atlas surface: selfCardFreezeMu serializes compilation and the
 	// freeze sidecar writes so concurrent memory.entries pages (the hub pages
 	// the pool) cannot race the ledger or rebuild the surface per page.
@@ -3097,6 +3100,105 @@ func (a *app) rulebookService() *rulebook.Service {
 // invalidateRulebookCache clears the in-memory rulebook read cache immediately (empty slug clears all rulebooks).
 // Managed rulebook entries participate in the memory-source dedup/standing projection, so every successful
 // rulebook write or hub-ledger change also drops the memory-source projections and notifies the hub.
+func (a *app) hubSpaceDomainsSnapshot() map[string]string {
+	if a == nil {
+		return nil
+	}
+	a.spaceDomainsMu.RLock()
+	defer a.spaceDomainsMu.RUnlock()
+	if len(a.hubSpaceDomains) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(a.hubSpaceDomains))
+	for k, v := range a.hubSpaceDomains {
+		out[k] = v
+	}
+	return out
+}
+
+func (a *app) hubSpaceDomainsFingerprint() string {
+	if a == nil {
+		return ""
+	}
+	a.spaceDomainsMu.RLock()
+	fp := a.spaceDomainsFP
+	a.spaceDomainsMu.RUnlock()
+	return fp
+}
+
+// observeHubSpaceDomain records a Hub-resolved (space, domain) pair observed on
+// a live memory RPC and immediately invalidates local projection/recall caches
+// when the space's domain changes so the update takes effect on the current turn.
+func (a *app) observeHubSpaceDomain(space, domain string, allowGeneral bool) bool {
+	if a == nil {
+		return false
+	}
+	sp := strings.ToLower(strings.TrimSpace(space))
+	if sp == "" {
+		return false
+	}
+	dom := memsrc.NormalizeHubSpaceDomain(domain)
+	if sp == memsrc.WireDomainHealth {
+		dom = memsrc.WireDomainHealth
+	}
+	if dom == "" || (dom == memsrc.WireDomainGeneral && !allowGeneral) {
+		return false
+	}
+	a.spaceDomainsMu.Lock()
+	if a.hubSpaceDomains[sp] == dom {
+		a.spaceDomainsMu.Unlock()
+		return false
+	}
+	if a.hubSpaceDomains == nil {
+		a.hubSpaceDomains = make(map[string]string, 4)
+	}
+	a.hubSpaceDomains[sp] = dom
+	a.spaceDomainsFP = memsrc.SpaceDomainsFingerprint(a.hubSpaceDomains)
+	a.spaceDomainsMu.Unlock()
+	a.invalidateMemoryCaches("space_domain")
+	a.scheduleRecallIndexBuild()
+	return true
+}
+
+// mergeHubSpaceDomains merges Hub-resolved space domains from assistant.conversations
+// or assistant.session_places refreshes and invalidates local caches on any change.
+func (a *app) mergeHubSpaceDomains(domains map[string]string) bool {
+	if a == nil || len(domains) == 0 {
+		return false
+	}
+	changed := false
+	a.spaceDomainsMu.Lock()
+	for rawSpace, rawDom := range domains {
+		sp := strings.ToLower(strings.TrimSpace(rawSpace))
+		if sp == "" {
+			continue
+		}
+		dom := memsrc.NormalizeHubSpaceDomain(rawDom)
+		if sp == memsrc.WireDomainHealth {
+			dom = memsrc.WireDomainHealth
+		}
+		if dom == "" {
+			continue
+		}
+		if a.hubSpaceDomains == nil {
+			a.hubSpaceDomains = make(map[string]string, len(domains))
+		}
+		if a.hubSpaceDomains[sp] != dom {
+			a.hubSpaceDomains[sp] = dom
+			changed = true
+		}
+	}
+	if changed {
+		a.spaceDomainsFP = memsrc.SpaceDomainsFingerprint(a.hubSpaceDomains)
+	}
+	a.spaceDomainsMu.Unlock()
+	if changed {
+		a.invalidateMemoryCaches("space_domain")
+		a.scheduleRecallIndexBuild()
+	}
+	return changed
+}
+
 func (a *app) invalidateRulebookCache(slug string) {
 	a.rbMu.Lock()
 	svc := a.rb

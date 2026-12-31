@@ -4,13 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { endPlacementDrag, startPlacementDrag } from "./conversation-placement";
 import { setLook } from "./looks";
+import { DEFAULT_SIDEBAR_AGENTS, type ProjectedSidebarAgents } from "./sidebar-agents-placement";
 import {
   getAlwaysShowSidebarAgents,
   setAlwaysShowSidebarAgents,
   useEffectiveSidebarAgentsPlacement,
 } from "./sidebar-agents-visibility";
 import { getState, reset } from "./store";
-import { DEFAULT_SIDEBAR_AGENTS, type ProjectedSidebarAgents } from "../views/sidebar-placements";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

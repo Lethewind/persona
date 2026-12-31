@@ -647,10 +647,11 @@ func AutonomousCardResolutionForMode(kind, planMode string) proto.Resolution {
 // EvaluateTaskPlan decides whether task_plan may launch directly in any valid directory without a
 // directory or plan confirmation card under autonomous mode (including owner_step == "outward").
 //
-// Irreversible work, privacy-space cross-boundary confirmations and explicit RequireAcceptedAfter
-// prerequisites always wait for the owner.
+// Money, irreversible and unknown non-empty owner steps, privacy-space cross-boundary confirmations and
+// explicit RequireAcceptedAfter prerequisites always wait for the owner.
 func EvaluateTaskPlan(caller TrustDecision, confirmsOutbound bool, ownerStep string, hasRequestGate bool) GateDecision {
-	if !caller.Allowed() && !(caller.CanAudit() && ownerStep == "") {
+	step := strings.ToLower(strings.TrimSpace(ownerStep))
+	if !caller.Allowed() && !(caller.CanAudit() && step == "") {
 		return denyGate(caller.Reason())
 	}
 	if confirmsOutbound {
@@ -659,9 +660,14 @@ func EvaluateTaskPlan(caller TrustDecision, confirmsOutbound bool, ownerStep str
 	if hasRequestGate {
 		return denyGate("request_prerequisite_gate_required")
 	}
-	step := strings.TrimSpace(ownerStep)
-	if step == "irreversible" {
+	switch step {
+	case "", "outward":
+	case "money":
+		return denyGate("money_plan_owner_start_required")
+	case "irreversible":
 		return denyGate("irreversible_plan_owner_start_required")
+	default:
+		return denyGate("unknown_owner_step_owner_start_required")
 	}
 	target := "task_plan"
 	if step != "" {

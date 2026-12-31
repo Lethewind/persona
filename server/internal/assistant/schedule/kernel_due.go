@@ -66,7 +66,7 @@ func FirstFactsDailyRun(tasks []Task, now time.Time, loc *time.Location) time.Ti
 func (sc *Schedule) nextDue(ctx context.Context, now time.Time, loc *time.Location, adjust func(context.Context, Task, time.Time, time.Time) time.Time) time.Time {
 	var next time.Time
 	for _, t := range sc.Tasks {
-		if !t.supportedMode() {
+		if t.hasModuleOwner() || !t.supportedMode() {
 			continue
 		}
 		n := t.Next(now, loc)
@@ -231,6 +231,11 @@ func (sc *Schedule) planDue(now time.Time, loc *time.Location, checks dueChecks)
 	tasks := slices.Clone(sc.Tasks)
 	for i := range tasks {
 		t := &tasks[i]
+		// Retired module-owned collection tasks are frozen in place: never selected,
+		// advanced, skipped or expired, and no skip/run record is written for them.
+		if t.hasModuleOwner() {
+			continue
+		}
 		if !t.supportedMode() {
 			continue
 		}
@@ -314,6 +319,11 @@ func (sc *Schedule) planDue(now time.Time, loc *time.Location, checks dueChecks)
 	// A one-off that ran a day ago is only history now.
 	kept := tasks[:0:0]
 	for _, t := range tasks {
+		if t.hasModuleOwner() {
+			// Frozen module tasks are always retained verbatim, including their owner marker.
+			kept = append(kept, t)
+			continue
+		}
 		if t.Done() && now.Sub(t.LastRun) > doneKeep && checks.retire(t) {
 			changed = true
 			continue

@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/settings/timezone"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/dialogwire"
@@ -434,7 +435,7 @@ func TestInboxDraftRules(t *testing.T) {
 	if doc.Agent.State != record.AgentRunning || doc.Agent.Draft != "" {
 		t.Fatalf("a refused draft went to the inbox: %+v", doc.Agent)
 	}
-	if draftPlaceholder("【通知】 不算吗") == "" || draftPlaceholder("周五前给你") != "" {
+	if outboundtext.DraftPlaceholder("【通知】 不算吗") == "" || outboundtext.DraftPlaceholder("周五前给你") != "" {
 		t.Fatal("draftPlaceholder")
 	}
 

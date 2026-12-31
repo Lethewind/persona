@@ -7,12 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"slices"
-	"strings"
-	"testing"
-	"time"
-
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -20,7 +15,46 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"net/http"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
 )
+
+type logicalExecutionMemStore struct {
+	*memStore
+	logicalhistory.LogicalConversationStore
+	convs     []db.LogicalConversation
+	reads     atomic.Int64
+	failReads atomic.Int64
+}
+
+func (m *logicalExecutionMemStore) LogicalConversation(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
+	for i := range m.convs {
+		c := m.convs[i]
+		if c.MachineID == machine && c.SessionID == session {
+			return &c, nil
+		}
+		for _, seg := range c.Segments {
+			if seg.MachineID == machine && seg.SessionID == session {
+				return &c, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+func (m *logicalExecutionMemStore) LogicalConversations(context.Context) ([]db.LogicalConversation, error) {
+	m.reads.Add(1)
+	if m.failReads.Add(-1) >= 0 {
+		return nil, errors.New("index unreadable")
+	}
+	out := make([]db.LogicalConversation, len(m.convs))
+	copy(out, m.convs)
+	return out, nil
+}
 
 // A physical fleet whose former entry was absorbed into the connected computer.
 // No model, CLI, or network listener is involved.
@@ -485,7 +519,7 @@ func TestLogicalAliasPicksForTheActiveSegment(t *testing.T) {
 			must(d.ActivateConversationSegment(ctx, registered, "main-chat", "op", 1))
 			must(d.ResolveConversationSwitch(ctx, registered, "main-chat", "op", "accepted", ""))
 			f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
-				return segmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
+				return devicewire.SegmentTarget{Registered: true, Engine: "claude", SupervisionPolicy: true, Prepare: true}, nil
 			})
 			for launcher, purpose := range map[string]string{"gw": "assistant", "gwmain": models.PurposeMain} {
 				putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: launcher, BaseURL: "https://gw.example", Model: "m1"}})

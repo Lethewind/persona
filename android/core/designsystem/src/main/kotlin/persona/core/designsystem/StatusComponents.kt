@@ -23,10 +23,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 
 /**
@@ -73,10 +75,68 @@ fun JStatusDot(status: Status, modifier: Modifier = Modifier, size: Dp = 8.dp, w
 @Composable
 fun JStateDot(status: Status, size: Dp, waiting: Boolean = false, modifier: Modifier = Modifier) {
     if (waiting && PersonaTheme.style == AppStyle.Glass) {
-        JIcon(persona.core.designsystem.icons.PersonaIcons.backgroundWaiting, null, modifier, size = size * WaitClockScale,
+        JIcon(PersonaIcons.backgroundWaiting, null, modifier, size = size * WaitClockScale,
             tint = PersonaTheme.palette.backgroundWaiting.dot, decorative = true)
     } else JStatusDot(status, modifier, size)
 }
+
+/**
+ * Neutral breathing waveform mark for background-only work (Scheme A, #51729): drawn in [PersonaPalette.ink2]
+ * rather than the warm working amber reserved for an active foreground reply. Reads its breath phase only in
+ * [graphicsLayer] during draw so recomposition stays zero, and holds full opacity when [PersonaTheme.reduceMotion]
+ * is active.
+ */
+@Composable
+fun JBackgroundRunningMark(
+    modifier: Modifier = Modifier,
+    size: Dp = Tokens.Size.markS,
+    contentDescription: String? = stringResource(R.string.designsystem_core_state_working_background),
+) {
+    val moving = !PersonaTheme.reduceMotion
+    val breath = if (moving) {
+        rememberInfiniteTransition(label = "bg-running").animateFloat(
+            initialValue = BackgroundBreathMinAlpha,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(PersonaTheme.motion.breathe, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "alpha",
+        )
+    } else {
+        null
+    }
+    JIcon(
+        icon = PhIcons.Waveform,
+        contentDescription = contentDescription,
+        modifier = modifier.graphicsLayer { alpha = breath?.value ?: 1f },
+        size = size,
+        tint = PersonaTheme.palette.ink2,
+        decorative = true,
+    )
+}
+
+/**
+ * Clock mark for a conversation that only waits on background commands or timers with no active foreground or child
+ * work (#51729).
+ */
+@Composable
+fun JBackgroundWaitingMark(
+    modifier: Modifier = Modifier,
+    size: Dp = Tokens.Size.markS,
+    contentDescription: String? = stringResource(R.string.designsystem_core_state_background_waiting),
+) {
+    JIcon(
+        icon = PersonaIcons.backgroundWaiting,
+        contentDescription = contentDescription,
+        modifier = modifier,
+        size = size,
+        tint = PersonaTheme.palette.backgroundWaiting.dot,
+        decorative = true,
+    )
+}
+
+private const val BackgroundBreathMinAlpha = 0.45f
 
 /**
  * The Needs You breath, as iOS draws it (`StatusDot`, `Theme.Motion.needsYouBreath*`): every breath a ring leaves the dot
@@ -164,8 +224,13 @@ fun JStateLabel(text: String, status: Status, modifier: Modifier = Modifier, pro
 }
 
 @Composable
-fun StatusLabel(status: Status, modifier: Modifier = Modifier, text: String = status.localizedLabel) {
-    Text(text, modifier, color = PersonaTheme.palette.status(status).text, style = PersonaTheme.type.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
+fun StatusLabel(
+    status: Status,
+    modifier: Modifier = Modifier,
+    text: String = status.localizedLabel,
+    color: Color = PersonaTheme.palette.status(status).text,
+) {
+    Text(text, modifier, color = color, style = PersonaTheme.type.caption, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Where an outgoing message or operation stands. Pages show [localizedLabel] (or [labelRes] outside composition). */

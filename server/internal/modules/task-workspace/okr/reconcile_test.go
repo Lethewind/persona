@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+func floatPtr(v float64) *float64 { return &v }
+
 func TestReconcileResetsPendingGapAfterUntrustedObservation(t *testing.T) {
 	base := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
 	spec := MetricSpec{

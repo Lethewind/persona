@@ -1022,7 +1022,7 @@ func (b *runtimeRegistry) sessionForPID(h *runtimeConn, pid int) string {
 }
 
 // startsVisitor records that a visitor's session is asked of h now; false when it is not known where it would run.
-func (b *runtimeRegistry) startsVisitor(h *runtimeConn, id string) bool {
+func (b *runtimeRegistry) StartsVisitor(h *runtimeConn, id string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	h.mu.Lock()
@@ -1031,7 +1031,7 @@ func (b *runtimeRegistry) startsVisitor(h *runtimeConn, id string) bool {
 }
 
 // visitorsStart asks note of session id's processes, or records with it what became of visitor's start id.
-func (b *runtimeRegistry) visitorsStart(note func(s *nodekit.SessionProcesses, id string), id string) {
+func (b *runtimeRegistry) VisitorsStart(note func(s *nodekit.SessionProcesses, id string), id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	note(&b.processes, id)
@@ -1040,7 +1040,7 @@ func (b *runtimeRegistry) visitorsStart(note func(s *nodekit.SessionProcesses, i
 // strayOf is nodekit.SessionProcesses.StrayOf.
 func (b *runtimeRegistry) strayOf(session string) (stray string) {
 	if b != nil && session != "" {
-		b.visitorsStart(func(s *nodekit.SessionProcesses, id string) { stray = s.StrayOf(id) }, session)
+		b.VisitorsStart(func(s *nodekit.SessionProcesses, id string) { stray = s.StrayOf(id) }, session)
 	}
 	return stray
 }
@@ -1075,9 +1075,9 @@ func (b *runtimeRegistry) recordProcessesLocked(h *runtimeConn, rows []proto.Ses
 }
 
 // runsIn is the process session id runs in, as nodekit.SessionProcesses.Where says; kept is what its record says.
-func (b *runtimeRegistry) runsIn(id, kept string) (where string) {
+func (b *runtimeRegistry) RunsIn(id, kept string) (where string) {
 	if b != nil {
-		b.visitorsStart(func(s *nodekit.SessionProcesses, id string) { where = s.Where(id, kept) }, id)
+		b.VisitorsStart(func(s *nodekit.SessionProcesses, id string) { where = s.Where(id, kept) }, id)
 	}
 	return where
 }
@@ -1691,7 +1691,7 @@ func (b *runtimeRegistry) abortGuestStart(rec *runtimereg.PendingToken[*runtimeC
 	runtimereg.Abort(b.guestStarts, rec)
 }
 
-func (b *runtimeRegistry) abortGuestStartIfUnattested(rec *runtimereg.PendingToken[*runtimeConn]) (string, bool) {
+func (b *runtimeRegistry) AbortGuestStartIfUnattested(rec *runtimereg.PendingToken[*runtimeConn]) (string, bool) {
 	if b == nil || rec == nil {
 		return "", false
 	}
@@ -1727,7 +1727,7 @@ func (b *runtimeRegistry) recordGuestAttested(rec *runtimereg.PendingToken[*runt
 	return runtimereg.RecordAttested(rec, sessionID)
 }
 
-func (b *runtimeRegistry) attestedGuestSessionOf(rec *runtimereg.PendingToken[*runtimeConn]) (string, bool) {
+func (b *runtimeRegistry) AttestedGuestSessionOf(rec *runtimereg.PendingToken[*runtimeConn]) (string, bool) {
 	if b == nil || rec == nil {
 		return "", false
 	}

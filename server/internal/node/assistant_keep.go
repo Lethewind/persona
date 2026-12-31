@@ -6,6 +6,7 @@ import (
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/larkgate"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 )
 
@@ -46,6 +47,8 @@ type residentShare struct {
 	warm       *nodeassistant.WarmPool
 	// gates is the process's gate proxy: the conversations kept hold their addresses at it (Node.gateOwner).
 	gates larkgate.Gates
+	// reviews is the connection a Codex review that outlived its own is asked on.
+	reviews sessionexec.LoadedConnection[reviewSeat]
 }
 
 func newResidentShare() *residentShare {
@@ -55,7 +58,7 @@ func newResidentShare() *residentShare {
 
 // joins has n be one of its connections, before n serves.
 func (r *residentShare) joins(n *Node) {
-	n.handsOn, n.sharedGates, n.assistantState.recoveries, n.assistantState.cacheWarm = r.kept, &r.gates, r.recoveries, r.warm
+	n.handsOn, n.sharedGates, n.assistantState.recoveries, n.assistantState.cacheWarm, n.reviews = r.kept, &r.gates, r.recoveries, r.warm, &r.reviews
 }
 
 // end ends what is kept, after the last connection handed it over.

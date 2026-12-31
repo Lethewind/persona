@@ -114,7 +114,7 @@ func (s *Store) startTerminal(id string, current func(string) string, place Star
 	if at.Task != nil {
 		v.lineage.place(*at.Task, at.TaskHost, prev.lineage, had)
 	}
-	if at.SwitchedFrom { // a switch from another engine starts it (engine_switch.go)
+	if at.SwitchedFrom { // a switch from another engine starts it (switchflow/move.go)
 		v.model.switchedFrom(at.Legs)
 	}
 	v.pane.ownTab(at, prev.pane)

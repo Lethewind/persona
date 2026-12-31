@@ -23,11 +23,13 @@ BUILD = 202611140822
 
 
 def pe_fixture(body=b"fixture", machine=0x8664):
-    header = bytearray(128)
+    header = bytearray(160)
     header[:2] = b"MZ"
     header[60:64] = (64).to_bytes(4, "little")
     header[64:68] = b"PE\0\0"
     header[68:70] = machine.to_bytes(2, "little")
+    # PE32+ optional header starts at 64 + 4 + 20; Subsystem is at +68.
+    header[64 + 4 + 20 + 68:64 + 4 + 20 + 70] = (3).to_bytes(2, "little")
     return bytes(header) + body
 
 
@@ -72,6 +74,14 @@ class WindowsReleaseTests(unittest.TestCase):
 
     def test_correct_report_accepts_exact_archive(self):
         release.check_windows_archives(self.assets(), VERSION)
+
+    def test_persona_link_release_must_be_console_subsystem(self):
+        header = pe_fixture()
+        self.assertEqual(release.check_pe_header(header, "windows-amd64", "persona-link.exe"), None)
+        gui_header = bytearray(header)
+        gui_header[64 + 4 + 20 + 68:64 + 4 + 20 + 70] = (2).to_bytes(2, "little")
+        with self.assertRaisesRegex(release.WindowsReleaseError, "PE subsystem is 2"):
+            release.check_pe_header(bytes(gui_header), "windows-amd64", "persona-link.exe")
 
     def test_unrelated_receipt_without_windows_zip_needs_no_report(self):
         release.check_windows_archives([{"name": "Persona-0.5.3-web.tar.gz", "path": "unused"}], VERSION)

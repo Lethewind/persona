@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import java.time.Instant
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.time.ZoneId
@@ -627,6 +628,8 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                                 entries = entries,
                                 projection = runningProjection,
                                 progressByTodo = progressByTodo,
+                                plans = plans,
+                                bySession = bySession,
                                 runningTrayState = runningTrayState,
                                 host = host,
                                 state = state,
@@ -1066,6 +1069,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
     entries: persona.core.domain.tasks.AssistantEntries,
     projection: RunningTrayProjection,
     progressByTodo: Map<String, TrayProgress>,
+    plans: Map<String, TaskPlan>,
+    bySession: Map<SessionKey, Session>,
     runningTrayState: RunningTrayUiState,
     host: AssistantTaskHost,
     state: AssistantTrayState,
@@ -1099,8 +1104,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                     val hasWorkingSubtask = rowSteps?.steps?.any { it.state == RowStepState.Working } == true
                     val hasActiveSubtask = hasWorkingSubtask ||
                         rowSteps?.steps?.any { it.state == RowStepState.NeedsYou || it.state == RowStepState.Open } == true
+                    val leadSession = host.tasks.leadOfAgents(host.tasks.agentsOf(entry.todo, bySession), host.pending)
+                    val plannedTask = planTaskOf(entry.todo, plans)
                     TrayProgressRow(
                         row = row,
+                        host = host,
+                        leadSession = leadSession,
+                        plannedTask = plannedTask,
                         activity = entry.activity,
                         agentWaiting = entry.waiting,
                         working = entry.status == TriageStatus.Working || hasWorkingSubtask,
@@ -1119,22 +1129,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                 }
             }
             is RunningEntry.Agent -> {
-                val agent = entry.session
-                val detail = trayBackgroundLine(entry.activity) ?: stringResource(R.string.chat_tray_agent_detail, host.machineName(agent.machineId),
-                    agent.activity?.takeIf(String::isNotBlank) ?: agent.lastText.orEmpty())
-                JRow(onClick = { host.onOpen(agent.key) }, modifier = Modifier.testTag("assistant-agent-${agent.sessionId}"), trailing = {
-                    Text(stringResource(if (entry.waiting) R.string.chat_tray_waiting else R.string.chat_tray_working),
-                        style = PersonaTheme.type.micro, color = PersonaTheme.palette.ink3, maxLines = 1)
-                }) {
-                    // iOS: a clock for an agent whose background work only waits, the working mark otherwise
-                    if (entry.waiting) TrayWaitClock() else JSpinner(Modifier.testTag("assistant-work-spinner"))
-                    Spacer(Modifier.width(Tokens.Space.s))
-                    Column(Modifier.weight(1f)) {
-                        Text(agent.displayTitle, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        TrayBackgroundSubtitle(entry.activity, detail)
-                    }
-                }
+                TrayStandaloneAgentRow(entry = entry, host = host)
             }
         }
     }
@@ -1151,8 +1146,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
             val projected = progressByTodo[entry.todo.id]
                 ?: TrayProgress("todo:${entry.todo.id}", entry.todo.title, todo = entry.todo)
             val queuedSteps = rowStepsByTodo[entry.todo.id]?.takeIf { it.steps.isNotEmpty() }
+            val leadSession = host.tasks.leadOfAgents(host.tasks.agentsOf(entry.todo, bySession), host.pending)
+            val plannedTask = planTaskOf(entry.todo, plans)
             TrayProgressRow(
                 row = projected,
+                host = host,
+                leadSession = leadSession,
+                plannedTask = plannedTask,
                 activity = entry.activity,
                 agentWaiting = entry.waiting,
                 working = false,
@@ -1844,8 +1844,86 @@ internal fun trayPullRequestNumber(reference: String): String? =
     Regex("/(?:pull|merge_requests)/(\\d+)(?:$|[/?#])").find(reference)?.groupValues?.get(1)
 
 @Composable
+private fun TrayStandaloneAgentRow(
+    entry: RunningEntry.Agent,
+    host: AssistantTaskHost,
+) {
+    val palette = PersonaTheme.palette
+    val agent = entry.session
+    val identity = rememberStandaloneAgentIdentity(agent, host)
+    val now by rememberNow(60_000, identity.lastActiveAt != null)
+    val timeText = identity.lastActiveAt?.let { formatLastActive(it, now) }
+        ?: stringResource(R.string.chat_handoff_not_active)
+    val detail = trayBackgroundLine(entry.activity)
+        ?: agent.activity?.takeIf(String::isNotBlank)
+        ?: agent.lastText?.takeIf(String::isNotBlank)
+    val avatarSpec = identity.avatarSpec
+    JRow(
+        onClick = { host.onOpen(agent.key) },
+        modifier = Modifier.testTag("assistant-agent-${agent.sessionId}"),
+        chevron = false,
+        trailing = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Tokens.Space.xs),
+            ) {
+                Text(
+                    stringResource(if (entry.waiting) R.string.chat_tray_waiting else R.string.chat_tray_working),
+                    style = PersonaTheme.type.micro,
+                    color = palette.ink3,
+                    maxLines = 1,
+                )
+                JIcon(
+                    PersonaIcons.forward,
+                    contentDescription = null,
+                    size = Tokens.Size.markS,
+                    tint = palette.ink3,
+                    decorative = true,
+                )
+            }
+        },
+    ) {
+        if (avatarSpec != null) {
+            JAgentAvatar(
+                spec = avatarSpec,
+                status = if (entry.waiting) Status.Waiting else Status.Working,
+                modifier = Modifier.testTag("assistant-agent-avatar-${agent.sessionId}"),
+                waiting = entry.waiting,
+                spinning = !entry.waiting,
+                statusBadgeTag = if (entry.waiting) "assistant-wait-clock" else "assistant-work-spinner",
+            )
+            Spacer(Modifier.width(Tokens.Space.m))
+        } else {
+            // iOS: a clock for an agent whose background work only waits, the working mark otherwise
+            if (entry.waiting) TrayWaitClock() else JSpinner(Modifier.testTag("assistant-work-spinner"))
+            Spacer(Modifier.width(Tokens.Space.s))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+            Text(
+                agent.displayTitle,
+                style = PersonaTheme.type.bodyStrong,
+                color = palette.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            ProgressAgentMetaLine(
+                bindingText = identity.bindingText,
+                machineName = identity.machineName,
+                machineOffline = identity.machineOffline,
+                timeText = timeText,
+                modifier = Modifier.testTag("assistant-agent-meta-${agent.sessionId}"),
+            )
+            TrayBackgroundSubtitle(entry.activity, detail)
+        }
+    }
+}
+
+@Composable
 private fun TrayProgressRow(
     row: TrayProgress,
+    host: AssistantTaskHost,
+    leadSession: Session? = null,
+    plannedTask: PlanTask? = null,
     activity: BackgroundWork? = null,
     agentWaiting: Boolean = false,
     working: Boolean = false,
@@ -1869,6 +1947,33 @@ private fun TrayProgressRow(
     val work = activity.takeIf { live }
     val opens = live && rowSteps != null && rowSteps.hasExpandableContent && onToggleExpand != null
     val count = if (live) rowSteps?.count else null
+    val identity = rememberProgressTaskAgentIdentity(row.todo, leadSession, plannedTask, host)
+    val showAvatar = live && !supervisorReview && !row.stopped && identity.avatarSpec != null
+    val showAgentMeta = live && (
+        !identity.bindingText.isNullOrBlank() ||
+            !identity.machineName.isNullOrBlank() ||
+            identity.hasAgent
+        )
+    val now by rememberNow(60_000, showAgentMeta && identity.lastActiveAt != null)
+    val timeText = if (identity.hasAgent) {
+        identity.lastActiveAt?.let { formatLastActive(it, now) } ?: stringResource(R.string.chat_handoff_not_active)
+    } else {
+        null
+    }
+    val avatarWorking = live && (work != null || (working && !waiting))
+    val avatarWaiting = live && !avatarWorking && (waiting || queued)
+    val avatarStatus = when {
+        row.blocked -> Status.NeedsYou
+        avatarWorking -> Status.Working
+        avatarWaiting -> Status.Waiting
+        leadSession != null -> leadSession.status()
+        else -> Status.Idle
+    }
+    val avatarBadgeTag = when {
+        avatarWorking -> "assistant-work-spinner"
+        avatarWaiting -> "assistant-wait-clock"
+        else -> null
+    }
     val countLabel = when {
         !live -> null
         count != null -> formatRowStepCount(count)
@@ -1977,15 +2082,36 @@ private fun TrayProgressRow(
                 }
             },
         ) {
-            if (live && (work != null || (working && !waiting))) {
+            val avatarSpec = identity.avatarSpec
+            if (showAvatar && avatarSpec != null) {
+                JAgentAvatar(
+                    spec = avatarSpec,
+                    status = avatarStatus,
+                    modifier = Modifier.testTag("assistant-progress-avatar-${row.id}"),
+                    waiting = avatarWaiting,
+                    spinning = avatarWorking,
+                    dimmed = leadSession == null,
+                    statusBadgeTag = avatarBadgeTag,
+                )
+                Spacer(Modifier.width(Tokens.Space.m))
+            } else if (avatarWorking) {
                 JSpinner(Modifier.testTag("assistant-work-spinner"))
                 Spacer(Modifier.width(Tokens.Space.s))
-            } else if (live && (waiting || queued)) {
+            } else if (avatarWaiting) {
                 TrayWaitClock()
                 Spacer(Modifier.width(Tokens.Space.s))
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
                 Text(row.title, style = PersonaTheme.type.bodyStrong, color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (showAgentMeta) {
+                    ProgressAgentMetaLine(
+                        bindingText = identity.bindingText,
+                        machineName = identity.machineName,
+                        machineOffline = identity.machineOffline,
+                        timeText = timeText,
+                        modifier = Modifier.testTag("assistant-progress-meta-${row.id}"),
+                    )
+                }
                 // nobody works on it: said where the row says what it does, in the caution color (never only the color: the words say it)
                 val orphaned = row.orphaned?.takeIf { work == null && !waiting && !queued }
                 if (orphaned != null) {
@@ -2042,6 +2168,7 @@ private fun TrayProgressRow(
                 steps = rowSteps,
                 onOpenTask = onOpenTask,
                 onOpenAgent = onOpenAgent,
+                leadingAvatarSlot = showAvatar,
             )
         }
     }

@@ -11,7 +11,8 @@ jobs:
     timeout-minutes: 25
     env:
       PERSONA_WEB_MODE: build-only
-      PERSONA_TYPECHECK_JOBS: '4'
+      PERSONA_TYPECHECK_JOBS: '8'
+      PERSONA_WEB_LINT_CONCURRENCY: '6'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,19 +42,34 @@ jobs:
         with:
           path: web/node_modules
           key: ${{ steps.web-node-modules.outputs.cache-primary-key }}
+      - name: Restore Web TypeScript incremental cache
+        id: web-tsc-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: web/node_modules/.cache/tsc
+          key: web-tsc-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/.nvmrc', 'web/package-lock.json', 'web/tsconfig*.json') }}-${{ hashFiles('web/src/**/*.ts', 'web/src/**/*.tsx', 'web/public-share/**/*.ts', 'web/public-share/**/*.tsx', 'web/public-review/**/*.ts', 'web/public-review/**/*.tsx') }}
+          restore-keys: |
+            web-tsc-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('web/.nvmrc', 'web/package-lock.json', 'web/tsconfig*.json') }}-
       - name: Web typecheck and builds
+        id: web-checks
         env:
           CI_WEB_NODE_MODULES_READY: '1'
         run: scripts/ci/web.sh
+      - name: Save Web TypeScript incremental cache
+        if: (steps.web-checks.outcome == 'success') && (github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' && steps.web-tsc-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: web/node_modules/.cache/tsc
+          key: ${{ steps.web-tsc-cache.outputs.cache-primary-key }}
   web:
     name: Web lint, tests and build (${{ matrix.shard }})
     runs-on: persona-linux-fast
     timeout-minutes: 40
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 20
       matrix:
-        shard: ["1/12", "2/12", "3/12", "4/12", "5/12", "6/12", "7/12", "8/12", "9/12", "10/12", "11/12", "12/12"]
+        shard: ["1/20", "2/20", "3/20", "4/20", "5/20", "6/20", "7/20", "8/20", "9/20", "10/20", "11/20", "12/20", "13/20", "14/20", "15/20", "16/20", "17/20", "18/20", "19/20", "20/20"]
     env:
       PERSONA_WEB_TEST_SHARD: ${{ matrix.shard }}
       PERSONA_WEB_SKIP_BUILD_ON_SHARD: '1'

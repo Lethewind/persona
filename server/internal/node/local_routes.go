@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/machineops/doctor"
@@ -182,7 +183,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				resp = nodeproto.CLIApproval{Reason: i18n.T(i18n.Resolve(req.Locale).Or(i18n.Default), "node-larkgate.runtime_denied")}
 			}
 		case "ask": // personad ask (scriptcli.go)
-			if !n.localOwner(ctx, c) { // a guest or closed worker asks nobody (assistant_aside.go, assistant_guest.go)
+			if !n.localOwner(ctx, c) { // a guest or closed worker asks nobody (assistant_aside.go, assistant/guest)
 				resp = nodeclient.AskReply{Status: nodeclient.AskUnavailable, Error: asideScriptRefusal}
 				break
 			}
@@ -344,7 +345,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			}
 			// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
 			callerCwd := n.mcpCallerCwd(c, session)
-			detectedGuest, _, guestKind, guestTools, _ := n.guestSessionInfo(session, callerCwd)
+			detectedGuest, _, guestKind, guestTools, _ := n.guests(nil).Resolve(session, callerCwd)
 			guest := req.Guest || detectedGuest
 			if detectedGuest && (!assistant || sessionassistant.CheckGuestToolsForKind(guestKind, guestTools) != nil || (rt != nil && (!runtimeSessionID(session) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, session)))) {
 				resp = map[string]any{"tools": []proto.Tool{}}
@@ -356,7 +357,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			}
 			mcpSID := session
 			if detectedGuest {
-				mcpSID = n.guestMCPSessionID(session)
+				mcpSID = n.guests(nil).MCPSessionID(session)
 			}
 			params := localext.Query(req.Input, mcpSID, assistant, guest)
 			params.WithSOTASurface = req.WithSOTASurface
@@ -375,7 +376,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				// runs those commands with Bash, through its hook. Only a full list: an unchanged one keeps what was sent.
 				// shortcut: a gate that comes or goes while the hub's tools stay the same shows at their next change.
 				visibility := localext.DiscoveryVisibility(res)
-				visitor := n.isVisitorSession(session)
+				visitor := n.sessionFlags().Visitor(session)
 				if res.Tools != nil && rt != nil && !guest && !visitor && req.ToolSet == "" && res.Error == "" {
 					res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
 				}
@@ -527,11 +528,11 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			if viewSession == "" && !assistant && req.Pane != "" {
 				viewSession = n.paneCaller(req.Pane)
 			}
-			detectedGuest, _, guestKind, guestTools, _ := n.guestSessionInfo(sid, n.mcpCallerCwd(c, sid))
+			detectedGuest, _, guestKind, guestTools, _ := n.guests(nil).Resolve(sid, n.mcpCallerCwd(c, sid))
 			guest := req.Guest || detectedGuest
 			paneGuestAgent := !assistant && req.SessionID == "" && req.Pane != "" && sid != "" &&
 				sid == n.paneCaller(req.Pane) && slices.Contains(callerTools, req.Name)
-			if detectedGuest && ((!assistant && !paneGuestAgent) || sessionassistant.CheckGuestToolsForKind(guestKind, guestTools) != nil || !slices.Contains(guestTools, req.Name) || (rt != nil && (!runtimeSessionID(sid) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, sid)))) {
+			if detectedGuest && ((!assistant && !paneGuestAgent) || !assistantguest.ToolAllowed(guestKind, guestTools, req.Name) || (rt != nil && (!runtimeSessionID(sid) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, sid)))) {
 				resp = toolVisibilityDenied()
 				break
 			}
@@ -557,7 +558,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			}
 			mcpSID := sid
 			if detectedGuest {
-				mcpSID = n.guestMCPSessionID(sid)
+				mcpSID = n.guests(nil).MCPSessionID(sid)
 			}
 			params := req.MCPCallParams(mcpSID, assistant, guest, runtimereg.MCPOpID(req.OpID))
 			assistantwire.MarkVerifiedSecretStoreCaller(params, req.Name, assistant, guest, desktopAuth.isDesktop)
@@ -582,7 +583,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			if origin := n.assistantOrigin(sid); origin != "" {
 				params["origin"] = origin
 			}
-			n.routerMCPAttestation(sid).ApplyCallParams(params, !guest && sid != "")
+			n.sessionFlags().RouterMCPAttestation(sid).ApplyCallParams(params, !guest && sid != "")
 			if req.WaitUpdates {
 				waitID, wait = n.mcpWaits.Begin(c)
 				if wait != nil {

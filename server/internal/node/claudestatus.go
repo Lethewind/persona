@@ -108,7 +108,7 @@ func (n *Node) livePane(id string) string {
 func (n *Node) readLive(ctx context.Context, pane string) (*proto.SessionLive, bool) {
 	rctx, cancel := context.WithTimeout(ctx, claude.LiveReadTimeout)
 	defer cancel()
-	before := n.switches().BeforeRead(pane)
+	before := n.books().Picks().BeforeRead(pane)
 	text, err := n.readPane(rctx, pane, "visible", claude.LiveLines)
 	if err != nil {
 		return nil, false

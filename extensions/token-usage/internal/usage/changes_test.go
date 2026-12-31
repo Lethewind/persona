@@ -93,6 +93,7 @@ func TestCompareRanksBothTailsAndAccountsForTies(t *testing.T) {
 	up, down := got.Increases, got.Decreases
 	if len(up.Top) != 2 || len(down.Top) != 2 || up.Top[0].Name != "z" || up.Top[1].Name != "a" ||
 		down.Top[0].Name != "e" || down.Top[1].Name != "c" || up.OtherGroups != 2 || down.OtherGroups != 2 ||
+		up.OmittedTies != 1 || down.OmittedTies != 1 ||
 		up.OtherDelta.Input != 15 || down.OtherDelta.Input != -17 || down.OtherDelta.Requests != 2 ||
 		up.Delta.Input != 55 || down.Delta.Input != -69 || got.Delta.Input != -14 || got.Delta.Requests != 8 {
 		t.Fatalf("bounded report: %+v", got)
@@ -104,9 +105,32 @@ func TestCompareRanksBothTailsAndAccountsForTies(t *testing.T) {
 	q.N = 1
 	small := compareFixture(t, st, q)
 	if small.Increases.OtherDelta.Input != 25 || small.Decreases.OtherDelta.Input != -29 ||
+		small.Increases.OmittedTies != 0 || small.Decreases.OmittedTies != 0 ||
 		small.Increases.Top[0] != up.Top[0] || small.Decreases.Top[0] != down.Top[0] ||
 		small.Increases.Delta != up.Delta || small.Decreases.Delta != down.Delta || small.Delta != got.Delta {
 		t.Fatalf("changing the limit changed the accounting: %+v", small)
+	}
+}
+
+func TestDirectionTracksTiesAsTheCutoffMoves(t *testing.T) {
+	// A map can yield equal changes in any name order. Exercise both a new
+	// row falling outside the limit and a visible row becoming hidden.
+	steps := []struct {
+		name   string
+		change int64
+		hidden int
+	}{
+		{"b", 5, 0}, {"c", 5, 0}, {"d", 5, 1}, {"a", 5, 2},
+		{"e", 8, 3}, {"f", 1, 3}, {"g", 9, 0}, {"h", 8, 1},
+	}
+	for _, sign := range []int64{1, -1} {
+		var side Direction
+		for _, step := range steps {
+			side.include(Contributor{Name: step.name, MetricDelta: sign * step.change}, 2)
+			if side.OmittedTies != step.hidden || len(side.Top) > 2 {
+				t.Fatalf("after %s (sign %d): got %d hidden, want %d, top %v", step.name, sign, side.OmittedTies, step.hidden, side.Top)
+			}
+		}
 	}
 }
 

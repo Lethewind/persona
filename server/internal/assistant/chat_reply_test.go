@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/settings/timezone"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -724,7 +725,7 @@ func TestChatReplyAutoStopOnOwnerTakeover(t *testing.T) {
 			return map[string]any{"messages": []settleMsg{
 				{ID: "m-before", Pos: "90", At: sendAt.Add(-5 * time.Minute).Format(time.RFC3339), Sender: "Me", Text: "earlier", Mine: true},
 				{ID: "m-asst-a", Pos: "100", At: sendAt.Format(time.RFC3339), Sender: "Me", Text: "from a", Mine: true},
-				{ID: "m-recalled", Pos: "101", At: sendAt.Add(time.Minute).Format(time.RFC3339), Sender: "Me", Text: recalledText, Mine: true},
+				{ID: "m-recalled", Pos: "101", At: sendAt.Add(time.Minute).Format(time.RFC3339), Sender: "Me", Text: inboxcontext.RecalledMessageText, Mine: true},
 				{ID: "m-asst-b", Pos: "102", At: sendAt.Add(2 * time.Minute).Format(time.RFC3339), Sender: "Me", Text: "from b", Mine: true},
 				{ID: "m-asst-reply", Pos: "103", At: sendAt.Add(3*time.Minute + 5*time.Second).Format(time.RFC3339), Sender: "Me", Text: "reply", ReplyTo: "m-peer-0", Mine: true},
 				{ID: "m1", Pos: "104", At: sendAt.Add(5 * time.Minute).Format(time.RFC3339), Sender: "Sam", Text: "noted", Mine: false},

@@ -16,21 +16,38 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node"
 	"github.com/nwverse/persona/server/internal/node/agentexec"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/testhome"
+	"github.com/nwverse/persona/server/internal/writeboundary/ossandbox"
 )
 
 const patience = 20 * time.Second
 
 // TestMain is also the runner of the conversations the node hosts, which it starts as its own program, and the process
-// of a plugin the node starts itself (fakecompanion_test.go).
+// of a plugin (fakecompanion_test.go) or a CLI (fakecli_test.go) the node starts itself.
 func TestMain(m *testing.M) {
+	if at := os.Getenv(standInAt); at != "" {
+		os.Exit(standIn(at, os.Args[1:]))
+	}
+	if at := os.Getenv(interactiveAt); at != "" && len(os.Args) > 1 && os.Args[1] == "assistant-tui" {
+		os.Exit(standIn(at, os.Args[1:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == ossandbox.Command {
+		os.Exit(confine(os.Args[2:]))
+	}
 	if to := os.Getenv(relayTo); to != "" {
 		os.Exit(relay(to, os.Args[1:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "launch" {
+		if program := os.Getenv(managedRuns); program != "" && len(os.Args) > 2 {
+			os.Exit(becomes(program, os.Args[3:]))
+		}
+		if len(os.Args) > 2 && os.Getenv("CLI_FAKE_DIR") != "" {
+			os.Exit(runRecoveryLauncher(os.Args[3:]))
+		}
 		// Managed launcher auth probes invoke `<self> launch <name> ... auth status` through loginShell.
 		// Without handling "launch", the test binary would re-run the entire Go test suite recursively.
 		os.Exit(1)
@@ -56,12 +73,15 @@ type testNode struct {
 	saved     map[string]any      // the state of each session the manager gives the node when it connects
 	engine    string              // the terminal engine the manager chose; "" is none
 	hangUp    func()              // ends the manager's connection, and with it the node
+	leave     func()              // ends the manager's connection alone: a resident node waits for the next one
+	managers  chan net.Conn       // where a resident node takes the manager's connections
 	ended     chan struct{}       // closed once the node returned
 
 	mu           sync.Mutex
 	asked        func(method string)                                               // called when the node asks the manager something, before the answer; nil does nothing
 	onRequest    func(context.Context, string, json.RawMessage) (any, bool, error) // optional synchronized request interceptor
 	stateLoadErr func(params json.RawMessage) error                                // optional error returned for matching state.load requests
+	answers      func(method string, params json.RawMessage) (any, bool)           // the manager's answers, an error among them; false for the usual one
 	heard        func(name, params string)                                         // called with mu held at each event the node sends; nil does nothing
 	changed      chan struct{}                                                     // closed at each list the node pushes, then replaced
 	rows         map[string]proto.Session
@@ -135,16 +155,35 @@ func (n *testNode) restart(edit func(saved map[string]any)) {
 	n.t.Helper()
 	n.hangUp()
 	<-n.ended
-	n.saved, n.ended = map[string]any{}, make(chan struct{})
+	n.ended = make(chan struct{})
+	n.keeps(edit)
+	n.run()
+}
+
+// reconnect ends the manager's connection to a resident node and makes the next one, on which the manager gives back the
+// states it saved, changed by edit. Who the manager is it says with configure.
+func (n *testNode) reconnect(edit func(saved map[string]any)) {
+	n.t.Helper()
+	n.leave()
+	n.keeps(edit)
+	n.managers <- n.meets()
+}
+
+// keeps has the manager give the node, when it connects, what the node had it save, changed by edit.
+func (n *testNode) keeps(edit func(saved map[string]any)) {
+	n.t.Helper()
+	states := map[string]any{}
 	for _, put := range n.events("state.put") {
 		var one map[string]any
 		if err := json.Unmarshal([]byte(put), &one); err != nil {
 			n.t.Fatal(err)
 		}
-		n.saved[one["session_id"].(string)] = one["state"]
+		states[one["session_id"].(string)] = one["state"]
 	}
-	edit(n.saved)
-	n.run()
+	edit(states)
+	n.mu.Lock()
+	n.saved = states
+	n.mu.Unlock()
 }
 
 func (n *testNode) setOnRequest(fn func(context.Context, string, json.RawMessage) (any, bool, error)) {
@@ -158,6 +197,22 @@ func (n *testNode) run() {
 	n.t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	n.ctx = ctx
+	conn := n.meets()
+	n.hangUp = func() {
+		cancel()
+		n.leave()
+	}
+	var done sync.WaitGroup
+	hangUp := n.hangUp
+	n.t.Cleanup(func() {
+		hangUp()
+		done.Wait()
+	})
+	n.serve(&done, filepath.Dir(n.socket), conn)
+}
+
+// meets is the manager's side of a new connection, and returns the node's end of it.
+func (n *testNode) meets() net.Conn {
 	nodeEnd, hubEnd := net.Pipe()
 	n.hub = rpc.New("hub", hubEnd)
 	n.hub.OnRequest = func(reqCtx context.Context, method string, params json.RawMessage) (any, error) {
@@ -165,7 +220,7 @@ func (n *testNode) run() {
 		n.requested[method] = append(n.requested[method], string(params))
 		asked := n.asked
 		reqHook := n.onRequest
-		loadErr := n.stateLoadErr
+		loadErr, answers := n.stateLoadErr, n.answers
 		n.mu.Unlock()
 		if asked != nil {
 			asked(method)
@@ -184,24 +239,30 @@ func (n *testNode) run() {
 			n.mu.Lock()
 			saved := maps.Clone(n.saved)
 			n.mu.Unlock()
-			return map[string]any{"sessions": saved}, nil
+			return map[string]any{"sessions": saved, "stop_loss": proto.StopLossSnapshot{Revision: 1}, "keeps_rewinds": true}, nil // nothing is stopped
+		}
+		if answers != nil {
+			if answer, ok := answers(method, params); ok {
+				if refusal, ok := answer.(error); ok {
+					return nil, refusal
+				}
+				return answer, nil
+			}
 		}
 		return map[string]any{}, nil
 	}
 	n.hub.OnEvent = n.event
-	var done sync.WaitGroup
-	n.hangUp = func() {
-		cancel()
+	hub, over := n.hub, make(chan struct{})
+	go func() {
+		defer close(over)
+		_ = hub.Serve(n.ctx, hubEnd)
+	}()
+	n.leave = func() {
 		_ = hubEnd.Close()
 		_ = nodeEnd.Close()
+		<-over
 	}
-	hub, hangUp := n.hub, n.hangUp
-	n.t.Cleanup(func() {
-		hangUp()
-		done.Wait()
-	})
-	n.serve(&done, filepath.Dir(n.socket), nodeEnd)
-	done.Go(func() { _ = hub.Serve(ctx, hubEnd) })
+	return nodeEnd
 }
 
 func (n *testNode) serve(done *sync.WaitGroup, data string, conn net.Conn) {
@@ -226,8 +287,9 @@ func (n *testNode) serve(done *sync.WaitGroup, data string, conn net.Conn) {
 	}
 	runtimes := node.NewRuntimeHost("test", config.DataDir, config.RuntimePath)
 	runtimes.SetDriverRegistry(n.drivers)
-	conns := make(chan net.Conn, 1)
-	conns <- conn
+	n.managers = make(chan net.Conn, 1)
+	n.managers <- conn
+	conns := n.managers
 	done.Go(func() {
 		defer close(n.ended)
 		defer transport.Close()
@@ -340,6 +402,18 @@ func (n *testNode) ask(method, id string, more map[string]any) reply {
 	return n.call(method, params)
 }
 
+// dial is a request to the socket the node's hooks and tools use, and its answer.
+func (n *testNode) dial(request nodeclient.Request) []byte {
+	n.t.Helper()
+	ctx, cancel := context.WithTimeout(n.ctx, patience)
+	defer cancel()
+	line, err := nodeclient.DialAt(ctx, filepath.Join(filepath.Dir(n.socket), "hook.sock"), request)
+	if err != nil {
+		n.t.Fatalf("%s: %v", request.Kind, err)
+	}
+	return line
+}
+
 // leased is the parameter of a request the manager sends along one route of a session.
 func leased(kind proto.SessionRouteKind, id string) map[string]any {
 	return map[string]any{"route": proto.SessionRouteRef{Kind: kind, ID: proto.SessionRouteID(id)}}
@@ -359,4 +433,30 @@ func (n *testNode) events(name string) []string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return slices.Clone(n.told[name])
+}
+
+// shellOffers has the login shell of this home define launchers, and is the node's list with them. Every node of this
+// process shares what was found, and a launcher in the shell goes before a plugin's of the same name: they are taken out
+// again at the end.
+func (n *testNode) shellOffers(rc string) reply {
+	n.t.Helper()
+	home, found := os.Getenv("HOME"), map[string]any{"refresh": true}
+	n.t.Cleanup(func() {
+		if err := os.RemoveAll(filepath.Join(home, ".local", "bin")); err != nil {
+			n.t.Error(err)
+		}
+		writeShellRCs(n.t, home, "")
+		n.call("launchers.list", found)
+	})
+	writeShellRCs(n.t, home, rc)
+	return n.call("launchers.list", found)
+}
+
+func writeShellRCs(t *testing.T, home, body string) {
+	t.Helper()
+	for _, rc := range []string{".bashrc", ".bash_profile", ".profile", ".zshrc"} {
+		if err := os.WriteFile(filepath.Join(home, rc), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

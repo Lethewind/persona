@@ -171,6 +171,18 @@
     {
       "name": "tray_plan_dismiss",
       "value": "開始しない"
+    },
+    {
+      "name": "handoff_active_now",
+      "value": "たった今アクティブ"
+    },
+    {
+      "name": "handoff_last_active",
+      "value": "{when}にアクティブ"
+    },
+    {
+      "name": "handoff_not_active",
+      "value": "まだ動きがありません"
     }
   ]
 }

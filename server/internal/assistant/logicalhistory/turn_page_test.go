@@ -32,7 +32,7 @@ func wholeWindow(t *testing.T, p *turnPages) *turnPages {
 	q := newTurnPages(t, p.conv.SessionID)
 	q.logical = New(turnPageHost{q.logical.host.(turnPageHost).fakeHost, func(ctx context.Context, machine, method string, raw json.RawMessage) (json.RawMessage, bool, error) {
 		return q.durable.Answer(durablehistory.WithPageTaker(ctx, nil), machine, method, raw)
-	}}, nil)
+	}})
 	q.logical.host.(turnPageHost).SetStore(wholeWindowStore{q.store})
 	return q
 }

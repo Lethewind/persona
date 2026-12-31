@@ -87,31 +87,37 @@ func (s *Service) projectionPipelines(ctx context.Context, list []listedTodo) (m
 	}
 	gen := s.todos.gen.Load()
 	host := rolePipelineStoreHost{s}
-	loaded, missing := s.rolePipelines.CachedMany(todoQueuedPlanIDs(list))
+	loaded, missing, pipeGen := s.rolePipelines.CachedManyWithGen(todoQueuedPlanIDs(list))
+	if len(missing) == 0 {
+		return loaded, ctx.Err()
+	}
 	fresh, err := todolist.ReadPipelines(ctx, host.Store(), missing)
 	if err != nil {
 		return nil, err
 	}
-	for id, p := range fresh {
-		// A late read may describe the previous owner of a deleted and reused ID.
-		s.todos.mu.RLock()
-		if gen == s.todos.gen.Load() && s.todos.todos[id] != nil {
-			host.SetCached(id, p)
-		}
-		s.todos.mu.RUnlock()
-		loaded[id] = p
-		if current := host.Cached(id); current != nil {
-			host.ScheduleTimeout(ctx, id, current)
-			// Expired seats can settle synchronously.
-			loaded[id] = host.Cached(id)
-		}
-	}
+	s.rolePipelines.MergeFetched(pipeGen, missing, fresh, loaded,
+		func(id string, p *assistantwire.RolePipeline) bool {
+			s.todos.mu.RLock()
+			resident := gen == s.todos.gen.Load() && s.todos.todos[id] != nil
+			if resident {
+				host.SetCached(id, p)
+			}
+			s.todos.mu.RUnlock()
+			return resident
+		},
+		func(id string, _ *assistantwire.RolePipeline) *assistantwire.RolePipeline {
+			if current := host.Cached(id); current != nil {
+				host.ScheduleTimeout(ctx, id, current)
+				return host.Cached(id)
+			}
+			return nil
+		})
 	return loaded, ctx.Err()
 }
 
 type taskFactsOnly struct{}
 
-func (s *Service) projectRolePipelines(ctx context.Context, list []listedTodo, facts []projection.Facts, runs todoRunInputs, now time.Time) error {
+func (s *Service) projectRolePipelines(ctx context.Context, list []listedTodo, facts []projection.Facts, runs todoRunInputs, superseded map[string][2]string, now time.Time) error {
 	if ctx.Value(taskFactsOnly{}) == true {
 		return nil
 	}
@@ -119,7 +125,15 @@ func (s *Service) projectRolePipelines(ctx context.Context, list []listedTodo, f
 	if err != nil {
 		return err
 	}
-	superseded := s.todoSupersededFor(list, now)
+	if len(loaded) == 0 {
+		for i := range list {
+			list[i].RolePipeline = nil
+		}
+		return ctx.Err()
+	}
+	if superseded == nil {
+		superseded = s.todoSupersededFor(list, now)
+	}
 	for i := range list {
 		id := list[i].ID
 		p := loaded[id]
@@ -127,13 +141,13 @@ func (s *Service) projectRolePipelines(ctx context.Context, list []listedTodo, f
 			list[i].RolePipeline = nil
 			continue
 		}
-		_, superseded := superseded[id]
-		if superseded && p.State != assistantwire.RolePipelineCompleted && p.State != assistantwire.RolePipelineCancelled {
+		_, isSuperseded := superseded[id]
+		if isSuperseded && p.State != assistantwire.RolePipelineCompleted && p.State != assistantwire.RolePipelineCancelled {
 			s.syncRolePipelineLifecycle(ctx, list[i].Todo, rolepipeline.TaskReviewSuperseded, now)
 			p = cmp.Or(s.rolePipelines.Cached(id), p)
 		}
 		tf := s.rolePipelineRowFacts(ctx, list[i], &facts[i])
-		tf.Superseded = superseded
+		tf.Superseded = isSuperseded
 		list[i].RolePipeline = todolist.PipelineSummary(p, tf, facts[i].Agents, runs.sessions, now)
 	}
 	return ctx.Err()

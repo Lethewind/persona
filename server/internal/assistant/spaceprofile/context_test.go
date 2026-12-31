@@ -23,4 +23,21 @@ func TestSpaceProfilePolicy(t *testing.T) {
 	if _, err := spaceprofileadapt.Context(r, ""); err == nil {
 		t.Fatal("invalid domain")
 	}
+	for _, tc := range []struct {
+		name, slug, domain, want string
+	}{
+		{"main unset stays unscoped", "", "", ""},
+		{"builtin health unset defaults health", "health", "", "health"},
+		{"unset exact life slug defaults work", "life", "", "work"},
+		{"unset life-space slug defaults work", "life-space", "", "work"},
+		{"explicit life domain wins", "life-space", "life", "life"},
+		{"explicit work on life slug wins", "life", "work", "work"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := spaceprofileadapt.Context(spaceprofileadapt.Record{Slug: tc.slug, Domain: tc.domain}, "")
+			if err != nil || got.Domain != tc.want {
+				t.Fatalf("Context(slug=%q, domain=%q) = (%q, %v), want (%q, nil)", tc.slug, tc.domain, got.Domain, err, tc.want)
+			}
+		})
+	}
 }

@@ -108,6 +108,9 @@ func (c *Component) retryStillDueChecked(ctx context.Context, id string, failed 
 	}
 	runs := slices.Clone(sc.Runs)
 	sc.Mu.Unlock()
+	if i >= 0 && cur.hasModuleOwner() {
+		return Task{}, false, nil
+	}
 	now := time.Now()
 	if c.retryNow != nil {
 		now = c.retryNow()

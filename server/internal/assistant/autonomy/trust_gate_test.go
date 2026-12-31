@@ -613,11 +613,29 @@ func TestEvaluateTaskPlanParkWatchAndRoutineCheck(t *testing.T) {
 	if dec := EvaluateTaskPlan(trustedLeader, true, "", false); dec.Allowed() {
 		t.Fatal("confirmsOutbound privacy-space task_plan must remain gated")
 	}
-	if dec := EvaluateTaskPlan(trustedLeader, false, "outward", false); !dec.Allowed() || dec.Target() != "task_plan:outward" {
+	if dec := EvaluateTaskPlan(trustedLeader, false, "outward", false); !dec.Allowed() || dec.ActionKind() != assistantwire.AutonomousActionTaskPlan || dec.Target() != "task_plan:outward" || dec.Reason() != "autonomous_task_plan" {
 		t.Fatalf("outward owner_step task_plan must be allowed under PR-3 autonomous: %+v", dec)
 	}
-	if dec := EvaluateTaskPlan(trustedLeader, false, "irreversible", false); dec.Allowed() {
-		t.Fatal("an irreversible plan needs the owner's Start even in autonomous mode")
+	if dec := EvaluateTaskPlan(trustedLeader, false, "  OUTWARD  ", false); !dec.Allowed() || dec.Target() != "task_plan:outward" {
+		t.Fatalf("a padded mixed-case outward owner_step must be allowed: %+v", dec)
+	}
+	if dec := EvaluateTaskPlan(trustedLeader, false, "irreversible", false); dec.Allowed() || dec.Reason() != "irreversible_plan_owner_start_required" {
+		t.Fatalf("an irreversible plan needs the owner's Start even in autonomous mode: %+v", dec)
+	}
+	if dec := EvaluateTaskPlan(trustedLeader, false, "money", false); dec.Allowed() || dec.Reason() != "money_plan_owner_start_required" {
+		t.Fatalf("a money plan needs the owner's Start even in autonomous mode: %+v", dec)
+	}
+	if dec := EvaluateTaskPlan(trustedLeader, false, " money ", false); dec.Allowed() || dec.Reason() != "money_plan_owner_start_required" {
+		t.Fatalf("a padded money owner_step must also need the owner's Start: %+v", dec)
+	}
+	if dec := EvaluateTaskPlan(trustedLeader, false, " MONEY ", false); dec.Allowed() || dec.Reason() != "money_plan_owner_start_required" {
+		t.Fatalf("a padded mixed-case money owner_step must also need the owner's Start: %+v", dec)
+	}
+	if dec := EvaluateTaskPlan(trustedLeader, false, "bribe", false); dec.Allowed() || dec.Reason() != "unknown_owner_step_owner_start_required" {
+		t.Fatalf("an unknown owner_step must fail closed: %+v", dec)
+	}
+	if dec := EvaluateTaskPlan(trustedLeader, false, "   ", false); !dec.Allowed() || dec.Target() != "task_plan" {
+		t.Fatalf("a blank owner_step counts as empty: %+v", dec)
 	}
 	if dec := EvaluateTaskPlan(trustedLeader, true, "outward", false); dec.Allowed() {
 		t.Fatal("privacy-space confirmsOutbound must still block outward owner_step task_plan")
@@ -643,6 +661,50 @@ func TestEvaluateTaskPlanParkWatchAndRoutineCheck(t *testing.T) {
 	}
 	if dec := EvaluateRoutineCheck(trustedLeader, "", riskFn); dec.Allowed() {
 		t.Fatal("empty routine run_if must be denied")
+	}
+}
+
+func TestRecordTaskPlanAuditOnlyForOutward(t *testing.T) {
+	trustedLeader := EvaluateCaller(NewCallerContext(permissions.OrchestrationAutonomous, "srv", "lead-1").WithRoles(false, true, false, false))
+	for _, tc := range []struct {
+		step     string
+		allowed  bool
+		wantSize int
+	}{
+		{step: "outward", allowed: true, wantSize: 1},
+		{step: "money", allowed: false, wantSize: 0},
+		{step: "irreversible", allowed: false, wantSize: 0},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			engine, store := NewEngine(), newMemSettingStore()
+			if got := engine.RecordPlan(t.Context(), store, trustedLeader, false, tc.step, true, "plan_1", 2, false); got != tc.allowed {
+				t.Fatalf("RecordPlan(%s) = %v, want %v", tc.step, got, tc.allowed)
+			}
+			list, err := engine.List(t.Context(), store, NewListFilter(10))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(list.Entries) != tc.wantSize || list.Total != tc.wantSize {
+				t.Fatalf("RecordPlan(%s) audit entries = %+v, want %d", tc.step, list, tc.wantSize)
+			}
+			if !tc.allowed {
+				return
+			}
+			row := list.Entries[0]
+			if row.ActionKind != assistantwire.AutonomousActionTaskPlan || row.ToolName != "task_plan" ||
+				row.Target != "plan_1" || row.Summary != "Authorize 2 tasks" || row.BeforeSummary != "" ||
+				row.CallerRole != assistantwire.AutonomousCallerDirectionLeader {
+				t.Fatalf("outward task_plan audit entry = %+v", row)
+			}
+		})
+	}
+	engine, store := NewEngine(), newMemSettingStore()
+	if engine.RecordPlan(t.Context(), store, trustedLeader, false, "outward", true, "plan_1", 1, false) == false {
+		t.Fatal("outward task_plan should be audited")
+	}
+	guided := EvaluateCaller(NewCallerContext(permissions.OrchestrationGuided, "srv", "lead-1").WithRoles(false, true, false, false))
+	if engine.RecordPlan(t.Context(), store, guided, false, "outward", false, "plan_2", 1, false) {
+		t.Fatal("guided task_plan must not be audited")
 	}
 }
 

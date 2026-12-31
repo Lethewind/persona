@@ -1189,6 +1189,48 @@ func (s core) forgetStartCard(mid string, at time.Time) {
 	s.releasePress(mid, "start", at)
 }
 
+// startAgy uses the reply target's computer without resuming or switching its session.
+func (s core) startAgy(ctx context.Context, f FeishuFeatures, id, task string, target botTarget) {
+	l := s.botLang(ctx)
+	if !f.Agents {
+		s.botNote(ctx, id, i18n.T(l, "assistant-feishu_cards.agents_off"))
+		return
+	}
+	if task == "" {
+		s.botNote(ctx, id, "/agy <"+i18n.T(l, "assistant-feishu_cards.what_to_do")+">")
+		return
+	}
+	rt, err := s.resolveBotTarget(ctx, target)
+	if err != nil {
+		s.botNote(ctx, id, i18n.Localize(err, l))
+		return
+	}
+	d, ok := s.h.Device(ctx, rt.Machine)
+	if !ok {
+		s.botNote(ctx, id, i18n.T(l, "assistant-feishu_cards.no_such_machine"))
+		return
+	}
+	if !d.Online {
+		s.botNote(ctx, id, i18n.T(l, "assistant-tasks.route_offline"))
+		return
+	}
+	// Read the machine's verdicts without a session or a live model listing.
+	cat, err := s.h.SessionModelCatalog(ctx, assistantwire.ChatModelQuery{
+		Target: botTarget{Kind: targetPersona, MachineID: d.ID}, Lang: string(l),
+	})
+	if err != nil || !slices.ContainsFunc(cat.Choices, func(v proto.CombinationVerdict) bool {
+		return v.Spec.Runtime == "agy" && v.Spec.Channel == proto.NativeChannel("agy") &&
+			(v.Level == proto.CombinationAllowed || v.Level == proto.CombinationNotice)
+	}) {
+		s.botNote(ctx, id, i18n.T(l, "assistant-models.err_run_unavailable", i18n.Args{"launcher": "Antigravity"}))
+		return
+	}
+	s.startAgentOn(ctx, d, map[string]any{
+		"host": proto.HostAgy, "launcher": "agy", "runtime": "agy", "machine_id": d.ID,
+		"cwd": proto.ExpandHome(rt.Session.Cwd, d.Home), "prompt": task,
+	})
+}
+
 // botStartAgent starts a coding agent from the /start card and points the chat at it; mode is the form's permission
 // mode (the workbench's field), "" the launcher's own. A non-nil error was already told to the owner as a note; it
 // means no agent was started.
@@ -1206,8 +1248,21 @@ func (s core) botStartAgent(machine, cwd, prompt, mode string) error {
 	if slices.Contains(proto.PermissionModes, mode) {
 		params["permission_mode"] = mode
 	}
+	return s.startAgentOn(ctx, d, params)
+}
+
+func (s core) startAgentOn(ctx context.Context, d assistantwire.Device, params map[string]any) error {
+	l := s.botLang(ctx)
+	prompt, _ := params["prompt"].(string)
+	cwd, _ := params["cwd"].(string)
+	pinned := params["host"] == proto.HostAgy
 	if err := s.h.ApplyModel(ctx, "agent.new", params); err != nil {
 		s.botSay(ctx, i18n.T(l, "assistant-feishu_cards.cannot_start", i18n.Args{"error": err.Error()}))
+		return err
+	}
+	if pinned && (params["launcher"] != "agy" || params["runtime"] != "agy" || params["host"] != proto.HostAgy) {
+		err := i18n.Err("assistant-models.err_run_unavailable", i18n.Args{"launcher": "Antigravity"})
+		s.botSay(ctx, i18n.Localize(err, l))
 		return err
 	}
 	var res struct{ Session proto.Session }
@@ -1215,6 +1270,9 @@ func (s core) botStartAgent(machine, cwd, prompt, mode string) error {
 	if res.Session, err = s.h.StartAgent(ctx, d.ID, params); err != nil {
 		s.botSay(ctx, i18n.T(l, "assistant-feishu_cards.cannot_start", i18n.Args{"error": clip(oneLine(err.Error()), 200)}))
 		return err
+	}
+	if cwd == "" {
+		cwd = res.Session.Cwd
 	}
 	t := botTarget{Kind: targetAgent, MachineID: d.ID, SessionID: res.Session.SessionID}
 	preferTab := s.h.UseHerdrTabName(ctx)

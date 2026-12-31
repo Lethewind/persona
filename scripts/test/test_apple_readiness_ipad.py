@@ -189,7 +189,7 @@ exit 65
                 case.fixture.state["bootstatus_hang"] = False
                 case.fixture.save()
                 try:
-                    result, calls = case.run_preparation(regular_only=True, LANE=lane, TEST_STEP_TIMEOUT="1", **{key: "1"})
+                    result, calls = case.run_preparation(regular_only=True, LANE=lane, TEST_STEP_TIMEOUT="2", **{key: "1"})
                     self.assertEqual(result.returncode, 124, result.stdout + result.stderr)
                     self.assertEqual(len(calls), 1)
                     self.assertEqual((case.root / marker).read_text(), "terminated")

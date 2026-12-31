@@ -11,6 +11,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// projectSpace prefixes the space of a repository's desktop-app sessions on a
+// computer, shared by Codex and Claude desktop projects. Clients remember it.
+const projectSpace = "codex-project:"
+
 // One folder, one space (#13533). Each way an Agent runs names its space its own way: a terminal host by its workspace
 // (herdr's w1), the desktop apps by their project (projectSpace), a runtime with no workspaces of its own by its
 // directory (agy, DSH, opencode outside a terminal: space_id is the directory). The hub and every client group a

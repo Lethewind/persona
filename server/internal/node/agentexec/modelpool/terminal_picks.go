@@ -8,16 +8,21 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/keyqueue"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// TerminalPicks lives with the resident switch state. The lock protects only
-// snapshots; a write reservation and the pane lock serialize the actual input.
+// TerminalPicks are the choices made for running terminal agents that wait to
+// be typed. They live as long as the resident process. The lock protects only
+// snapshots; a write reservation and the input queue serialize the actual input.
 type TerminalPicks struct {
+	input       keyqueue.Queue
 	mu          sync.Mutex
+	queued      map[string]*recordwire.QueuedModel // model picks of sessions without a state record
+	retries     map[string]queuedRetry
 	permissions map[string]terminalPermission
 	efforts     map[string]effortChange
 	confirmed   map[string]terminalEffort
@@ -55,12 +60,10 @@ type terminalModes interface {
 	NoPaneForModes(string) error
 	NoteModes(id, mode, effort string)
 	ModesOf(string) (string, string)
-	TakeModesInput(string) func()
 	DriveModes(string) func()
 	TuiSetMode(context.Context, string, string, string) (bool, error)
 	PreservePlanThen(id, prevMode, newMode string)
 	FollowResumeMode(id, mode string)
-	SwitchingRefusal(string) error
 	ValidModes(mode, effort string) error
 }
 
@@ -74,9 +77,6 @@ type terminalInput interface {
 	Finished(error) bool
 	UnreadBox() error
 	TryWrite(string) (func(), bool)
-	TryModesInput(string) (func(), bool)
-	InFlight(string) bool
-	Restarting(string) bool
 	Driving(string) bool
 	NeedsRestart(id, mode string) bool
 	NotifySoon()
@@ -102,23 +102,39 @@ type terminalEffortDriver interface {
 }
 
 type terminalQueue interface {
-	QueuedModel(string) *recordwire.QueuedModel
-	PutQueuedModel(string, *recordwire.QueuedModel)
-	StartRetry(id string, at time.Time, status string)
-	ClearRetry(string)
-	Backoff(string, *recordwire.QueuedModel)
 	ApplyModel(context.Context, string, string, string, *recordwire.QueuedModel) (bool, string, error)
+}
+
+// Switches is what the agent waits with besides: being started again, and the switch a model pick takes the place of.
+type Switches interface {
+	// InFlight: it is being started again. UnderWay: that, or its checks run, or it starts by itself; Refusal refuses a
+	// change meanwhile.
+	InFlight(id string) bool
+	UnderWay(id string) bool
+	Refusal(id string) error
+	QueuedModel(id string) *recordwire.QueuedModel
+	QueueModel(id string, q *recordwire.QueuedModel)
 }
 
 // TerminalEdits coordinates the session's three interdependent choices.
 type TerminalEdits struct {
-	port   TerminalPort
-	picks  *TerminalPicks
-	maxAge time.Duration
+	port     TerminalPort
+	switches Switches
+	picks    *TerminalPicks
+	maxAge   time.Duration
 }
 
-func NewTerminalEdits(port TerminalPort, picks *TerminalPicks, maxAge time.Duration) TerminalEdits {
-	return TerminalEdits{port, picks, maxAge}
+func NewTerminalEdits(port TerminalPort, switches Switches, picks *TerminalPicks, maxAge time.Duration) TerminalEdits {
+	return TerminalEdits{port, switches, picks, maxAge}
+}
+
+// InputTurn takes session id's turn at its terminal's settings.
+func (n TerminalEdits) InputTurn(id string) (release func()) { return n.picks.input.Take(id) }
+
+// EffortWaits says that an effort picked for session id is not typed yet.
+func (n TerminalEdits) EffortWaits(id string) bool {
+	c := n.picks.EffortChange(id)
+	return c.target != "" && !c.failed
 }
 
 func editErrorCode(err error) string {

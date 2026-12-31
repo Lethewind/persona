@@ -112,11 +112,14 @@ export function terminalAgys(procs: ReadonlyMap<number, Proc>, self: number, pro
   return [...procs.values()].filter(p => p.pid !== self && isAgyArgv(p.argv, program) && !argvIsAcp(p.argv) && !under(p.pid));
 }
 
-/** The conversations whose brain directory each path names (agy keeps brain/<id> itself open). */
+/**
+ * The conversations whose brain directory each path is or lies under: agy keeps brain/<id> open, and may hold a file
+ * under it, its transcript or .system_generated, instead (panebind.BrainConversations).
+ */
 export function brainConversations(paths: Iterable<string>): Set<string> {
   const found = new Set<string>();
   for (const path of paths) {
-    const m = /(?:^|\/)brain\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i.exec(path);
+    const m = /(?:^|\/)brain\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i.exec(path);
     if (m) found.add(m[1]!.toLowerCase());
   }
   return found;
@@ -184,12 +187,14 @@ const defaultRun: Run = (file, args) => new Promise((resolve, reject) => {
 });
 
 /**
- * macOS: whether a terminal agy has any of paths open, by lsof for the files and ps for whose they are; undefined when
- * that cannot be told. lsof exits 1 when one of the paths is open nowhere, so 1 still answers.
+ * macOS: whether a terminal agy has any of files open, or anything in or under dirs, by lsof for the files and ps for
+ * whose they are; undefined when that cannot be told. lsof exits 1 when one of them is open nowhere, so 1 still answers.
  */
-export async function darwinHeld(paths: readonly string[], self: number, run: Run, program = "agy"): Promise<boolean | undefined> {
+export async function darwinHeld(files: readonly string[], dirs: readonly string[], self: number, run: Run, program = "agy"): Promise<boolean | undefined> {
   try {
-    const open = await run("/usr/sbin/lsof", ["-n", "-P", "-F", "p", "--", ...paths]);
+    // +D lists every file open in or below a directory, the directory itself included: agy may hold only a transcript or
+    // a .system_generated file under brain/<id> (panebind.BrainConversations).
+    const open = await run("/usr/sbin/lsof", ["-n", "-P", "-F", "p", ...dirs.flatMap(dir => ["+D", dir]), "--", ...files]);
     if (open.code !== 0 && open.code !== 1) return undefined;
     const pids = new Set(open.stdout.split("\n").filter(line => /^p\d+$/.test(line)).map(line => Number(line.slice(1))));
     if (!pids.size) return false;
@@ -229,8 +234,11 @@ export interface PresenceProbeOptions {
 export interface PresenceProbe {
   /** What is known now, without waiting. On macOS a recent answer, else "unknown", and a fresh one is asked for. */
   state(conversation: string, dirs: readonly string[]): LockState;
-  /** Asked afresh, for a call that would drive the conversation. */
-  fresh(conversation: string, dirs: readonly string[]): Promise<LockState>;
+  /**
+   * Asked afresh, for a call that would drive the conversation. A promise only where the answer must be asked for
+   * (macOS, with a presence file): a call that needs none goes on without yielding, as it did before.
+   */
+  fresh(conversation: string, dirs: readonly string[]): LockState | Promise<LockState>;
 }
 
 /** Reads whether an agy CLI has a conversation open, without taking its lock. dirs: where its presence and brain may be. */
@@ -276,8 +284,10 @@ export function createPresenceProbe(opts: PresenceProbeOptions = {}): PresencePr
     }
     if (!holders) return "unknown";
     // Every agy that has the conversation open keeps its brain directory open, the one holding the lock too: when no
-    // terminal agy has it, nobody has the conversation open, even where the lock table cannot be read.
-    return holders.get(conversation.toLowerCase())?.length ? "held" : "free";
+    // terminal agy has it, nobody has the conversation open, even where the lock table cannot be read. A presence file
+    // that could not be read leaves that open, as on macOS: refuse rather than fork (docs/lessons/agents.md, #23231).
+    if (holders.get(conversation.toLowerCase())?.length) return "held";
+    return unreadable ? "unknown" : "free";
   };
   // macOS: answers by conversation, each asked at most once at a time.
   const answers = new Map<string, { state: LockState; at: number }>(), asking = new Map<string, Promise<LockState>>();
@@ -290,7 +300,7 @@ export function createPresenceProbe(opts: PresenceProbeOptions = {}): PresencePr
       const existing = brains.filter(path => {
         try { return statSync(path).isDirectory(); } catch { return false; }
       });
-      const held = await darwinHeld([...locks.map(lock => lock.path), ...existing], self, run, program);
+      const held = await darwinHeld(locks.map(lock => lock.path), existing, self, run, program);
       return held === undefined || unreadable && !held ? "unknown" : held ? "held" : "free";
     })().then(state => {
       const before = answers.get(conversation)?.state;
@@ -304,7 +314,8 @@ export function createPresenceProbe(opts: PresenceProbeOptions = {}): PresencePr
   };
   const other = (conversation: string, dirs: readonly string[]): LockState => {
     const { locks, unreadable } = files(conversation, dirs);
-    return locks.length ? "unprobed" : unreadable ? "unknown" : "missing";
+    // Windows sees only the file; one that cannot be read may be a CLI's, and is taken for open.
+    return unreadable ? "unknown" : locks.length ? "unprobed" : "missing";
   };
   return {
     state(conversation, dirs) {
@@ -318,10 +329,11 @@ export function createPresenceProbe(opts: PresenceProbeOptions = {}): PresencePr
       // Until the new answer comes, one that said held still holds; anything else cannot be told.
       return answer?.state === "held" ? "held" : "unknown";
     },
-    async fresh(conversation, dirs) {
+    fresh(conversation, dirs) {
       if (platform === "linux") return linux(conversation, dirs, true);
       if (platform !== "darwin") return other(conversation, dirs);
-      return darwin(conversation, dirs);
+      const { locks, unreadable } = files(conversation, dirs);
+      return !locks.length && !unreadable ? "missing" : darwin(conversation, dirs);
     },
   };
 }

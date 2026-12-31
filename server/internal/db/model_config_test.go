@@ -215,7 +215,7 @@ func TestNodePendingModelIsPersisted(t *testing.T) {
 	}
 }
 
-// The conversation's earlier stretches after a switch between engines (node/engine_switch.go, #5054) come back after a
+// The conversation's earlier stretches after a switch between engines (node/sessionexec/switchflow/move.go, #5054) come back after a
 // node restart, and a record written without them has none.
 func TestNodeEngineHistoryIsPersisted(t *testing.T) {
 	d, ctx := open(t), context.Background()
@@ -245,7 +245,7 @@ func TestNodeEngineHistoryIsPersisted(t *testing.T) {
 	}
 }
 
-// A switch's handoff waiting for the next message (its first one was held back by a dialog, node/engine_switch.go)
+// A switch's handoff waiting for the next message (its first one was held back by a dialog, node/sessionexec/switchflow/move.go)
 // comes back after a node restart, and a record written without one has none (#5054).
 func TestNodePendingHandoffIsPersisted(t *testing.T) {
 	d, ctx := open(t), context.Background()

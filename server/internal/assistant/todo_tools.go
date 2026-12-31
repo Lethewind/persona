@@ -1042,7 +1042,7 @@ func (s *Service) toolTodoArg(ctx context.Context, args json.RawMessage) (Todo, 
 	if !ok {
 		return Todo{}, fmt.Errorf("no to-do %q: todo_list has their ids", a.ID)
 	}
-	return formatOwnedTodo(t), nil
+	return formatOwnedTodo(*t.Told(ctx, s.taskRunLinks)), nil
 }
 
 // openTodoLike is an open todo with this title, the due date of plan and its project: a create retried (or a list of

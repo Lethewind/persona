@@ -15,7 +15,7 @@ type bashGate struct{ n *Node }
 func (g bashGate) AwaitLoaded(ctx context.Context) error { return g.n.awaitStateLoaded(ctx) }
 func (g bashGate) IsAssistant(in hookInput) bool         { return g.n.isAssistantSession(string(in.SessionID)) }
 func (g bashGate) IsGuest(in hookInput) bool {
-	guest, _, _, _, _ := g.n.guestSessionInfo(string(in.SessionID), in.Cwd)
+	guest, _, _, _, _ := g.n.guests(nil).Resolve(string(in.SessionID), in.Cwd)
 	return guest
 }
 

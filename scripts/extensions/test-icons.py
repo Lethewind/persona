@@ -337,6 +337,27 @@ class IconTests(unittest.TestCase):
             icons.validate_registry(self.root, [self.source])
         icons.validate_registry(self.root, [{k: v for k, v in self.source.items() if k != 'icon'}])
 
+    def test_registry_enforces_official_icon_size_budget(self):
+        # A valid square PNG larger than MAX_OFFICIAL_ICON_BYTES passes standalone validate_icon
+        # (runtime protocol ceiling is MAX_BYTES = 2 MiB) but is refused by validate_registry.
+        header = struct.pack('>IIBBBBB', 256, 256, 8, 6, 0, 0, 0)
+        pixels = (b'\0' + b'\0\0\0\xff' * 256) * 256
+        padding = b'a' * (icons.MAX_OFFICIAL_ICON_BYTES + 128)
+        bloated = png_from_chunks([
+            (b'IHDR', header),
+            (b'tEXt', b'Comment\0' + padding),
+            (b'IDAT', zlib.compress(pixels)),
+            (b'IEND', b''),
+        ])
+        self.assertGreater(len(bloated), icons.MAX_OFFICIAL_ICON_BYTES)
+        self.assertLessEqual(len(bloated), icons.MAX_BYTES)
+        (self.ext / 'assets/icon.png').write_bytes(bloated)
+        self.assertEqual(icons.validate_icon(self.ext, 'assets/icon.png')['width'], 256)
+        registry = self.registry()
+        (self.root / 'icon-sources.json').write_text(json.dumps(registry))
+        with self.assertRaisesRegex(ValueError, 'budget'):
+            icons.validate_registry(self.root, [self.source])
+
     def test_original_svg_provenance_and_safety(self):
         original = self.ext / 'assets/icon-source.svg'
         data = svg('<path d="M0 0h64v32z"/>', dimensions='viewBox="0 0 64 32"')

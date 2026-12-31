@@ -29,9 +29,7 @@ func TestCodexDesktopQueueOnlyUnarchivedStateDBThreadWithoutThreadSource(t *test
 	})
 	projectSQL(t, home, codexAppSchema+
 		codexAppRow(threadID, rollout, cwd, "Queue-only desktop chat", now, 0, "Codex Desktop"))
-	codexAppDBs.Lock()
-	clear(codexAppDBs.byHome)
-	codexAppDBs.Unlock()
+	appdb.StateRows.Reset()
 
 	cli := fakeNativeQueueCLI(t, home, "", "", false)
 	withCodexQueueWriter(t, home, "")

@@ -3819,5 +3819,81 @@ class CatFileChunkTests(unittest.TestCase):
         self.assertIn("git cat-file could not read blob " + oid, str(caught.exception))
 
 
+class VendoredRenderBundleGovernanceTests(RepositoryCase):
+    MINIFIED = (
+        "var r={rules:[{hidden:false}]};"
+        "function f(){return r.rules.filter(t=>YS(t)&&t.hidden);"
+        "return list.sort(function(a,b){return mYn(a.selector,b.selector)});}\n"
+    )
+    RENDER_JS = (
+        "function visibleActions(actions){return actions.filter(a=>!a.hidden);}\n"
+    )
+
+    def _run_ui(self):
+        return changed_ratchets.ui_governance_failures(
+            changed_ratchets.Change(changed_ratchets.Repository(self.repo), "main", "change"))
+
+    def test_deleting_vendored_render_min_js_bundles_does_not_invoke_web_host_guard(self):
+        bundles = (
+            "android/core/designsystem/src/main/assets/render/mermaid.min.js",
+            "apple/Persona/Resources/Render/mermaid.min.js",
+            "harmony/entry/src/main/resources/rawfile/render/mermaid.min.js",
+            "android/core/designsystem/src/main/assets/render/katex.min.js",
+        )
+
+        def install():
+            for path in bundles:
+                self.write(path, self.MINIFIED)
+
+        self.on_main(install)
+        self.git("merge", "-q", "main")
+        for path in bundles:
+            (self.repo / path).unlink()
+        self.commit("Remove duplicated vendored render minified bundles")
+
+        with mock.patch.object(changed_ratchets.web_host_guard, "check", wraps=changed_ratchets.web_host_guard.check) as check:
+            failures, notes = self._run_ui()
+        self.assertEqual(failures, [], failures)
+        self.assertEqual(notes, [], notes)
+        check.assert_not_called()
+
+    def test_editing_first_party_render_js_still_reaches_web_host_guard(self):
+        path = "apple/Persona/Resources/Render/render.js"
+
+        def install():
+            self.write(path, self.RENDER_JS)
+
+        self.on_main(install)
+        self.git("merge", "-q", "main")
+        self.write(path, "function visibleActions(actions){return actions;}\n")
+        self.commit("Drop visibility filter in first-party render.js")
+
+        seen = []
+
+        def fake_check(change, web_config, scripts, *args, **kwargs):
+            seen.append(set(scripts))
+            return [f"{path}: lost action visibility filter"]
+
+        with mock.patch.object(changed_ratchets.web_host_guard, "check", side_effect=fake_check):
+            failures, _ = self._run_ui()
+        self.assertEqual(seen, [{path}])
+        self.assertTrue(any(path in line and "lost action visibility filter" in line for line in failures), failures)
+
+    @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
+    def test_first_party_render_js_remains_governed_end_to_end(self):
+        path = "apple/Persona/Resources/Render/render.js"
+
+        def install():
+            self.write(path, self.RENDER_JS)
+
+        self.on_main(install)
+        self.git("merge", "-q", "main")
+        self.write(path, "function visibleActions(actions){return actions;}\n")
+        self.commit("Drop visibility filter in first-party render.js")
+
+        failures, _ = self._run_ui()
+        self.assertTrue(any(path in line and "lost action visibility filter" in line for line in failures), failures)
+
+
 if __name__ == "__main__":
     unittest.main()

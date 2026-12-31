@@ -14,11 +14,13 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/node/agentexec/t3code"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/node/secgate/runtimebind"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/record/recordwire"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
@@ -291,7 +293,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	if n.readonlyStartIDsBlocked(h, p.EnforceReadonly || hasStickyBinding || boundDispatch, p.SessionID, p.Resume) {
 		return nil, nil, readonlyStartUnsupported()
 	}
-	visitor, checkErr := n.checkAgentVisitor(ctx, p.Resume, p.SessionID, p.Cwd, p.Visitor)
+	visitor, checkErr := n.sessionFlags().CheckAgentVisitor(ctx, n.guests(nil), p.Resume, p.SessionID, p.Cwd, p.Visitor, n.awaitStateLoaded)
 	if checkErr != nil {
 		return nil, nil, checkErr
 	}
@@ -436,8 +438,8 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	}
 	var pendingGuest *runtimereg.PendingToken[*runtimeConn]
 	if visitorIsolated {
-		visitorTools := n.visitorRuntimeToolsFor(ctx, cmp.Or(p.Resume, p.SessionID), false)
-		pendingGuest = n.beginRuntimeGuestPolicy(h, params, guestVisitor, visitorTools, cmp.Or(p.Launcher, agyAgent), p.Cwd, guestVisitorAgentRoom, p.Resume, true)
+		visitorTools := assistantguest.VisitorRuntimeTools(n.discoverMCP, ctx, cmp.Or(p.Resume, p.SessionID), false)
+		pendingGuest = n.beginRuntimeGuestPolicy(h, params, sessionassistant.GuestVisitor, visitorTools, cmp.Or(p.Launcher, agyAgent), p.Cwd, assistantguest.VisitorAgentRoom, p.Resume, true)
 		pendingGuest.SetVisitorBinding(nodekit.ConfirmVisitor(ctx, n.peer))
 		defer n.runtimes.abortGuestStart(pendingGuest)
 	}
@@ -451,7 +453,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	}
 	if err := h.peer.CallWithCancelGrace(ctx, "session.start", params, &res, grace); err != nil {
 		_ = answered("", err)
-		nodeassistant.W122GuestAbortUnattestedGuest(w122GuestDeps{n: n}, n.state, ctx, h, pendingGuest, "")
+		assistantguest.Abort(n.guests(nil), n.runtimes, ctx, h, pendingGuest, "", n.closeUnattestedRuntimeSession)
 		if account.scope != "" && account.session != p.SessionID && account.session != p.Resume {
 			n.existingSourceProxy().ReleaseScope(account.scope)
 		}
@@ -478,16 +480,16 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 		return nil, nil, err
 	}
 	if visitorIsolated {
-		if err := nodeassistant.W122GuestVerifyAttestedGuestStart(w122GuestDeps{n: n}, n.state, ctx, h, pendingGuest, s, ""); err != nil {
+		if err := assistantguest.Verify(n.guests(nil), n.runtimes, ctx, h, pendingGuest, s, "", n.closeUnattestedRuntimeSession); err != nil {
 			return nil, nil, err
 		}
 	}
 	if piStart {
-		if err := n.claimVisitor(s.SessionID, before, recordwire.VisitorStart{}); err != nil {
+		if err := assistantguest.ClaimVisitor(n.state, s.SessionID, before, recordwire.VisitorStart{}, runtimeIDRe.MatchString(s.SessionID)); err != nil {
 			return nil, nil, err
 		}
 	}
-	if visitor && s.SessionID != "" && before[s.SessionID] && !n.isVisitorSession(s.SessionID) {
+	if visitor && s.SessionID != "" && before[s.SessionID] && !n.sessionFlags().Visitor(s.SessionID) {
 		return nil, nil, nodekit.ErrVisitorMismatch
 	}
 	if visitor && !visitorIsolated {

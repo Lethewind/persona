@@ -47,7 +47,7 @@ func TestBranchArchiveCollectsMoreThanFiveHundredFeedRows(t *testing.T) {
 		}
 	}
 
-	c := New(allFeedHost{fakeHost{platformtest.NewBase(t)}, database}, nil)
+	c := New(allFeedHost{fakeHost{platformtest.NewBase(t)}, database})
 	cutoff := base.Add(519*time.Second + 500*time.Millisecond)
 	target := proto.Item{ID: "u2#0", Seq: 520, TS: cutoff, Role: "user", Kind: proto.KindText, Text: "rewind here"}
 	b := &rewoundBranch{machine: "server", sid: conversation, history: "h1", assistant: true, target: target,

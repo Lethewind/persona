@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/identity"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -118,7 +119,7 @@ func (n *Node) agyDesktopRootFor(conversation string) string {
 	if len(roots) == 0 {
 		return ""
 	}
-	if !uuidRe.MatchString(conversation) {
+	if !sessionassistant.UUIDPattern.MatchString(conversation) {
 		return roots[0]
 	}
 	for _, root := range roots {
@@ -167,7 +168,7 @@ func (n *Node) shareProjection(ctx context.Context, params json.RawMessage) (dev
 		return devicewire.ShareProjection{Reason: reason, Messages: []devicewire.ShareProjectionMessage{}}, nil
 	}
 	sessionID := string(p.SessionID)
-	runtimeTranscript := n.runtimes.transcriptOf(sessionID)
+	runtimeTranscript := n.runtimes.TranscriptOf(sessionID)
 	if n.isAssistantShareSession(sessionID, runtimeTranscript, "") {
 		return deny("source_unsupported")
 	}

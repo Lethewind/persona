@@ -146,6 +146,38 @@
     "playbook": {
       "title": "追加の調査手順",
       "description": "読み取り専用の追加調査手順。機密情報は入力しないでください。"
+    },
+    "test_chat_id": {
+      "title": "テストグループ",
+      "description": "接続確認に使う許可済みのグループ ID を指定します。受信範囲は変わりません。"
+    },
+    "diagnostic_machines": {
+      "title": "調査用コンピュータ",
+      "description": "信頼できる読み取り専用ツールを実行する 1 台を選択します。未選択の場合はローカルで実行します。"
+    },
+    "trace_directory": {
+      "title": "トレース受け渡し先",
+      "description": "収集側と同じ非公開の絶対パスを指定します。各調査のコピーは 14 日間保持します。"
+    },
+    "trace_chat_ids": {
+      "title": "出力するグループ",
+      "description": "グループ ID をカンマで区切ります。空欄で無効です。収集側でも個別に許可します。"
+    },
+    "owner_join_mode": {
+      "title": "自分がグループに参加したとき",
+      "description": "off は無効、observe は記録のみ、confirm は確認後、auto は許可済みグループと操作ユーザーに限り自動招待します。"
+    },
+    "owner_join_profile": {
+      "title": "参加イベントの受信設定",
+      "description": "参加イベントを購読する既存のグループ内ボットの設定名を使用します。自分の Union ID とユーザー認証も必要です。"
+    },
+    "owner_join_chats": {
+      "title": "招待を許可するグループ",
+      "description": "グループ ID をカンマで区切ります。空欄では招待しません。除外ルールが優先されます。"
+    },
+    "owner_join_inviters": {
+      "title": "許可する操作ユーザー",
+      "description": "操作ユーザーの Union ID をカンマで区切ります。不明な場合や自分で参加した場合は招待しません。"
     }
   },
   "mcp_tools": {

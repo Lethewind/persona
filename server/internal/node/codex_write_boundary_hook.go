@@ -73,7 +73,7 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 	// under: only when the node's policy is still the one read above, at the same generation (the check may have
 	// refreshed it, even back to the same value); otherwise that approval is checked afresh.
 	remember := func(command string, paths []string) {
-		if now, nowGeneration, current := n.currentWritePolicy(ctx); current && nowGeneration == generation && now.Equal(cfg.WriteBoundary) {
+		if now, nowGeneration, current := n.policySnapshot(ctx).Boundary(); current && nowGeneration == generation && now.Equal(cfg.WriteBoundary) {
 			c.RememberBoundaryApproval(in.ToolUse, in.Turn, in.Cwd, command, paths, cfg.WriteBoundary, generation)
 		}
 	}

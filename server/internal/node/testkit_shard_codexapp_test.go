@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sqlitecli"
@@ -37,8 +39,7 @@ func projectSQL(t *testing.T, home, sql string) string {
 // scan can outlast the production 100ms/300ms budgets, and a list that stops waiting leaves the home's threads out of
 // its rows (#15981, #15990). Stall-isolation tests use boundedTestNode to keep the production budgets.
 func fixtureCodexIndex(r *codexRegistry) {
-	r.index.scanWait = 5 * time.Second
-	r.index.listWait = 5 * time.Second
+	r.index = codexhome.NewHomeIndex(5*time.Second, 5*time.Second, 0)
 }
 
 const (
@@ -68,9 +69,7 @@ func writeCodexApp(t *testing.T, home, project, sql string) {
 		t.Fatal(err)
 	}
 	sqliteWrite(t, filepath.Join(home, "state_5.sqlite"), sql)
-	codexAppDBs.Lock()
-	clear(codexAppDBs.byHome) // read the database again now, not after codexAppDBRefresh (under any spelling of home)
-	codexAppDBs.Unlock()
+	appdb.StateRows.Reset()
 }
 
 func codexAppRow(id, rollout, cwd, name string, updated time.Time, archived int, originator ...string) string {

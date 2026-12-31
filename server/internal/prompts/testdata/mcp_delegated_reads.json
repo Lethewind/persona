@@ -1564,7 +1564,7 @@
   },
   "task_plan/en": {
     "Name": "task_plan",
-    "Description": "Auto:main/lead,readonly,user_requested,preapproved;else/owner_step:开始.Queued!=started.Org readonly.Explicit repo URL/path wins.Optional lookup only for repo work. task-plan.md Speed:standard/fast/ultrafast.\n\nwait_seconds observes only one immediate task dispatch inline ≤50s:completed(this input's reply),question(pending interaction_id),timeout/cancelled/unavailable/interrupted/failed,known input/session IDs. 0/omit=only receipt. Never answer questions, accept tasks, resend/cancel. task_review still supervises. Older nodes time out, no wrong reply\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "Description": "Auto:main/lead,readonly,user_requested,preapproved;owner_step:开始(money/irreversible);auto outward=no-card+audit.Queued!=start.Org readonly.Explicit repo URL/path wins.Optional lookup only for repo work.task-plan;Speed:standard/fast/ultrafast\n\nwait_seconds:observe only one immediate dispatch inline≤50s:completed this input reply,question pending interaction_id,timeout/cancelled/unavailable/interrupted/failed,known session ID,task_review still supervises;0/omit only receipt;\nNo answer/accept question/task,resend/cancel;Older node timeout,no wrong reply\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "InputSchema": {
       "type": "object",
       "required": [
@@ -1585,7 +1585,6 @@
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "en title≤19,why(dir/model),goal(readonly)",
           "items": {
             "type": "object",
             "required": [
@@ -1659,7 +1658,7 @@
               },
               "skip_project_memory": {
                 "type": "boolean",
-                "description": "default false; no project/direction memory in prompt"
+                "description": "default false;no project/direction memory prompt"
               },
               "machine": {
                 "type": "string"
@@ -1884,7 +1883,7 @@
                   "workspace",
                   "full"
                 ],
-                "description": "Omit to inherit;narrow:permission=acceptEdits"
+                "description": "Omit to inherit;permission=acceptEdits"
               },
               "launcher": {
                 "type": "string"
@@ -1989,6 +1988,7 @@
               "boundary_constraints": {
                 "type": "object",
                 "additionalProperties": false,
+                "description": "untrusted/restricted/readonly;no auto Full access",
                 "properties": {
                   "no_file_writes": {
                     "type": "boolean"
@@ -2112,7 +2112,7 @@
   },
   "task_plan/ja": {
     "Name": "task_plan",
-    "Description": "Auto:main/lead,readonly,user_requested,preapproved;else/owner_step:开始.Queued!=started.Org readonly.Explicit repo URL/path wins.Optional lookup only for repo work. task-plan.md Speed:standard/fast/ultrafast.\n\nwait_seconds observes only one immediate task dispatch inline ≤50s:completed(this input's reply),question(pending interaction_id),timeout/cancelled/unavailable/interrupted/failed,known input/session IDs. 0/omit=only receipt. Never answer questions, accept tasks, resend/cancel. task_review still supervises. Older nodes time out, no wrong reply\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Auto:main/lead,readonly,user_requested,preapproved;owner_step:开始(money/irreversible);auto outward=no-card+audit.Queued!=start.Org readonly.Explicit repo URL/path wins.Optional lookup only for repo work.task-plan;Speed:standard/fast/ultrafast\n\nwait_seconds:observe only one immediate dispatch inline≤50s:completed this input reply,question pending interaction_id,timeout/cancelled/unavailable/interrupted/failed,known session ID,task_review still supervises;0/omit only receipt;\nNo answer/accept question/task,resend/cancel;Older node timeout,no wrong reply\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "required": [
@@ -2133,7 +2133,6 @@
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "日本語でタイトル（20文字未満）、ディレクトリとモデルの理由、読み取り専用なら目標も記入。",
           "items": {
             "type": "object",
             "required": [
@@ -2207,7 +2206,7 @@
               },
               "skip_project_memory": {
                 "type": "boolean",
-                "description": "default false; no project/direction memory in prompt"
+                "description": "default false;no project/direction memory prompt"
               },
               "machine": {
                 "type": "string"
@@ -2432,7 +2431,7 @@
                   "workspace",
                   "full"
                 ],
-                "description": "Omit to inherit;narrow:permission=acceptEdits"
+                "description": "Omit to inherit;permission=acceptEdits"
               },
               "launcher": {
                 "type": "string"
@@ -2537,6 +2536,7 @@
               "boundary_constraints": {
                 "type": "object",
                 "additionalProperties": false,
+                "description": "untrusted/restricted/readonly;no auto Full access",
                 "properties": {
                   "no_file_writes": {
                     "type": "boolean"
@@ -2660,7 +2660,7 @@
   },
   "task_plan/zh-Hans": {
     "Name": "task_plan",
-    "Description": "Auto:main/lead,readonly,user_requested,preapproved;else/owner_step:开始.Queued!=started.Org readonly.Explicit repo URL/path wins.Optional lookup only for repo work. task-plan.md Speed:standard/fast/ultrafast.\n\nwait_seconds observes only one immediate task dispatch inline ≤50s:completed(this input's reply),question(pending interaction_id),timeout/cancelled/unavailable/interrupted/failed,known input/session IDs. 0/omit=only receipt. Never answer questions, accept tasks, resend/cancel. task_review still supervises. Older nodes time out, no wrong reply",
+    "Description": "Auto:main/lead,readonly,user_requested,preapproved;owner_step:开始(money/irreversible);auto outward=no-card+audit.Queued!=start.Org readonly.Explicit repo URL/path wins.Optional lookup only for repo work.task-plan;Speed:standard/fast/ultrafast\n\nwait_seconds:observe only one immediate dispatch inline≤50s:completed this input reply,question pending interaction_id,timeout/cancelled/unavailable/interrupted/failed,known session ID,task_review still supervises;0/omit only receipt;\nNo answer/accept question/task,resend/cancel;Older node timeout,no wrong reply",
     "InputSchema": {
       "type": "object",
       "required": [
@@ -2681,7 +2681,6 @@
           "type": "array",
           "minItems": 1,
           "maxItems": 8,
-          "description": "zh title≤19,why(dir/model),goal(readonly)",
           "items": {
             "type": "object",
             "required": [
@@ -2755,7 +2754,7 @@
               },
               "skip_project_memory": {
                 "type": "boolean",
-                "description": "default false; no project/direction memory in prompt"
+                "description": "default false;no project/direction memory prompt"
               },
               "machine": {
                 "type": "string"
@@ -2980,7 +2979,7 @@
                   "workspace",
                   "full"
                 ],
-                "description": "Omit to inherit;narrow:permission=acceptEdits"
+                "description": "Omit to inherit;permission=acceptEdits"
               },
               "launcher": {
                 "type": "string"
@@ -3085,6 +3084,7 @@
               "boundary_constraints": {
                 "type": "object",
                 "additionalProperties": false,
+                "description": "untrusted/restricted/readonly;no auto Full access",
                 "properties": {
                   "no_file_writes": {
                     "type": "boolean"

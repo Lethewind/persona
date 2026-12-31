@@ -61,7 +61,7 @@ func leftMainHandoff(t *testing.T, s *Service) mainHandoff {
 func TestMainHandoffRecordsShareTheirFields(t *testing.T) {
 	at := time.Date(2026, 12, 1, 2, 3, 4, 0, time.UTC)
 	h := mainHandoff{From: "old", MachineID: "server", Until: at, For: "f", FromEngine: "codex", NativeSessionID: "n", TranscriptPath: "/t",
-		FromLauncher: "l", FromModel: "m", Summary: "s", SummarySource: "x", SummaryFallback: "b", OpenTodos: "o", WorkflowProtocols: "w", Partial: true,
+		FromLauncher: "l", FromModel: "m", Summary: "s", SummarySource: "x", SummaryFallback: "b", OpenTodos: "o", WorkflowProtocols: "w", Partial: true, HistoryMissing: true,
 		Older: []prompts.EngineHandoffTranscript{{Engine: "claude", Session: "e", Path: "/e"}},
 		Pick:  &models.ModelPick{MachineID: "server", Launcher: "claude", Model: "p", At: at}}
 	mustDo(t, json.Unmarshal([]byte(`{"recent":[{"role":"user","text":"hi"}]}`), &h))

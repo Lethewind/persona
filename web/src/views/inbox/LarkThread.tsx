@@ -39,6 +39,7 @@ import { t } from "../../i18n";
 import { overlayAbove } from "../../lib/overlay-open";
 import { Button, copyText, cx, Dialog, Loading, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
+import { Empty } from "../../ui/Empty";
 import { scrollBehavior } from "../../ui/stream/motion";
 import { ImageViewer } from "../chat/ImageViewer";
 import { useOutboundSenderSelection } from "../chat/outbound-sender";
@@ -174,13 +175,7 @@ export function conversationUnavailable(e: unknown): boolean {
  * raw gateway error that only says "unavailable". */
 function ThreadUnavailable() {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
-      <span className="flex size-10 items-center justify-center rounded-full bg-field text-ink-3">
-        <Icon name="chat" size={18} />
-      </span>
-      <p className="text-[13.5px] font-medium text-ink">{t("inbox-larkthread.unavailable_title")}</p>
-      <p className="max-w-[320px] text-tree-row text-ink-3">{t("inbox-larkthread.unavailable_detail")}</p>
-    </div>
+    <Empty icon="chat" title={t("inbox-larkthread.unavailable_title")} detail={t("inbox-larkthread.unavailable_detail")} className="h-full p-6" />
   );
 }
 

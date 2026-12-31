@@ -74,6 +74,7 @@ const send = async () => {
     area.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="发送"]')!.click());
+  await act(async () => { await vi.dynamicImportSettled(); });
   await flush();
 };
 const hubMain = async (main: string) => {
@@ -130,8 +131,11 @@ describe("清理主对话上下文 (#5095)", () => {
     await flush();
 
     await send();
-    expect(starts).toHaveLength(1);
-    expect(host.querySelector("[data-start-pending]")).not.toBeNull();
+    await vi.waitFor(async () => {
+      await flush();
+      expect(starts).toHaveLength(1);
+      expect(host.querySelector("[data-start-pending]")).not.toBeNull();
+    }, { timeout: 4000 });
     await act(async () => starts[0].reject(new Error("no launcher")));
     await flush();
     expect(cleared()).not.toBeNull();

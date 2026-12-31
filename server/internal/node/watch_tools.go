@@ -2,6 +2,8 @@ package node
 
 import (
 	"context"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,7 +60,7 @@ func (n *Node) pumpTools(w *watch) {
 			}
 		} else if n.sessionScope == nil {
 			if src, t, ok := n.codexAppHistoryChat(w.id); ok {
-				db := codexHistoryDBPath(src.home)
+				db := codexhistory.HistoryDBPath(src.home, codexNumberedDBGlob)
 				if db != "" {
 					key := db + "|" + t.ID + "|" + t.RolloutPath + "|" + fileStamp(db) + fileStamp(db+"-wal")
 					if key != w.tools.dbKey {
@@ -77,10 +79,12 @@ func (n *Node) pumpTools(w *watch) {
 			return
 		}
 		w.tools.retry.Apply(w.ctx, codexdaemon.RetryPorts{
-			NumberedDB: codexNumberedDB,
-			FileStamp:  fileStamp,
-			Query:      querySQLite,
-			ValidID:    validID,
+			NumberedDB: func(home, prefix string) string {
+				return codexhistory.NumberedDB(home, prefix, codexNumberedDBGlob)
+			},
+			FileStamp: fileStamp,
+			Query:     querySQLite,
+			ValidID:   validID,
 		}, home, position, time.Now(), &state)
 		// An old read must not clear a replacement watch's snapshot.
 		mu := n.pushLock(w.id)
@@ -117,12 +121,14 @@ type storedToolState struct {
 	position codexdaemon.ActivityPosition
 }
 
-func storedLiveTools(ctx context.Context, db string, thread codexAppThread) (storedToolState, error) {
+func storedLiveTools(ctx context.Context, db string, thread appdb.Thread) (storedToolState, error) {
 	var state storedToolState
 	if !validID(thread.ID) {
 		return state, nil
 	}
-	cte, err := codexHistoryTurnsSQL(filepath.Dir(db), thread)
+	cte, err := codexhistory.TurnsSQL(filepath.Dir(db), codexhistory.Thread{
+		ID: thread.ID, Paginated: thread.Paginated, RolloutPath: thread.RolloutPath,
+	}, codexRolloutReader)
 	if err != nil {
 		return state, err
 	}

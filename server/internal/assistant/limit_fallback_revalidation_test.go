@@ -5,12 +5,11 @@ package assistant
 import (
 	"context"
 	"fmt"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/proto"
+	"testing"
+	"time"
 )
 
 func TestLimitFallbackRestoreKeepsOwnerSwitchBackToBackup(t *testing.T) {
@@ -43,7 +42,7 @@ func TestLimitFallbackRestoreKeepsOwnerSwitchBackToBackup(t *testing.T) {
 	runDueLimitRestore(t, r.s, b.ID)
 	// Run another pass in case a return was scheduled. An owner message should
 	// go to their explicitly selected physical session with its own handoff.
-	r.s.logicalSweep(ctx)
+	r.s.logicalHistory().LogicalSweep(ctx)
 	conversationSwitchTestStatus(t, r.s, b.ID)
 	const msgID = "owner-after-reset"
 	if err := r.s.call(ctx, "server", DeviceSessionSend, map[string]any{"session_id": id, "text": "keep working here", "client_msg_id": msgID}, nil); err != nil {
@@ -57,7 +56,7 @@ func TestLimitFallbackRestoreKeepsOwnerSwitchBackToBackup(t *testing.T) {
 		t.Fatalf("automatic return superseded owner at epoch %d: current epoch=%d switch=%+v", owner.Epoch, after.Epoch, after.Switch)
 	}
 	waitFor(t, "owner input on their chosen backup", func() bool {
-		r.s.logicalSweep(ctx)
+		r.s.logicalHistory().LogicalSweep(ctx)
 		return len(sends.to(active.SessionID)) > 0
 	})
 	got := sends.to(active.SessionID)

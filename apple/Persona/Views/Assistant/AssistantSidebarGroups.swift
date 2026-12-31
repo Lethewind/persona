@@ -1,4 +1,5 @@
 import Foundation
+import PersonaAssistant
 import PersonaWire
 
 /// The sidebar's conversations by day, newest first: Today, Yesterday, Previous 7 Days, Earlier (and those without a time).

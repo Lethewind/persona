@@ -29,6 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/stallpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
+	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/quiet"
 	"github.com/nwverse/persona/server/internal/assistant/task/reports"
@@ -169,10 +170,9 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			}
 		}()
 	}
-	irreversible := planOwnerStep(p.Tasks) == ownerStepIrreversible
-	if irreversible {
-		if !ownerStarts(ctx) {
-			return nil, planInvalid{i18n.Err("assistant-tasks.irreversible_plan_owner_start")}
+	if step := planOwnerStep(p.Tasks); gates.OwnerStartRequired(step) {
+		if err := gates.OwnerStartError(step, ownerStarts(ctx)); err != nil {
+			return nil, planInvalid{err}
 		}
 		if len(edits) > len(p.Tasks) {
 			return nil, planInvalid{i18n.Err("assistant-tasks.irreversible_plan_scope_changed")}
@@ -356,7 +356,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 		return nil, planInvalid{repoErr}
 	} else if len(repoConflicts) > 0 {
 		if s.tasks.overlaps.Publish(p.ID, s.tasks.overlaps.Basis(), s.planConflictsToOverlaps(ctx, repoConflicts)) {
-			s.publishTaskPlan(ctx, p)
+			s.tasks.planBook.Republish(ctx, s.store(), id, func(row db.TaskPlanRow) { s.publishTaskPlan(ctx, planFromRow(row)) })
 		}
 		return nil, planInvalid{&planOverlapConflictsError{
 			plan:      s.planWithSpace(ctx, p),
@@ -377,7 +377,7 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			continue
 		}
 		p.Tasks[i].OwnerStarted = ownerStarts(ctx)
-		if irreversible {
+		if planOwnerStep(p.Tasks) == ownerStepIrreversible {
 			continue
 		}
 		p.Tasks[i].rememberKind = remember

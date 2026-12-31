@@ -233,6 +233,8 @@ export struct AutoConversationsSheet {
     let activityText = '';
     if (state === 'needs_you') activityText = tr('phone_todo_section_needs');
     else if (state === 'working') activityText = tr('phone_todo_section_working');
+    else if (state === 'background_working') activityText = tr('voice_run_held');
+    else if (state === 'background_waiting') activityText = tr('agent_group_background');
     else if (state === 'unread') activityText = tr('phone_sidebar_unread');
     else {
       const locale = this.model.language === 'default' ? i18n.System.getSystemLanguage() : this.model.language;

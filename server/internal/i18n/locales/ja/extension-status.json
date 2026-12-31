@@ -65,6 +65,7 @@
   "crash_paused": "{window}以内に{count}回クラッシュしたため自動再起動を一時停止しました。ログを確認するか手動で再起動してください",
   "restart_disabled": "拡張機能 {id} はオフになっています。再起動する前にオンにしてください",
   "connection_closed": "接続が閉じられました：{err}",
+  "cleanup_pending": "前のプログラムを停止しています。",
   "not_answering": "プログラムが応答しません",
   "missed_health": "ヘルスチェックに{count}回連続で失敗しました",
   "health_timeout": "/healthが{duration}以内に応答しません",

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -112,7 +113,7 @@ func (n TerminalEdits) ProjectPermission(s *proto.Session) {
 		if s.PaneID == pick.pane && s.Status != proto.StatusOffline && n.sameTerminalProcess(id, pick.pid, pick.start) {
 			return
 		}
-	} else if s.Status == proto.StatusBlocked && time.Since(pick.at) <= claude.ModeRestartMaxAge {
+	} else if s.Status == proto.StatusBlocked && time.Since(pick.at) <= switchflow.RestartMaxAge {
 		return
 	}
 	unlock, ok := n.port.TryWrite(id)
@@ -123,7 +124,7 @@ func (n TerminalEdits) ProjectPermission(s *proto.Session) {
 		defer unlock()
 		ctx, cancel := context.WithTimeout(context.Background(), n.port.ProbeWait())
 		defer cancel()
-		defer n.port.TakeModesInput(id)()
+		defer n.picks.input.Take(id)()
 		n.applyTerminalPermission(ctx, id)
 	}()
 }
@@ -133,7 +134,7 @@ func (n TerminalEdits) ProjectPermission(s *proto.Session) {
 func (n TerminalEdits) applyTerminalPermission(ctx context.Context, id string) {
 	share := n.picks
 	pick := share.Permission(id)
-	if pick.mode == "" || n.port.Restarting(id) {
+	if pick.mode == "" || n.switches.UnderWay(id) {
 		return
 	}
 	if pick.failed {
@@ -153,7 +154,7 @@ func (n TerminalEdits) applyTerminalPermission(ctx context.Context, id string) {
 		n.port.ReportModeRestart(id, pick.mode, outcome, reason)
 		n.port.NotifySoon()
 	}
-	if time.Since(pick.at) > claude.ModeRestartMaxAge {
+	if time.Since(pick.at) > switchflow.RestartMaxAge {
 		settle(proto.ModeRestartDropped, proto.ModeRestartReasonExpired)
 		return
 	}

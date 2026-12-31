@@ -250,19 +250,18 @@ func TestCardWakeSupervisorRetriesThenReleasesPendingCard(t *testing.T) {
 			ix := askPermission("ix_pending_reviewer", "standalone-agent")
 			if kind == proto.IxQuestion {
 				ix = askQuestion(ix.ID, ix.SessionID)
-				ix.ToolName = "ask_user"
+				ix.ToolName, ix.ToolInput = "ask_user", []byte(`{"decision_scope":"internal"}`)
 			}
 			e.leaveCardUnhandled(ix, "conv1", "interaction_id="+ix.ID)
 			waitFor(t, "original card visible and answerable", func() bool {
 				v, ok := e.s.fleet.cards.View(ix.ID)
 				return ok && !v.Routed() && v.Told() && !v.Ix().Delegating
 			})
-			if e.pushesOf(ix.ID) != 0 || e.lastShown(ix.ID).Delegating {
-				t.Fatal("the original card must be answerable in the app without an external push")
+			shown := e.lastShown(ix.ID)
+			if e.pushesOf(ix.ID) != 0 || shown.Delegating || kind == proto.IxQuestion && (shown.Delegate == nil || shown.Delegate.Reason == "") {
+				t.Errorf("released: delegating=%t delegate=%+v pushes=%d", shown.Delegating, shown.Delegate, e.pushesOf(ix.ID))
 			}
-			if got := len(e.f.noticesTo("conv1")); got != 2 {
-				t.Fatalf("got %d wakeups, want original plus one retry", got)
-			}
+			requireSupervisionEqual(t, len(e.f.noticesTo("conv1")), 2, "got %d wakeups, want original plus one retry")
 		})
 	}
 }

@@ -48,12 +48,10 @@ def parse_go_list_json(stream: str) -> list[tuple[str, int]]:
         import_path = obj.get("ImportPath")
         if not import_path:
             continue
-        weight = (
-            len(obj.get("GoFiles") or ())
-            + len(obj.get("CgoFiles") or ())
-            + len(obj.get("TestGoFiles") or ())
-            + len(obj.get("XTestGoFiles") or ())
-        )
+        src_files = len(obj.get("GoFiles") or ()) + len(obj.get("CgoFiles") or ())
+        test_files = len(obj.get("TestGoFiles") or ()) + len(obj.get("XTestGoFiles") or ())
+        # Test files trigger uncached test-variant compilation on top of the build-only cache, so weight them 2x.
+        weight = src_files + 2 * test_files
         packages.append((import_path, max(1, weight)))
     return packages
 
@@ -125,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
             if not args.list_only:
                 print(
                     f"server-vet: shard {index}/{total} ({target_label}): "
-                    f"{len(targets)}/{len(packages)} packages, {shard_weight}/{total_weight} Go files",
+                    f"{len(targets)}/{len(packages)} packages, weight {shard_weight}/{total_weight}",
                     flush=True,
                 )
 

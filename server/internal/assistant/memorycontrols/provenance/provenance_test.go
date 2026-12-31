@@ -7,6 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
+	memorypurge "github.com/nwverse/persona/server/internal/assistant/memorycontrols/purge"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistant/ports"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,19 +28,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/apierr"
-	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
-	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
-	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/purge"
-	"github.com/nwverse/persona/server/internal/assistant/platform"
-	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
-	"github.com/nwverse/persona/server/internal/assistant/ports"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type memProvStore struct {
@@ -1040,7 +1039,7 @@ func (f *fakePhysicalInvalidator) InvalidateCapabilityManifest(id string) {
 }
 
 type fakeLHWritePort struct {
-	logicalhistory.WritePort
+	logicalhistory.DeviceServices
 	layer ports.Devices
 }
 
@@ -1050,7 +1049,7 @@ func TestResyncFleetSkillsThroughLogicalDevicesWrapper(t *testing.T) {
 	r := &fakeResyncer{}
 	phys := &fakePhysicalInvalidator{}
 	wp := &fakeLHWritePort{}
-	comp := logicalhistory.New(nil, wp)
+	comp := logicalhistory.New(nil, logicalhistory.WithDeviceServices(wp))
 	wrapped := logicalhistory.NewLogicalDevices(phys, comp)
 	wp.layer = wrapped
 

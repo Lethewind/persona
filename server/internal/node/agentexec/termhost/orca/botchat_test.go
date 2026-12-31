@@ -132,6 +132,12 @@ func TestWhichSessionsAreABotsChats(t *testing.T) {
 		if !slices.Equal(got.Nobodys, []wireids.SessionID{id["nobodys"]}) {
 			t.Errorf("seen to be nobody's: %v", got.Nobodys)
 		}
+		wantUnknown := []wireids.SessionID{id["by-name"], id["plain"], id["unsaid"], id["in-its-folder"]}
+		slices.Sort(wantUnknown)
+		slices.Sort(got.Unknown)
+		if !slices.Equal(got.Unknown, wantUnknown) {
+			t.Errorf("explicitly uncertain: %v, want %v", got.Unknown, wantUnknown)
+		}
 		slices.SortFunc(got.Chats, func(a, b proto.SessionOfBot) int { return strings.Compare(a.Folder, b.Folder) })
 		for i, want := range []proto.SessionOfBot{
 			{SessionID: id["home"], Bot: proto.BotRef{ID: "b1", Name: "Helper"}, Folder: "/bots/helper", Home: "/bots/helper"},

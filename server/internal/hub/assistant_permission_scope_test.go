@@ -93,7 +93,7 @@ func TestAssistantDefaultPermissionsThroughManagerRouting(t *testing.T) {
 		return resp.StatusCode, out
 	}
 	for i, id := range ids {
-		code, out := do("PUT", "", id, h.cfg.Token, `{"default_permission_mode":"`+modes[i]+`"}`)
+		code, out := do("PUT", "", id, h.cfg.Token, `{"default_permission_mode":"`+modes[i]+`","confirm_autonomous":true}`)
 		if code != 200 || out["manager"] != id || out["default_permission_mode"] != modes[i] {
 			t.Fatalf("save %s: %d %v", id, code, out)
 		}

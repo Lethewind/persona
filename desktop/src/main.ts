@@ -55,6 +55,7 @@ import type { HubPin } from "./tls-pin.js";
 import { HtmlSandboxController, isSandboxedWindowOpen } from "./html-sandbox.js";
 import { setBadge } from "./badge.js";
 import { installDesktopIPC, DesktopNotifications } from "./ipc.js";
+import { DesktopPortTunnel } from "./port-tunnel.js";
 import { installTerminalLocalIPC } from "./terminal-local-ipc.js";
 import { applyDesktopThemeSource, parseDesktopThemeSource } from "./theme-source.js";
 import { applyMacSurfaceStyle, liquidGlassVibrancy, seedMacSurfaceState } from "./surface-style.js";
@@ -2200,6 +2201,19 @@ async function createHubView(owner: HubAddress, route: SavedHubRoute | undefined
     setHubViewLive(multiHub, kept.key, current.webContents, value);
     live.set(multiHub.liveSnapshot());
   }
+  const portTunnel = new DesktopPortTunnel({
+    hub: () => {
+      if (!current || current.isDestroyed() || current.webContents.isDestroyed()) return undefined;
+      try { return inHub(owner, current.webContents.getURL()) ? owner : undefined; } catch { return undefined; }
+    },
+    token: () => {
+      if (!current || current.isDestroyed() || current.webContents.isDestroyed()) return undefined;
+      try { if (!inHub(owner, current.webContents.getURL())) return undefined; } catch { return undefined; }
+      const key = signInKey(kept.route);
+      return key ? groupCredentials.tokenFor(key, owner.url.href) : undefined;
+    },
+    pin: () => windowPinFor(current, owner),
+  });
   const removeIPC = installDesktopIPC(current, {
     // The partition is immutable, so derive authorization from this window's actual origin, never a later global hub.
     hub: () => {
@@ -2270,6 +2284,7 @@ async function createHubView(owner: HubAddress, route: SavedHubRoute | undefined
       void store().update({ themeSource: theme });
     },
     htmlSandbox,
+    portTunnel,
     closeRequest,
   });
   const save = () => {

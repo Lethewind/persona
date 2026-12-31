@@ -168,11 +168,41 @@ func (s Source) current(ctx context.Context, cached *validity) string {
 	return LookupHit
 }
 
+func (s Source) currentWithVersion(ctx context.Context, cached *validity, current Version) string {
+	var cachedVersion Version
+	if cached != nil {
+		cachedVersion = cached.version
+	}
+	latest := s.local()
+	if reason := CheapVersionReason(cached != nil, cachedVersion, latest); reason != "" {
+		return reason
+	}
+	if !cached.inputs.CurrentAt(s.now()) {
+		return LookupDeadline
+	}
+	if reason := cached.inputs.InvalidReason(ctx); reason != "" {
+		return reason
+	}
+	latest = s.local()
+	if reason := CurrentLookupReason(false, cached.version, current, latest, ctx.Err() == nil,
+		cached.inputs.CurrentAt(s.now())); reason != "" {
+		return reason
+	}
+	return LookupHit
+}
+
 // Serve captures a complete page before applying the caller's conditional headers. In a traced request the lookup
 // (the cache, or the wait for another request's build of the same list: single flight) and the build are spans
 // (telemetry.ListLookup, telemetry.ListPhase; #38442).
 func (s Source) Serve(w http.ResponseWriter, r *http.Request, role string, tag bool, stats *CacheStats, logf func(string, ...any),
 	begin func(context.Context) (*Reply, func(*Reply)), build func(http.ResponseWriter, context.Context)) {
+	s.ServeWithPeek(w, r, role, tag, stats, logf, nil, begin, build)
+}
+
+// ServeWithPeek is Serve with a shared read-only peek callback that validates and replays warm cached replies
+// concurrently without serializing behind an exclusive single-flight slot.
+func (s Source) ServeWithPeek(w http.ResponseWriter, r *http.Request, role string, tag bool, stats *CacheStats, logf func(string, ...any),
+	peek func() *Reply, begin func(context.Context) (*Reply, func(*Reply)), build func(http.ResponseWriter, context.Context)) {
 	list := s.listName(r.Context())
 	ctx := withRunDeadline(r.Context(), s.scoped || role == "extension")
 	build = tracedBuild(list, build)
@@ -185,6 +215,18 @@ func (s Source) Serve(w http.ResponseWriter, r *http.Request, role string, tag b
 	}
 	ctx = s.withSharedWork(ctx)
 	lookupCtx, looked := telemetry.ListLookupCtx(ctx, list)
+	if peek != nil {
+		if cached := peek(); cached != nil && s.current(lookupCtx, &cached.validity) == LookupHit {
+			if response := cached.replay(r); response != nil {
+				looked(telemetry.LookupHit)
+				if line := stats.Record(time.Now(), LookupHit, StoreReused); line != "" {
+					logf("%s", line)
+				}
+				WriteResponse(w, r, response.header, response.status, response.body)
+				return
+			}
+		}
+	}
 	cached, finish := begin(lookupCtx)
 	if finish == nil {
 		looked(telemetry.LookupCancelled)
@@ -261,7 +303,7 @@ type Projection[T any] struct {
 	flights    InFlight[pageReadKey, T]
 	slots      *semaphore.Weighted
 	cursorOnce sync.Once
-	mu         sync.Mutex
+	mu         sync.RWMutex
 	kept       []keptList[T] // the one read last is at the end
 	cursors    *cursorSnapshotStore[T]
 }
@@ -287,13 +329,64 @@ func (cache *Projection[T]) Read(ctx context.Context, s Source, query string, bu
 // ReadMatching is Read with an optional predicate that a cached entry must satisfy to be reused
 // (for example, requiring prebuilt waiting cards only when the caller asked for them).
 // Identical keys coalesce via singleflight while distinct keys build concurrently up to pageSlots.
+func (cache *Projection[T]) lookupKept(lookupCtx context.Context, listName, query string, lang i18n.Lang, traceLock bool) (keptList[T], bool, bool) {
+	if traceLock {
+		endLock := telemetry.ListLock(lookupCtx, listName, "projection_cache")
+		cache.mu.RLock()
+		endLock()
+	} else {
+		cache.mu.RLock()
+	}
+	for i := len(cache.kept) - 1; i >= 0; i-- {
+		k := cache.kept[i]
+		if k.query == query && k.language == lang {
+			isMRU := i == len(cache.kept)-1
+			cache.mu.RUnlock()
+			return k, true, isMRU
+		}
+	}
+	cache.mu.RUnlock()
+	return keptList[T]{}, false, false
+}
+
+func (cache *Projection[T]) touchMRU(query string, lang i18n.Lang, inputs *Inputs) {
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	for i := len(cache.kept) - 1; i >= 0; i-- {
+		k := cache.kept[i]
+		if k.query == query && k.language == lang && k.guard.inputs == inputs {
+			if i != len(cache.kept)-1 {
+				copy(cache.kept[i:], cache.kept[i+1:])
+				cache.kept[len(cache.kept)-1] = k
+			}
+			return
+		}
+	}
+}
+
+func (cache *Projection[T]) tryWarmHit(lookupCtx context.Context, s Source, query string, lang i18n.Lang, version Version, match func(T) bool) (T, bool, *Inputs) {
+	list, ok, isMRU := cache.lookupKept(lookupCtx, s.listName(lookupCtx), query, lang, true)
+	if !ok {
+		var zero T
+		return zero, false, nil
+	}
+	if (match == nil || match(list.value)) && s.currentWithVersion(lookupCtx, &list.guard, version) == LookupHit {
+		if !isMRU {
+			cache.touchMRU(query, lang, list.guard.inputs)
+		}
+		return list.value, true, nil
+	}
+	var zero T
+	return zero, false, list.guard.inputs
+}
+
 func (cache *Projection[T]) ReadMatching(ctx context.Context, s Source, query string, match func(T) bool, build func(context.Context) (T, error)) (T, error) {
-	return cache.readPage(ctx, s, query, match, func(ctx, lookupCtx context.Context, onBuild func()) (T, error) {
-		return cache.readMatching(ctx, lookupCtx, onBuild, s, query, match, build, 1)
+	return cache.readPage(ctx, s, query, match, func(ctx, lookupCtx context.Context, onBuild func(), lockTraced bool, missed *Inputs) (T, error) {
+		return cache.readMatching(ctx, lookupCtx, onBuild, lockTraced, missed, s, query, match, build, 1)
 	})
 }
 
-func (cache *Projection[T]) readMatching(ctx, lookupCtx context.Context, onBuild func(), s Source, query string, match func(T) bool, build func(context.Context) (T, error), weight int64) (T, error) {
+func (cache *Projection[T]) readMatching(ctx, lookupCtx context.Context, onBuild func(), lockTraced bool, missed *Inputs, s Source, query string, match func(T) bool, build func(context.Context) (T, error), weight int64) (T, error) {
 	if s.scoped || s.store == nil {
 		if onBuild != nil {
 			onBuild()
@@ -306,35 +399,29 @@ func (cache *Projection[T]) readMatching(ctx, lookupCtx context.Context, onBuild
 	}
 	lang := i18n.From(ctx)
 	same := func(k keptList[T]) bool { return k.query == query && k.language == lang }
-	// Remove the entry before running its checks: a guard belongs to a
-	// single reader. No cache lock spans callbacks or database work.
-	now := s.local()
-	endLock := telemetry.ListLock(lookupCtx, listName, "projection_cache")
-	cache.mu.Lock()
-	endLock()
-	cache.kept = slices.DeleteFunc(cache.kept, func(k keptList[T]) bool { return CheapVersionReason(true, k.guard.version, now) != "" })
-	i := slices.IndexFunc(cache.kept, same)
-	var list keptList[T]
-	if i >= 0 {
-		list = cache.kept[i]
-		cache.kept = slices.Delete(cache.kept, i, i+1)
+	// Validate without popping the entry so concurrent warm readers never observe a transient miss
+	// and fan out redundant rebuilds. Inputs are immutable once published.
+	if list, ok, isMRU := cache.lookupKept(lookupCtx, listName, query, lang, !lockTraced); ok && list.guard.inputs != missed &&
+		(match == nil || match(list.value)) && s.current(lookupCtx, &list.guard) == LookupHit {
+		if !isMRU {
+			cache.touchMRU(query, lang, list.guard.inputs)
+		}
+		return list.value, nil
 	}
-	cache.mu.Unlock()
 	keep := func(k keptList[T]) {
 		cache.mu.Lock()
 		defer cache.mu.Unlock()
-		// Do not displace another flight's result if it finished first.
-		if slices.ContainsFunc(cache.kept, same) {
-			return
+		now := s.local()
+		cache.kept = slices.DeleteFunc(cache.kept, func(existing keptList[T]) bool {
+			return CheapVersionReason(true, existing.guard.version, now) != ""
+		})
+		if i := slices.IndexFunc(cache.kept, same); i >= 0 {
+			cache.kept = slices.Delete(cache.kept, i, i+1)
 		}
 		if len(cache.kept) == keptLists {
 			cache.kept = slices.Delete(cache.kept, 0, 1)
 		}
 		cache.kept = append(cache.kept, k)
-	}
-	if i >= 0 && (match == nil || match(list.value)) && s.current(lookupCtx, &list.guard) == LookupHit {
-		keep(list)
-		return list.value, nil
 	}
 	cache.mu.Lock()
 	if cache.slots == nil {
@@ -414,8 +501,8 @@ func (cache *Projection[T]) ReadOrCursor(
 	if !s.scoped {
 		ctx = WithRunDeadline(ctx)
 	}
-	read := func(ctx, lookupCtx context.Context, onBuild func()) (T, error) {
-		return cache.readMatching(ctx, lookupCtx, onBuild, s, query, match, func(ctx context.Context) (T, error) {
+	read := func(ctx, lookupCtx context.Context, onBuild func(), lockTraced bool, missed *Inputs) (T, error) {
+		return cache.readMatching(ctx, lookupCtx, onBuild, lockTraced, missed, s, query, match, func(ctx context.Context) (T, error) {
 			value, err := build(ctx)
 			if err == nil && size(value) > CursorSnapshotMaxBytes {
 				RejectInput(ctx)
@@ -434,7 +521,7 @@ func (cache *Projection[T]) ReadOrCursor(
 // Share only overlapping reads of the same committed and local revisions. Even a
 // snapshot too large to keep can serve concurrent filters. A more demanding
 // reader (e.g. a search of archived notes) still checks the result before use.
-func (cache *Projection[T]) readPage(ctx context.Context, s Source, query string, match func(T) bool, read func(ctx, lookupCtx context.Context, onBuild func()) (T, error)) (T, error) {
+func (cache *Projection[T]) readPage(ctx context.Context, s Source, query string, match func(T) bool, read func(ctx, lookupCtx context.Context, onBuild func(), lockTraced bool, missed *Inputs) (T, error)) (T, error) {
 	listName := s.listName(ctx)
 	if !s.scoped && s.store != nil {
 		ctx = s.withSharedWork(ctx)
@@ -457,22 +544,28 @@ func (cache *Projection[T]) readPage(ctx context.Context, s Source, query string
 		looked(telemetry.LookupHit)
 	}
 	if s.scoped || s.store == nil {
-		val, err := read(ctx, lookupCtx, onBuild)
+		val, err := read(ctx, lookupCtx, onBuild, false, nil)
 		finish(err)
 		return val, err
 	}
 	version, err := s.version(lookupCtx)
 	if err != nil {
-		val, err := read(ctx, lookupCtx, onBuild)
+		val, err := read(ctx, lookupCtx, onBuild, false, nil)
 		finish(err)
 		return val, err
 	}
-	key := pageReadKey{query, i18n.From(ctx), version, s.writes, s.moves}
+	lang := i18n.From(ctx)
+	val, hit, missed := cache.tryWarmHit(lookupCtx, s, query, lang, version, match)
+	if hit {
+		finish(nil)
+		return val, nil
+	}
+	key := pageReadKey{query, lang, version, s.writes, s.moves}
 	value, shared, err := cache.flights.Do(ctx, key, func(flightCtx context.Context) (T, error) {
-		return read(flightCtx, lookupCtx, onBuild)
+		return read(flightCtx, lookupCtx, onBuild, true, missed)
 	})
 	if shared && err == nil && match != nil && !match(value) {
-		value, err = read(ctx, lookupCtx, onBuild)
+		value, err = read(ctx, lookupCtx, onBuild, true, missed)
 		finish(err)
 		return value, err
 	}

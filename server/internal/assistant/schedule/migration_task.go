@@ -48,7 +48,7 @@ const (
 // migrationTaskSelection selects only enabled user tasks explicitly pinned to source or attached to a selected source
 // conversation. Module-owned schedules have their own lifecycle and never move through the generic migration path.
 func migrationTaskSelection(t Task, source string, selectedConversations map[string]struct{}) int {
-	if !t.Enabled || t.owned() {
+	if !t.Enabled || t.hasModuleOwner() {
 		return migrationTaskNotSelected
 	}
 	if source != "" && t.ExecutionMachineID == source {
@@ -190,6 +190,10 @@ func (c *Component) readMigrationTaskState(ctx context.Context, taskID string) (
 	i := sc.IndexLocked(taskID)
 	if i < 0 {
 		return migrationTaskState{}, fmt.Errorf("%w: scheduled task %s no longer exists", errTaskEditGone, taskID)
+	}
+	if sc.Tasks[i].hasModuleOwner() {
+		// Module-owned tasks stay untouched by the generic migration capture/rebind/restore path.
+		return migrationTaskState{}, ErrOwnedTask
 	}
 	task, err := cloneMigrationTask(sc.Tasks[i])
 	if err != nil {

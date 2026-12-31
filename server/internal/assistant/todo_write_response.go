@@ -82,7 +82,7 @@ func (s *Service) projectTodoWriteWindow(ctx context.Context, obs *todoWriteObse
 }
 
 func (s *Service) todoWriteReply(ctx context.Context, id string, obs *todoWriteObservation, t *Todo) todoWriteResponse {
-	out := todoWriteResponse{Todo: t, OK: t == nil}
+	out := todoWriteResponse{Todo: t.Told(ctx, s.taskRunLinks), OK: t == nil}
 	if obs == nil {
 		return out
 	}

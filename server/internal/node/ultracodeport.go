@@ -38,7 +38,7 @@ func (p ultracodePort) IsGuest(ctx context.Context, id string) (bool, error) {
 	if err := p.n.awaitStateLoaded(ctx); err != nil {
 		return false, err
 	}
-	guest, _, _, _, _ := p.n.guestSessionInfo(id, "")
+	guest, _, _, _, _ := p.n.guests(nil).Resolve(id, "")
 	return guest, nil
 }
 

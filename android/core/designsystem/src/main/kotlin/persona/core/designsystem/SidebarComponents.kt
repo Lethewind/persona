@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.Dp
 import persona.core.designsystem.icons.PhIcons
 
 internal fun sidebarActionFill(palette: PersonaPalette): Color =
@@ -56,8 +57,86 @@ fun JSidebarFooterActions(
     }
 }
 
-internal fun sidebarHistoryRowSpins(status: Status, working: Boolean): Boolean =
-    status == Status.Working || (working && status != Status.NeedsYou && status != Status.Unread)
+/**
+ * Visual activity mark for a sidebar conversation row (Scheme A, #51729):
+ * - [ForegroundWorking]: active foreground reply turn (amber spinning arc).
+ * - [BackgroundRunning]: latest reply finished, only background tasks or child tasks are running (neutral breathing waveform).
+ * - [BackgroundWaiting]: only waiting on background commands/timers with no active child work (clock icon).
+ * - [StatusDot]: static status dot for NeedsYou / Unread / Error / Idle.
+ */
+enum class SidebarRowMarkKind {
+    ForegroundWorking,
+    BackgroundRunning,
+    BackgroundWaiting,
+    StatusDot,
+}
+
+/**
+ * Resolves the Scheme A sidebar mark kind for a conversation row while preserving priority:
+ * `NeedsYou > Unread > ForegroundWorking > BackgroundRunning > BackgroundWaiting > Error > Idle`.
+ */
+fun resolveSidebarRowMarkKind(
+    status: Status,
+    working: Boolean = false,
+    backgroundOnly: Boolean = false,
+    backgroundWaiting: Boolean = false,
+): SidebarRowMarkKind = when {
+    status == Status.NeedsYou -> SidebarRowMarkKind.StatusDot
+    status == Status.Unread -> SidebarRowMarkKind.StatusDot
+    status == Status.Working && !backgroundOnly -> SidebarRowMarkKind.ForegroundWorking
+    working -> SidebarRowMarkKind.BackgroundRunning
+    status == Status.Working && backgroundOnly && !backgroundWaiting -> SidebarRowMarkKind.BackgroundRunning
+    status == Status.Working && backgroundWaiting -> SidebarRowMarkKind.BackgroundWaiting
+    else -> SidebarRowMarkKind.StatusDot
+}
+
+/**
+ * Draws the Scheme A sidebar conversation status mark (amber spinning arc for foreground reply, neutral breathing
+ * waveform for background-only work, clock for background-only wait, or [JStatusDot] for static statuses).
+ */
+@Composable
+fun JSidebarStatusMark(
+    status: Status,
+    kind: SidebarRowMarkKind,
+    modifier: Modifier = Modifier,
+    dotSize: Dp = Tokens.Size.dotS,
+    iconSize: Dp = Tokens.Size.markS,
+) {
+    when (kind) {
+        SidebarRowMarkKind.ForegroundWorking ->
+            JStatusDot(Status.Working, modifier = modifier, size = dotSize, spinning = true, breathes = false)
+        SidebarRowMarkKind.BackgroundRunning ->
+            JBackgroundRunningMark(modifier = modifier, size = iconSize)
+        SidebarRowMarkKind.BackgroundWaiting ->
+            JBackgroundWaitingMark(modifier = modifier, size = iconSize)
+        SidebarRowMarkKind.StatusDot ->
+            JStatusDot(status, modifier = modifier, size = dotSize, breathes = false)
+    }
+}
+
+/**
+ * Resolves the localized status label text and tint for a wide conversation row or main conversation row under
+ * Scheme A (#51729): neutral [PersonaPalette.ink2] for background-only running, [PersonaPalette.backgroundWaiting]
+ * text for background-only waiting, and the standard [Status] label/color otherwise.
+ */
+@Composable
+fun sidebarRowStatusLabel(status: Status, kind: SidebarRowMarkKind): Pair<String, Color> {
+    val palette = PersonaTheme.palette
+    return when (kind) {
+        SidebarRowMarkKind.BackgroundRunning ->
+            androidx.compose.ui.res.stringResource(R.string.designsystem_core_state_working_background) to palette.ink2
+        SidebarRowMarkKind.BackgroundWaiting ->
+            androidx.compose.ui.res.stringResource(R.string.designsystem_core_state_background_waiting) to palette.backgroundWaiting.text
+        else -> status.localizedLabel to palette.status(status).text
+    }
+}
+
+internal fun sidebarHistoryRowSpins(
+    status: Status,
+    working: Boolean,
+    backgroundOnly: Boolean = false,
+    backgroundWaiting: Boolean = false,
+): Boolean = resolveSidebarRowMarkKind(status, working, backgroundOnly, backgroundWaiting) == SidebarRowMarkKind.ForegroundWorking
 
 /** Compact iPhone history is one title and a state mark, not a second conversation preview. */
 @Composable
@@ -74,17 +153,30 @@ fun JSidebarHistoryRow(
     hintMark: AnnotatedString? = null,
     /** The title's quiet start ([JRow]'s `titleLead`): a hub title's day and kind. */
     titleLead: String? = null,
-    /** A lead with anything at work under it while its own conversation is idle spins the working mark anyway (#6230, #6626). */
+    /** A lead with anything at work under it while its own conversation is idle shows the neutral background-running mark (#6230, #51729). */
     working: Boolean = false,
+    /** Own [Status.Working] is background-only (`Session.isBackgroundOnly()`), not an active foreground reply (#51729). */
+    backgroundOnly: Boolean = false,
+    /** Session only waits in the background (`Session.backgroundWaiting`) with no active child work (#51729). */
+    backgroundWaiting: Boolean = false,
     titleAccessory: (@Composable () -> Unit)? = null,
     /** Drawn before the ⋯ (a 常驻 lead's caret that folds its to-dos open, #4352); null: nothing. */
     trailingAccessory: (@Composable () -> Unit)? = null,
 ) {
+    val markKind = resolveSidebarRowMarkKind(
+        status = status,
+        working = working,
+        backgroundOnly = backgroundOnly,
+        backgroundWaiting = backgroundWaiting,
+    )
+    val showMark = status == Status.NeedsYou || status == Status.Working || status == Status.Unread ||
+        markKind != SidebarRowMarkKind.StatusDot
     JRow(title, onClick = onClick, onLongClick = onMenu, selected = selected, chevron = false,
         subtitle = if (hintMark == null) hint else null, subtitleMark = hintMark,
         titleAccessory = titleAccessory, titleLead = titleLead, trailing = {
-            // A Needs You dot is still, as iOS's `RowStateMark` in a dense list; a lead with work under it spins (#6230), as there.
-            if (status == Status.NeedsYou || status == Status.Working || status == Status.Unread || working) JStatusDot(status, spinning = sidebarHistoryRowSpins(status, working), breathes = false)
+            // Scheme A (#51729): foreground turn spins amber; background-only work / child work breathes a neutral waveform;
+            // background-only wait draws a clock; Needs You / Unread keep their still dot.
+            if (showMark) JSidebarStatusMark(status = status, kind = markKind, dotSize = Tokens.Space.Standard.s, iconSize = Tokens.Size.markS)
             trailingAccessory?.invoke()
             onMenu?.let { JIconButton(PhIcons.DotsThree, menuLabel, it) }
         })

@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import HealthKit
 import Testing
 @testable import Persona
 
@@ -30,6 +31,12 @@ struct HealthKitReadGatewayTests {
         #expect(HealthKitReadGateway.changeQueryEnd(originalEnd: end, anchor: nil) == end)
         #expect(HealthKitReadGateway.changeQueryEnd(originalEnd: end, anchor: Data()) == nil)
         #expect(HealthKitReadGateway.changeQueryEnd(originalEnd: end, anchor: Data("anchor".utf8)) == nil)
+    }
+
+    @Test func aWindowWithoutSamplesIsNotAFailedRead() {
+        #expect(HealthKitReadGateway.isNoData(HKError(.errorNoData)))
+        #expect(!HealthKitReadGateway.isNoData(HKError(.errorDatabaseInaccessible)))
+        #expect(!HealthKitReadGateway.isNoData(HKError(.errorAuthorizationDenied)))
     }
 
     @Test func sleepSummaryClipsToWindowMergesOverlapsAndCountsMinutesOnce() {

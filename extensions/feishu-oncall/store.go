@@ -534,7 +534,7 @@ CREATE INDEX IF NOT EXISTS idx_persona_jobs_case_run ON persona_jobs(case_id, ru
 		}
 	}
 
-	for _, init := range []func(*sql.DB) error{initIntakeSchema, initDeliverySchema, initFeedbackSchema} {
+	for _, init := range []func(*sql.DB) error{initIntakeSchema, initDeliverySchema, initFeedbackSchema, initWorkflowSchema} {
 		if err := init(s.db); err != nil {
 			return fmt.Errorf("init oncall queue: %w", err)
 		}

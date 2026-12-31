@@ -423,13 +423,13 @@ func DirectoryProbeStatus(status string, err error) string {
 // ContinuedStopState is a point-in-time snapshot of one predecessor session read before and
 // after an execution-state stop probe during a continuation handoff.
 type ContinuedStopState struct {
-	Session   proto.Session
-	HasSess   bool
-	LiveRow   proto.Session
-	IsStopped bool
-	Listed    bool
-	Queued    int
-	ListErr   error
+	session   proto.Session
+	hasSess   bool
+	liveRow   proto.Session
+	isStopped bool
+	listed    bool
+	queued    int
+	listErr   error
 }
 
 // ReadContinuedStopState builds a ContinuedStopState snapshot from the caller's live session,
@@ -445,19 +445,19 @@ func ReadContinuedStopState(
 	var st ContinuedStopState
 	if decorated != nil {
 		if r, ok := decorated(machineID, sessionID); ok {
-			st.Session, st.HasSess = r, true
+			st.session, st.hasSess = r, true
 		}
 	}
-	if !st.HasSess && session != nil {
+	if !st.hasSess && session != nil {
 		if r, ok := session(ctx, machineID, sessionID); ok {
-			st.Session, st.HasSess = r, true
+			st.session, st.hasSess = r, true
 		}
 	}
-	st.LiveRow, st.IsStopped, st.Listed, st.ListErr = presence(ctx)
+	st.liveRow, st.isStopped, st.listed, st.listErr = presence(ctx)
 	if queuedFor != nil {
-		st.Queued = queuedFor(sessionID)
-		if st.Listed && st.LiveRow.SessionID != "" && st.LiveRow.SessionID != sessionID {
-			st.Queued += queuedFor(st.LiveRow.SessionID)
+		st.queued = queuedFor(sessionID)
+		if st.listed && st.liveRow.SessionID != "" && st.liveRow.SessionID != sessionID {
+			st.queued += queuedFor(st.liveRow.SessionID)
 		}
 	}
 	return st
@@ -500,20 +500,20 @@ func StopContinuedTaskAgent(
 		initGen, initConn = epoch(machineID)
 	}
 	st := readState(ctx)
-	if st.ListErr != nil {
-		return stateUnknownErr(st.ListErr)
+	if st.listErr != nil {
+		return stateUnknownErr(st.listErr)
 	}
 	normalize := func(s ContinuedStopState) proto.Session {
-		if s.HasSess {
-			return s.Session
+		if s.hasSess {
+			return s.session
 		}
-		if s.Listed {
-			return s.LiveRow
+		if s.listed {
+			return s.liveRow
 		}
 		return proto.Session{MachineID: machineID, SessionID: sessionID}
 	}
 	sess := normalize(st)
-	liveRow, isStopped, listed, listErr := st.LiveRow, st.IsStopped, st.Listed, st.ListErr
+	liveRow, isStopped, listed, listErr := st.liveRow, st.isStopped, st.listed, st.listErr
 	if unresolvedApproval(sess) || (listed && unresolvedApproval(liveRow)) {
 		return unresolvedErr()
 	}
@@ -525,7 +525,7 @@ func StopContinuedTaskAgent(
 	skipUnlistedSettle := false
 	if !isStopped && !listed {
 		canProbeStopped := cancelled && !isCompanion &&
-			sessionCleanForStopProof(sess, st.Queued, unresolvedApproval)
+			sessionCleanForStopProof(sess, st.queued, unresolvedApproval)
 		if canProbeStopped && fresh != nil && epoch != nil {
 			probeGen, probeConn := epoch(machineID)
 			if probeGen == initGen && probeConn.Equal(initConn) {
@@ -538,11 +538,11 @@ func StopContinuedTaskAgent(
 						return stateUnknownErr(nil)
 					}
 					re := readState(ctx)
-					if re.ListErr != nil {
-						return stateUnknownErr(re.ListErr)
+					if re.listErr != nil {
+						return stateUnknownErr(re.listErr)
 					}
 					reSess := normalize(re)
-					if unresolvedApproval(reSess) || (re.Listed && unresolvedApproval(re.LiveRow)) {
+					if unresolvedApproval(reSess) || (re.listed && unresolvedApproval(re.liveRow)) {
 						return unresolvedErr()
 					}
 					finalGen, finalConn := epoch(machineID)
@@ -551,16 +551,16 @@ func StopContinuedTaskAgent(
 					}
 					sameEpoch := afterGen == probeGen && afterConn.Equal(probeConn) &&
 						finalGen == probeGen && finalConn.Equal(probeConn)
-					reLive := re.Listed && !re.IsStopped
-					reClean := sessionCleanForStopProof(reSess, re.Queued, unresolvedApproval) &&
-						(!re.Listed || sessionCleanForStopProof(re.LiveRow, re.Queued, unresolvedApproval))
+					reLive := re.listed && !re.isStopped
+					reClean := sessionCleanForStopProof(reSess, re.queued, unresolvedApproval) &&
+						(!re.listed || sessionCleanForStopProof(re.liveRow, re.queued, unresolvedApproval))
 					if sameEpoch && !reLive && reClean {
 						endCards()
 						isStopped = true
 					} else {
 						sess = reSess
-						liveRow, listed, listErr = re.LiveRow, re.Listed, re.ListErr
-						liveListed = reLive || (re.Listed && !reClean)
+						liveRow, listed, listErr = re.liveRow, re.listed, re.listErr
+						liveListed = reLive || (re.listed && !reClean)
 						skipUnlistedSettle = true
 					}
 				}

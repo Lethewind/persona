@@ -143,6 +143,9 @@ func (a *extensionApp) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (ma
 		}
 	}
 	cfg.normalize()
+	if err := cfg.validateWorkflow(); err != nil {
+		return nil, err
+	}
 	policyLoader := newMentionPolicyLoader(cfg.MentionPolicyPath)
 	policyLoader.SetExtraBlockedIDs(cfg.ParsedBlockedChatIDs())
 	policyLoader.SetExtraAllowedIDs(cfg.ParsedAllowedChatIDs())
@@ -200,8 +203,10 @@ func (a *extensionApp) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (ma
 	bot := newFeishuBot(store, cfg, nil)
 	if hub != nil {
 		bot.sender = newMainAgentEventSender(hub)
+		bot.nodeCall = hub.NodesCall
 	}
 	bot.policyLoader = policyLoader
+	bot.bridge = a.currentFeishuBridge()
 	bot.disableConsumers = disableConsumers
 	bot.customLarkAPI = customBotAPI
 	bot.onCaseMutated = func(caseID string) {
@@ -1372,6 +1377,7 @@ func (a *extensionApp) mcpDoOnce(ctx context.Context, req wire.MCPToolDoParams) 
 
 	case "feishuoncall_bind_session":
 		var args struct {
+			Machine           string `json:"machine_id"`
 			CaseRef           string `json:"case_ref"`
 			PersonaTodoID     string `json:"persona_todo_id"`
 			PersonaSessionID  string `json:"persona_session_id"`
@@ -1388,6 +1394,7 @@ func (a *extensionApp) mcpDoOnce(ctx context.Context, req wire.MCPToolDoParams) 
 			return wire.MCPToolCallResult{}, &ext.Error{Code: "denied", Message: "Only the dispatching conversation may bind this diagnostic session"}
 		}
 		updated, err := bot.BindPersonaSession(args.CaseRef, bindSessionInput{
+			Machine:           args.Machine,
 			PersonaTodoID:     args.PersonaTodoID,
 			PersonaSessionID:  args.PersonaSessionID,
 			AgyConversationID: args.AgyConversationID,
@@ -1589,7 +1596,9 @@ func formatHealthCheckReport(h *oncallHealth, cfg extConfig, guidePath string) s
 	fmt.Fprintf(&b, "诊断助手状态：%s（纯 Go 单插件内置直连 · exec_mode=%s）\n", h.Status, h.ExecMode)
 	fmt.Fprintf(&b, "机器人：%s（%s，profile=%s）\n", h.BotName, h.Bot.AppID, h.Bot.Profile)
 	fmt.Fprintf(&b, "取证方式：%s\n", cfg.EvidenceMode)
-	if cfg.diagnosticEnabled() {
+	if cfg.machine() != "" {
+		fmt.Fprintln(&b, "diagnostic_reader=selected_computer · check availability in the extension page")
+	} else if cfg.diagnosticEnabled() {
 		fmt.Fprintf(&b, "诊断工具：%s\n", cfg.diagnosticHealth())
 	}
 	fmt.Fprintf(&b, "三路长连接：connected=%t message_receive=%t bot_added=%t card_callback=%t active_runs=%d queued_runs=%d\n",

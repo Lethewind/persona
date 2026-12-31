@@ -54,6 +54,9 @@ func (kernel dispatchKernel) permission(task Task, dispatch *scheduledDispatchTr
 			return errOccurrenceCancelled
 		}
 		current := sc.Tasks[index]
+		if current.hasModuleOwner() {
+			return errOccurrenceCancelled
+		}
 		if !current.supportedMode() || current.Repeat != task.Repeat || !current.occurrenceStart(dispatch.calendarOccurrence).Equal(started) {
 			return errOccurrenceCancelled
 		}

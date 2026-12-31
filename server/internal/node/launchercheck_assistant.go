@@ -61,7 +61,7 @@ func (n *Node) assistantCheckFor(ctx context.Context, launcher string, o launche
 	if err != nil {
 		return assistantCheck{}, err
 	}
-	c := assistantCheck{on: true, configDir: n.assistantConfigDir(launcher, selected), configPath: n.assistantConfigPath(selected)}
+	c := assistantCheck{on: true, configDir: n.profiles().ConfigDir(launcher, selected), configPath: n.profiles().ConfigPath(selected)}
 	if modelpool.IsClaudeEffort(o.effort) {
 		c.args = modelpool.ModeFlags("", o.effort) // an effort the chat could not run is left to the model's default
 	}
@@ -85,7 +85,7 @@ func (n *Node) assistantCheckFor(ctx context.Context, launcher string, o launche
 	}
 	c.toolSearchOff = toolSearch.forceOff
 	// As the start: a value the node inherited never reaches claude.
-	c.env = n.claudeProcessEnv(identity.Environment(withoutEnv(os.Environ(), []string{toolSearchEnv}), env...), c.configDir)
+	c.env = n.profiles().ProcessEnv(identity.Environment(withoutEnv(os.Environ(), []string{toolSearchEnv}), env...), c.configDir)
 	return c, nil
 }
 
@@ -121,7 +121,7 @@ func (n *Node) checkProfile(ctx context.Context, launcher, conversation, asked s
 	if n.sessionScope != nil {
 		return n.sessionScope.claude, nil
 	}
-	own, err := n.assistantLauncherProfile(ctx, launcher)
+	own, err := n.profiles().Launcher(ctx, launcher)
 	if err != nil {
 		return "", err
 	}
@@ -143,7 +143,7 @@ func (n *Node) checkProfile(ctx context.Context, launcher, conversation, asked s
 	}
 	if selected == "legacy" {
 		var err error
-		selected, err = n.legacyAssistantProfile(ctx, launcher)
+		selected, err = n.profiles().Legacy(ctx, launcher)
 		if err != nil {
 			return "", err
 		}
@@ -202,7 +202,7 @@ func (c assistantCheck) profile() []string {
 // (launcherCommandIn).
 func (c assistantCheck) inDirScript(n *Node) func(name, dir, args string) string {
 	return func(name, dir, args string) string {
-		command := n.launcherCommandIn(name, c.configDir, scriptPath) + args
+		command := n.profiles().LauncherCommand(name, c.configDir, scriptPath) + args
 		if runtime.GOOS != "windows" {
 			command += " </dev/null"
 		}

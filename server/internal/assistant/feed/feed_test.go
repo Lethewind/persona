@@ -170,6 +170,7 @@ func TestExtensionFeedFailsClosed(t *testing.T) {
 		card("i-hidden", feedReceipt, "hidden", at, nil),
 		card("i-unjudged", feedRouted, "unjudged", at, nil),
 		card("i-notice", feedNotice, "", at, map[string]string{"text": "the conversation's own"}),
+		card(OwnerNoticePrefix+"1", feedNotice, "", at, map[string]string{"text": "owner only"}),
 		card(routineContributionNoticePrefix+"1", feedNotice, "", at, nil),
 		card("i-message", feedMessage, "item1", at, map[string]string{"todo_id": "shown"}),
 		card("i-message-hidden", feedMessage, "item2", at, map[string]string{"todo_id": "hidden"}),

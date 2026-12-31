@@ -79,7 +79,7 @@ func (n *Node) scopedA2AMCP(ctx context.Context, req sockRequest) any {
 	if err := n.awaitStateLoaded(ctx); err != nil {
 		return unavailable()
 	}
-	isGuest, _, _, _, _ := n.guestSessionInfo(req.SessionID, "")
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(req.SessionID, "")
 	guest := req.Guest || isGuest
 	if guest {
 		// Guest sessions never expose owner A2A MCP tools or call owner A2A endpoints.
@@ -123,7 +123,7 @@ func (n *Node) allowRuntimeToken(h *runtimeConn, id string) error {
 	if n.state != nil && !n.recordsLoaded() {
 		return errors.New("A2A MCP is temporarily unavailable")
 	}
-	if guest, _, _, _, _ := n.guestSessionInfo(id, ""); guest || !n.runtimeMayAsk(context.Background(), h, id, false) {
+	if guest, _, _, _, _ := n.guests(nil).Resolve(id, ""); guest || !n.runtimeMayAsk(context.Background(), h, id, false) {
 		return errors.New("A2A MCP is not available in guest sessions")
 	}
 	return nil

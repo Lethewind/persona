@@ -31,7 +31,12 @@ func (sc *Schedule) acceptTasks(tasks []Task) {
 
 func (sc *Schedule) retryDisabled(id string) bool {
 	index := sc.IndexLocked(id)
-	return sc.Loaded && (index < 0 || !sc.Tasks[index].Enabled && sc.Tasks[index].Repeat != RepeatOnce)
+	if index < 0 {
+		return sc.Loaded
+	}
+	t := sc.Tasks[index]
+	// A retired module task never waits for a retry: its pending waits are cancelled.
+	return sc.Loaded && (t.hasModuleOwner() || (!t.Enabled && t.Repeat != RepeatOnce))
 }
 
 func (sc *Schedule) waitRetry(ctx context.Context, id string, delay time.Duration, early <-chan struct{}) error {

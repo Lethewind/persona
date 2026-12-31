@@ -54,7 +54,7 @@ func TestHistoricalBranchItemsStripMemoryInjections(t *testing.T) {
 
 func TestCommittedBranchRouteStripsMemoryInjections(t *testing.T) {
 	base := platformtest.NewBase(t)
-	c := New(fakeHost{base}, nil)
+	c := New(fakeHost{base})
 	c.Routes()
 	ctx := t.Context()
 	if _, err := c.SnapshotBranch(ctx, db.ConversationBranchSnapshot{
@@ -114,7 +114,7 @@ func (n *memorySubtreeNode) CallNode(_ context.Context, _ string, method string,
 func TestNodeBranchSubtreeStripsMemoryInjections(t *testing.T) {
 	base := platformtest.NewBase(t)
 	node := &memorySubtreeNode{items: legacyBranchItems()}
-	c := New(pagedBranchHost{fakeHost{base}, node}, nil)
+	c := New(pagedBranchHost{fakeHost{base}, node})
 	c.Routes()
 	sub, err := c.readNodeSubtree(t.Context(), "server", "main-chat", "root-uuid", false)
 	if err != nil {
@@ -165,7 +165,7 @@ func (d *memoryReadBackDevices) CallNode(_ context.Context, _ string, method str
 func TestReadBackStripsMemoryInjections(t *testing.T) {
 	base := platformtest.NewBase(t)
 	devs := &memoryReadBackDevices{}
-	c := New(pagedBranchHost{fakeHost{base}, devs}, nil)
+	c := New(pagedBranchHost{fakeHost{base}, devs})
 	items, history, _ := c.readBack(t.Context(), "server", "main-chat", nil, false, func(items []proto.Item, _ bool) bool {
 		return len(items) > 0
 	})
@@ -208,7 +208,7 @@ func TestReadCutReportStripsMemoryInjections(t *testing.T) {
 
 func TestArchivedItemStripsMemoryInjections(t *testing.T) {
 	base := platformtest.NewBase(t)
-	c := New(fakeHost{base}, nil)
+	c := New(fakeHost{base})
 	ctx := t.Context()
 	if _, err := c.SnapshotBranch(ctx, db.ConversationBranchSnapshot{
 		ID:             "br_archived",

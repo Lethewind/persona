@@ -7,14 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"html"
-	"os"
-	"slices"
-	"strings"
-	"testing"
-	"time"
-	"unicode/utf8"
-
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
@@ -25,6 +17,13 @@ import (
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"html"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 func TestCompactRecoveryTodoNotes(t *testing.T) {
@@ -484,7 +483,7 @@ func TestCompactRecoveryLiveReceipts(t *testing.T) {
 	scope := fmt.Sprintf("%x", sha256.Sum256([]byte("server/main")))
 	mustDo(t, st.ApplyPromiseReceipts(ctx, scope, "main", map[string]string{strings.Repeat("a", 64): "weekly check"}, nil))
 	p := ContextParams{MachineID: "server", SessionID: "main", RecoveryID: "latest", RecoveryOnly: true}
-	for _, got := range []string{s.compactRecoveryContext(ctx, p).Recovery, s.handoffOpenTodos(ctx, "main")} {
+	for _, got := range []string{s.compactRecoveryContext(ctx, p).Recovery, s.segmentTodos(ctx, "main", s.settings(ctx).MachineID, "")} {
 		if !strings.Contains(got, "aaaaaaaaaaaa") {
 			t.Fatalf("missing live receipt: %s", got)
 		}

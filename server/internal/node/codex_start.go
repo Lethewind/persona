@@ -324,7 +324,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	typed, err := n.runAgentCommand(ctx, launch, created, ws, anchor, cmd, shells...)                                           // typedstart.go
 	if err != nil {
 		if adoptedPane(ctx) != nil && filePrompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) {
-			return nil, modelswitch.UnconfirmedStart(err) // a switch's message may be in it (engine_switch.go)
+			return nil, modelswitch.UnconfirmedStart(err) // a switch's message may be in it (sessionexec/switchflow/move.go)
 		}
 		return nil, err
 	}
@@ -356,7 +356,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		ctx, cancel = codexstart.ReviewContext(ctx, n.peer, ref != nil && n.handsOn != nil)
 		defer cancel()
 		p := codexstart.ReviewPorts{Host: h, Created: created, Session: anchor, RawThread: id, CardID: randHex(16), Wait: n.codexStartWait(pane, codexStartPoll, codexStartWait),
-			Ask: n.askCodexReview, Connected: func() bool { return n.reviewOwner() != nil },
+			Ask: n.askCodexReview, Connected: func() bool { return n.reviewSeat().connected() },
 			Owners: func() map[string]string { return n.codexHeldThreads().owner }, MatchesThread: n.codexSessionMatchesThread}
 		id, err = review.Wait(ctx, p, cwd, filePrompt, began)
 		if err != nil && review.Uncertain(filePrompt != "") {
@@ -365,14 +365,16 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		}
 		if err == nil {
 			startedAt = time.Now()
-			if next := n.reviewOwner(); ref != nil && next != nil && next != n {
-				if prepared == nil && id != "" {
+			if seat := n.reviewSeat(); ref != nil && seat.connected() && seat != (reviewSeat{n}) {
+				claimed := prepared == nil && id != ""
+				if claimed {
 					defer n.panes.Unclaim(id)
-					if !next.panes.Claim(pane, id) {
-						return nil, startreceipt.UnknownOutcome()
-					}
 				}
-				n, ref.owner = next, next
+				next, err := seat.takeStart(ref, pane, id, claimed)
+				if err != nil {
+					return nil, err
+				}
+				n = next
 			}
 		}
 	}
@@ -390,12 +392,12 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			Code: rpcCode(err), Error: err.Error(),
 		}, scriptName, scriptContent, shown)
 		if adoptedPane(ctx) != nil && (filePrompt != "" && n.codexMessageMayHaveGone(ctx, pane, file) || promptSent) {
-			// A switch's message (engine_switch.go) may be in the Codex the line started: no other start may get it too.
+			// A switch's message (sessionexec/switchflow/move.go) may be in the Codex the line started: no other start may get it too.
 			return nil, modelswitch.UnconfirmedStart(fmt.Errorf("%v\n%s", err, lastLines(shown, 12)))
 		}
 		var cleanupErr error
-		// A pane it did not open (a switch from Claude Code, engine_switch.go) is the user's terminal and is never
-		// closed: the switch quits what the start left in it (clearPane).
+		// A pane it did not open (a switch from Claude Code, sessionexec/switchflow/move.go) is the user's terminal and is never
+		// closed: the switch quits what the start left in it (switchflow.Terminal.Clear).
 		if adoptedPane(ctx) == nil {
 			start := codexAbandonedStart{launch: launch, created: created, workspace: ws}
 			if prepared == nil {

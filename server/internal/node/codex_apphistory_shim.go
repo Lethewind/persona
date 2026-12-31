@@ -3,12 +3,12 @@ package node
 import (
 	"context"
 	"errors"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhistory"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -31,39 +31,14 @@ import (
 // codexAppHistoryWait bounds one read of the history database; a long chat's turns stream in well under it.
 const codexAppHistoryWait = 30 * time.Second
 
-// codexAppHistoryLockWait bounds the wait for another writer of a chat's transcript (a variable: tests doctor.Shorten it).
+// codexAppHistoryLockWait bounds the wait for another writer of a chat's transcript (a variable: tests shorten it).
 var codexAppHistoryLockWait = codexAppHistoryWait
 
-// After a failed write the chat is not tried again for codexAppHistoryRetry while nothing changed, and for
-// codexAppHistoryRetrySoon when only the history database did (the App writes it all the time it works; a database this
-// code cannot read must not cost a query a second). A change of the chat (updated_at_ms) is tried at once.
-const codexAppHistoryRetry = 5 * time.Minute
+// codexAppHistoryRetrySoon shortens the retry after the history DB changed; tests adjust this root timing seam.
+var codexAppHistoryRetrySoon = 10 * time.Second
 
-var codexAppHistoryRetrySoon = 10 * time.Second // a variable: tests doctor.Shorten it
-
-var codexAppHistoryFailed = struct {
-	sync.Mutex
-	byPath map[string]codexHistoryFailure
-}{byPath: map[string]codexHistoryFailure{}}
-
-type codexHistoryFailure struct {
-	updated  int64  // the chat's updated_at_ms it failed at
-	history  string // and the history database's files
-	segReady bool   // whether a paginated continuation rollout was on disk
-	at       time.Time
-}
-
-// codexHistoryDBPath is the newest history database in home (thread_history_1.sqlite in 2026-11).
-func codexHistoryDBPath(home string) string {
-	return codexNumberedDB(home, "thread_history_")
-}
-
-// codexNumberedDBGlob is what codexNumberedDB globs with, indirected so a test can count the history/log Globs.
+// codexNumberedDBGlob is what history database selection globs with; tests count history/log Globs.
 var codexNumberedDBGlob = filepath.Glob
-
-func codexNumberedDB(home, prefix string) string {
-	return codexdesktop.LatestDatabase(home, prefix, codexNumberedDBGlob)
-}
 
 // codexAppHistoryEnabled reports whether the node can store App history in its state directory.
 func (n *Node) codexAppHistoryEnabled() bool {
@@ -132,13 +107,13 @@ func (n *Node) codexAppHistoryPath(src codexSource, pass *rolloutRound) string {
 }
 
 // codexAppHistoryChat: session id is an App chat with no rollout, whose transcript comes from the App's database.
-func (n *Node) codexAppHistoryChat(id string) (codexSource, codexAppThread, bool) {
+func (n *Node) codexAppHistoryChat(id string) (codexSource, appdb.Thread, bool) {
 	if t, ok := n.traexThread(id); ok {
 		return codexSource{home: n.traexHome(), thread: id}, t, true
 	}
 	src, ok := n.codexSource(id)
 	if !ok || n.codexBlocked(id) || n.ownedAssistantSource(id) { // as findTranscriptPath: no transcript of these here
-		return codexSource{}, codexAppThread{}, false
+		return codexSource{}, appdb.Thread{}, false
 	}
 	t, paginated := codexPaginatedThreadOf(src)
 	if paginated {
@@ -151,11 +126,11 @@ func (n *Node) codexAppHistoryChat(id string) (codexSource, codexAppThread, bool
 	}
 	src = withoutGoneRollout(src, nil)
 	if src.path != "" || rolloutPath(src.home, src.thread) != "" {
-		return codexSource{}, codexAppThread{}, false // a rollout is there: it is the transcript
+		return codexSource{}, appdb.Thread{}, false // a rollout is there: it is the transcript
 	}
 	app, ok := codexAppThreadOfIn(src, nil)
 	if !ok {
-		return codexSource{}, codexAppThread{}, false
+		return codexSource{}, appdb.Thread{}, false
 	}
 	if paginated {
 		return src, t, true
@@ -169,7 +144,7 @@ func (n *Node) refreshCodexAppHistory(id string) error {
 	return n.refreshCodexAppHistoryCtx(context.Background(), id)
 }
 
-func pruneCodexAppHistory(dir, tag string, live map[string]codexAppThread) {
+func pruneCodexAppHistory(dir, tag string, live map[string]appdb.Thread) {
 	codexdesktop.PruneHistory(dir, tag, func(thread string) bool {
 		_, ok := live[thread]
 		return live == nil || ok
@@ -177,12 +152,12 @@ func pruneCodexAppHistory(dir, tag string, live map[string]codexAppThread) {
 }
 
 // writeCodexAppHistory adapts codexhistory.Write with the node's sqlite/zstd/projection deps.
-func writeCodexAppHistory(ctx context.Context, db string, t codexAppThread, path string, mark codexhistory.Mark, grow bool) (codexhistory.WriteResult, error) {
+func writeCodexAppHistory(ctx context.Context, db string, t appdb.Thread, path string, mark codexhistory.Mark, grow bool) (codexhistory.WriteResult, error) {
 	return codexhistory.Write(ctx, db, codexhistory.Thread{
 		ID: t.ID, Paginated: t.Paginated, RolloutPath: t.RolloutPath,
-		Cwd: t.Cwd, Source: t.Source, UpdatedAtMs: t.UpdatedAtMs, IncludeRunning: t.includeRunning,
+		Cwd: t.Cwd, Source: t.Source, UpdatedAtMs: t.UpdatedAtMs, IncludeRunning: t.IncludeRunning,
 	}, path, mark, grow, codexhistory.WriteDeps{
-		ResolveProgram: codexSQLiteProgram,
+		ResolveProgram: codexhistory.SQLiteProgram,
 		OpenRollout:    codexRolloutReader,
 		ProjectItem:    transcript.ProjectCodexAppItem,
 	})
@@ -194,14 +169,14 @@ func (n *Node) pollCodexHistoryReply(w *watch, historyReady bool) {
 		return
 	}
 	src, thread, ok := n.codexAppHistoryChat(w.id)
-	if !ok || thread.includeRunning || !n.codexAppHistoryWritable(src) {
+	if !ok || thread.IncludeRunning || !n.codexAppHistoryWritable(src) {
 		return
 	}
 	leaf := ""
 	if running, _ := n.codexDesktopProcessRunning(src.home); running {
 		leaf = codexHistoryPreviewThread(src, thread)
 	}
-	reply, changed := w.historyReply.Poll(w.ctx, codexHistoryDBPath(src.home), leaf, time.Now(), historyReady, querySQLite)
+	reply, changed := w.historyReply.Poll(w.ctx, codexhistory.HistoryDBPath(src.home, codexNumberedDBGlob), leaf, time.Now(), historyReady, querySQLite)
 	if !changed {
 		return
 	}

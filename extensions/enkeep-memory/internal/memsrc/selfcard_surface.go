@@ -527,6 +527,7 @@ func pageWithSelfCardSurface(ctx context.Context, st *store.State, base *poolBas
 	}
 
 	renderCtx := newPageRenderCtx(base)
+	renderCtx.spaceDomains = p.SpaceDomains
 	if from == nil || from.S {
 		startStand := 0
 		if from != nil {

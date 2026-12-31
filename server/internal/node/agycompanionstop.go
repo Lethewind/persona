@@ -194,7 +194,7 @@ func (n *Node) agyCompanionStopDeps() agy.CompanionStopDeps {
 			row, _, ok := n.runtimes.rowOf(id)
 			return row, ok
 		},
-		Restarting: n.restarting,
+		Restarting: n.switching().UnderWay,
 		StartEnded: func(id string) (time.Time, bool) {
 			r := n.starts.get(id)
 			if r == nil {

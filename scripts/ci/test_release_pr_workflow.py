@@ -1091,7 +1091,8 @@ else:
 
                     stub_bin = root / "stub-bin"
                     stub_bin.mkdir()
-                    for cmd in ("bash", "cat", "chmod", "cp", "dirname", "env", "grep", "mkdir", "sh"):
+                    (stub_bin / "bash").symlink_to(bash_exe)
+                    for cmd in ("cat", "chmod", "cp", "dirname", "env", "grep", "mkdir", "sh"):
                         found = shutil.which(cmd)
                         self.assertIsNotNone(found, f"missing host command {cmd}")
                         (stub_bin / cmd).symlink_to(found)

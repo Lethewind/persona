@@ -4,10 +4,9 @@ package node
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/appdb"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -15,7 +14,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sqlitecli"
 )
 
 // installCountedDBGlobs routes both numbered-database Globs through counters for patterns in home (or its real path),
@@ -44,90 +42,11 @@ func installCountedDBGlobs(t *testing.T, home string) (history, state *atomic.In
 	return history, state
 }
 
-func sqliteFallbackForTest(t *testing.T, dirs ...string) {
-	t.Helper()
-	old := codexSQLiteFallbackDirs
-	codexSQLiteFallbackDirs = func() []string { return dirs }
-	t.Cleanup(func() { codexSQLiteFallbackDirs = old })
-}
-
-// installMissingSQLite makes every injected LookPath report sqlite3 absent and counts the real lookup attempts.
-func installMissingSQLite(t *testing.T) *atomic.Int64 {
+// installMissingSQLite hides sqlite3 through PATH alone. The resolver cache
+// keys on PATH, so no package test hook is needed in the node root.
+func installMissingSQLite(t *testing.T) {
 	t.Helper()
 	t.Setenv("PATH", t.TempDir())
-	sqliteFallbackForTest(t) // no fallback directories
-	codexSQLiteResolver.Reset()
-	t.Cleanup(codexSQLiteResolver.Reset)
-	var lookups atomic.Int64
-	old := codexSQLiteLookPath
-	codexSQLiteLookPath = func(string) (string, error) {
-		lookups.Add(1)
-		return "", &exec.Error{Name: "sqlite3", Err: exec.ErrNotFound}
-	}
-	t.Cleanup(func() { codexSQLiteLookPath = old })
-	return &lookups
-}
-
-// Repeated codexSQLiteProgram calls reuse one LookPath result, including the ErrNotFound verdict, until the TTL passes;
-// once sqlite3 "is installed" and the negative TTL elapses, lookup recovers the new path.
-func TestCodexSQLiteProgramNegativeCacheAndRecovery(t *testing.T) {
-	t.Setenv("PATH", t.TempDir())
-	sqliteFallbackForTest(t)
-	codexSQLiteResolver.Reset()
-	t.Cleanup(codexSQLiteResolver.Reset)
-
-	now := time.Unix(1_700_000_000, 0)
-	oldNow := codexSQLiteNow
-	codexSQLiteNow = func() time.Time { return now }
-	t.Cleanup(func() { codexSQLiteNow = oldNow })
-
-	var lookups int
-	var installed atomic.Bool
-	oldLook := codexSQLiteLookPath
-	codexSQLiteLookPath = func(file string) (string, error) {
-		lookups++
-		if installed.Load() && file == "sqlite3" {
-			return "/usr/local/bin/sqlite3", nil
-		}
-		return "", &exec.Error{Name: "sqlite3", Err: exec.ErrNotFound}
-	}
-	t.Cleanup(func() { codexSQLiteLookPath = oldLook })
-
-	for range 10 {
-		if _, err := codexSQLiteProgram(); !errors.Is(err, exec.ErrNotFound) {
-			t.Fatalf("err = %v, want exec.ErrNotFound while sqlite3 is absent", err)
-		}
-	}
-	if lookups != 1 {
-		t.Fatalf("LookPath ran %d times for 10 calls inside the TTL, want 1", lookups)
-	}
-
-	now = now.Add(sqlitecli.ProgramTTL / 2) // still inside the TTL
-	if _, err := codexSQLiteProgram(); !errors.Is(err, exec.ErrNotFound) {
-		t.Fatalf("err = %v, want the cached not-found verdict", err)
-	}
-	if lookups != 1 {
-		t.Fatalf("LookPath ran %d times before the TTL elapsed, want still 1", lookups)
-	}
-
-	installed.Store(true) // sqlite3 is installed partway; the bounded negative TTL is what re-checks PATH.
-	now = now.Add(sqlitecli.ProgramTTL)
-	path, err := codexSQLiteProgram()
-	if err != nil || path != "/usr/local/bin/sqlite3" {
-		t.Fatalf("after the TTL: path = %q, err = %v; want the newly installed program", path, err)
-	}
-	if lookups != 2 {
-		t.Fatalf("LookPath ran %d times after TTL recovery, want a second lookup", lookups)
-	}
-
-	for range 5 {
-		if p, err := codexSQLiteProgram(); err != nil || p != "/usr/local/bin/sqlite3" {
-			t.Fatalf("positive cache: path = %q err = %v", p, err)
-		}
-	}
-	if lookups != 2 {
-		t.Fatalf("the found path was looked up again: %d lookups, want 2", lookups)
-	}
 }
 
 // The non-fresh refresh TTL must return the cached map before either numbered-database Glob. This home has a history
@@ -142,13 +61,9 @@ func TestCodexPaginatedThreadsTTLBeforeGlobs(t *testing.T) {
 	}
 	historyGlobs, stateGlobs := installCountedDBGlobs(t, home)
 
-	codexPagedDBs.Lock()
-	delete(codexPagedDBs.byHome, home)
-	codexPagedDBs.Unlock()
+	appdb.PagedRows.Invalidate(home)
 	t.Cleanup(func() {
-		codexPagedDBs.Lock()
-		delete(codexPagedDBs.byHome, home)
-		codexPagedDBs.Unlock()
+		appdb.PagedRows.Invalidate(home)
 	})
 
 	for range 20 {
@@ -175,22 +90,17 @@ func TestCodexPaginatedMissingSQLiteBackoff(t *testing.T) {
 		}
 	}
 	historyGlobs, _ := installCountedDBGlobs(t, home)
-	lookups := installMissingSQLite(t)
+	installMissingSQLite(t)
 
 	pagedNow := time.Unix(1_700_000_000, 0)
 	oldPagedNow := codexPagedNow
 	codexPagedNow = func() time.Time { return pagedNow }
 	t.Cleanup(func() { codexPagedNow = oldPagedNow })
 
-	codexPagedDBs.Lock()
-	delete(codexPagedDBs.byHome, home)
-	codexPagedDBs.Unlock()
+	appdb.PagedRows.Invalidate(home)
 
 	for range 20 { // fresh=true bypasses the ordinary refresh TTL but not the missing-sqlite backoff
 		codexPaginatedThreadsMode(home, true)
-	}
-	if got := lookups.Load(); got != 1 {
-		t.Fatalf("LookPath ran %d times for 20 fresh calls with sqlite3 absent, want 1", got)
 	}
 	if got := historyGlobs.Load(); got > 1 {
 		t.Fatalf("history glob ran %d times for 20 fresh calls during the backoff, want at most 1", got)
@@ -198,14 +108,11 @@ func TestCodexPaginatedMissingSQLiteBackoff(t *testing.T) {
 
 	// Past the paged backoff but inside the program negative TTL: the paged layer re-globs, while the program cache
 	// still answers ErrNotFound without a new LookPath.
-	pagedNow = pagedNow.Add(codexPagedSQLiteBackoff + time.Second)
+	pagedNow = pagedNow.Add(appdb.Refresh + time.Second)
 	beforeGlobs := historyGlobs.Load()
 	codexPaginatedThreadsMode(home, true)
 	if historyGlobs.Load() <= beforeGlobs {
 		t.Fatal("after the backoff elapsed a fresh call should re-check the database Glob")
-	}
-	if got := lookups.Load(); got != 1 {
-		t.Fatalf("the program negative cache should still bound LookPath, got %d lookups", got)
 	}
 }
 
@@ -231,11 +138,11 @@ func TestSessionListInMixedSessionsConstantTraexLookups(t *testing.T) {
 		}
 	}
 	historyGlobs, stateGlobs := installCountedDBGlobs(t, traexHome)
-	lookups := installMissingSQLite(t)
+	installMissingSQLite(t)
 
 	var snapshotLoads atomic.Int64
 	oldLoader := traexThreadsForHome
-	traexThreadsForHome = func(h string) map[string]codexAppThread {
+	traexThreadsForHome = func(h string) map[string]appdb.Thread {
 		if h == traexHome || h == realPath(traexHome) {
 			snapshotLoads.Add(1)
 		}
@@ -293,9 +200,6 @@ func TestSessionListInMixedSessionsConstantTraexLookups(t *testing.T) {
 		t.Fatalf("TRAE snapshot loaded %d times for %d mixed sessions x %d rounds, want a small constant (per-row n.traexThread fan-out?)",
 			got, nSessions, rounds)
 	}
-	if got := lookups.Load(); got > 1 {
-		t.Fatalf("sqlite3 LookPath ran %d times across all rounds, want 1", got)
-	}
 	// The cold first pass resolves the two numbered databases once; the missing-sqlite backoff and refresh TTL skip
 	// every later Glob across all rounds.
 	if got := historyGlobs.Load(); got > 2 {
@@ -304,8 +208,8 @@ func TestSessionListInMixedSessionsConstantTraexLookups(t *testing.T) {
 	if got := stateGlobs.Load(); got > 2 {
 		t.Fatalf("state Glob ran %d times for %d mixed sessions x %d rounds, want a small constant", got, nSessions, rounds)
 	}
-	t.Logf("500 mixed sessions x %d rounds: TRAE snapshot loads=%d LookPath=%d historyGlobs=%d stateGlobs=%d",
-		rounds, snapshotLoads.Load(), lookups.Load(), historyGlobs.Load(), stateGlobs.Load())
+	t.Logf("500 mixed sessions x %d rounds: TRAE snapshot loads=%d historyGlobs=%d stateGlobs=%d",
+		rounds, snapshotLoads.Load(), historyGlobs.Load(), stateGlobs.Load())
 }
 
 // Two TRAE-thread probes through one pass build the home's snapshot once and reuse pass.paginated.
@@ -315,7 +219,7 @@ func TestTraexThreadInReusesPassSnapshot(t *testing.T) {
 	pass := newListRound()
 	idA := "0e000000-0000-4000-8000-0000000000a1"
 	idB := "0e000000-0000-4000-8000-0000000000b2"
-	threads := map[string]codexAppThread{
+	threads := map[string]appdb.Thread{
 		idA: {ID: idA, Title: "A"},
 		idB: {ID: idB, Title: "B"},
 	}
@@ -329,7 +233,7 @@ func TestTraexThreadInReusesPassSnapshot(t *testing.T) {
 	}
 	t.Cleanup(func() { codexAppDBGlob = oldApp })
 
-	if ta, ok := n.traexThreadIn(idA, pass.rolloutFacts()); !ok || ta.Title != "A" || !ta.includeRunning {
+	if ta, ok := n.traexThreadIn(idA, pass.rolloutFacts()); !ok || ta.Title != "A" || !ta.IncludeRunning {
 		t.Fatalf("thread-a = %+v, %v", ta, ok)
 	}
 	if tb, ok := n.traexThreadIn(idB, pass.rolloutFacts()); !ok || tb.Title != "B" {

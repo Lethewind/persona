@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "rsi-collect",
   "name": "Trace收集器",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "收集指定群聊的排障轨迹（Trace），包括对话和工具调用。对识别出的密钥等凭据脱敏后，可手动或定时归档，方便复盘。",
   "icon": "assets/icon.png",
   "publisher": "nwverse",
@@ -111,6 +111,13 @@
         "section": "advanced",
         "title": "Bucket uploader",
         "description": "Enter a trusted executable path or a command with {src} for the sanitized folder and {dst} for the bucket directory and bundle key. Keep credentials in the uploader."
+      },
+      "oncall_auto": {
+        "type": "boolean",
+        "default": false,
+        "section": "advanced",
+        "title": "Collect new On-Call rounds",
+        "description": "Check the case store every minute for new On-Call rounds. Manual scheduling disables automatic uploads."
       }
     }
   }

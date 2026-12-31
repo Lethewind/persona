@@ -86,15 +86,15 @@ cat >/dev/null
 
 		const recID = "11111111-2222-4333-8444-555555555555"
 		const roomID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
-		prepRaw, err := n.assistantGuestPrepare(json.RawMessage(fmt.Sprintf(
-			`{"dir":".persona/guest-meeting/%s","claude_md":"# meeting","kind":%q}`, recID, guestMeeting,
+		prepRaw, err := n.guestPaths(nil).Prepare(json.RawMessage(fmt.Sprintf(
+			`{"dir":".persona/guest-meeting/%s","claude_md":"# meeting","kind":%q}`, recID, sessionassistant.GuestMeeting,
 		)))
 		if err != nil {
 			t.Fatalf("assistantGuestPrepare: %v", err)
 		}
 		roomDir := prepRaw.(map[string]any)["cwd"].(string)
 
-		sendCtx := sessionassistant.WithNewID(nodekit.WithGuestSpec(context.Background(), []string{"meeting_lines", "meeting_earlier"}, guestMeeting, nil), roomID)
+		sendCtx := sessionassistant.WithNewID(nodekit.WithGuestSpec(context.Background(), []string{"meeting_lines", "meeting_earlier"}, sessionassistant.GuestMeeting, nil), roomID)
 		gotID, err := n.admitAssistant(sendCtx, assistantMessage{cwd: roomDir, launcher: launcher, text: "Meeting started"})
 		if setupWrapper {
 			if err == nil || !strings.Contains(err.Error(), "probe did not answer") {
@@ -179,7 +179,7 @@ cat >/dev/null
 		t.Cleanup(func() { _ = ln.Close() })
 		t.Setenv("NODE_TEST_LAUNCH", "1")
 
-		prepRaw, err := n.assistantGuestPrepare(json.RawMessage(`{"dir":".persona/guest","claude_md":"# guest"}`))
+		prepRaw, err := n.guestPaths(nil).Prepare(json.RawMessage(`{"dir":".persona/guest","claude_md":"# guest"}`))
 		if err != nil {
 			t.Fatalf("assistantGuestPrepare: %v", err)
 		}
@@ -241,7 +241,7 @@ func TestGuestSocketGuardsAroundLauncherBootstrap(t *testing.T) {
 		Launcher:  "gw",
 		Cwd:       roomDir,
 		Guest:     []string{"meeting_lines"},
-		GuestKind: guestMeeting,
+		GuestKind: sessionassistant.GuestMeeting,
 	})
 	selfProc := &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 	p := testProc(agentexec.ProcessStart{ID: guestID, Agent: "claude", Launcher: "gw", Cwd: roomDir, Cmd: selfProc, Guest: true, PIDStart: assistantPIDStart(selfProc)}, func(p *nodeassistant.Process) { p.WatchedOn(nil, nil, false) })
@@ -350,7 +350,7 @@ func TestGuestSocketGuardsAroundLauncherBootstrap(t *testing.T) {
 	n.mu.Lock()
 	n.processes.Register(guestID, "", pRev)
 	n.mu.Unlock()
-	n.state.RevokeGuest(guestID, guestMeeting, "")
+	n.state.RevokeGuest(guestID, sessionassistant.GuestMeeting, "")
 	revokedOut := dialRaw(fmt.Sprintf(`{"kind":"launcher.env","name":"gw","launch_key":%q}`, key))
 	if revokedOut["error"] != asideScriptRefusal || revokedOut["env"] != nil {
 		t.Fatalf("launcher.env from revoked guest = %v, want %q", revokedOut, asideScriptRefusal)

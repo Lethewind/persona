@@ -3,6 +3,7 @@ package integration_test
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,7 @@ func TestParallelReadonlyPlanPreviewConflictBroadcastAndOwnerOverride(t *testing
 	if card.Plan.Start == nil || len(card.Plan.Start.Overlaps) != 2 {
 		t.Fatalf("initial card overlaps = %+v, want 2", card.Plan.Start)
 	}
+	storedBeforeFailedStart := card.Plan
 	for i, ov := range card.Plan.Start.Overlaps {
 		if ov.TaskIndex != i || ov.Certainty != assistantwire.PlanOverlapCertaintySuspected || ov.TodoID.String() != auditID {
 			t.Fatalf("overlap %d = %+v, want suspected for task %d and %s", i, ov, i, auditID)
@@ -80,6 +82,9 @@ func TestParallelReadonlyPlanPreviewConflictBroadcastAndOwnerOverride(t *testing
 	if err := json.Unmarshal(body, &baselineReview); err != nil {
 		t.Fatal(err)
 	}
+	h.mu.Lock()
+	broadcastBeforeStart := len(h.broadcasts)
+	h.mu.Unlock()
 	code, body = resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/permission-start",
 		map[string]any{"permissions": baselineReview.Permissions})
 	if code != http.StatusConflict || !strings.Contains(string(body), "plan_overlap") {
@@ -95,7 +100,8 @@ func TestParallelReadonlyPlanPreviewConflictBroadcastAndOwnerOverride(t *testing
 	if len(conflict.Conflicts) != 2 || conflict.Plan == nil || conflict.Plan.Start == nil || len(conflict.Plan.Start.Overlaps) != 2 {
 		t.Fatalf("409 body lost conflicts/plan: %s", body)
 	}
-	assertPlanBroadcastOverlaps(t, h, planID, 2)
+	broadcast := assertPlanBroadcastOverlaps(t, h, planID, 2, broadcastBeforeStart)
+	assertPlanBroadcastMatchesStored(t, broadcast, &storedBeforeFailedStart)
 
 	previewBody := map[string]any{"allow_overlap_indices": []int{0, 1}, "skip_indices": []int{}}
 	code, body = resumeHTTPJSON(t, s, http.MethodPost, taskPlansPath+planID+"/permission-preview", previewBody)
@@ -133,19 +139,39 @@ func parallelWritablePlanTask(title, auditID, parentID string) map[string]any {
 	}
 }
 
-func assertPlanBroadcastOverlaps(t *testing.T, h *readonlyFollowupHub, planID string, want int) {
+func assertPlanBroadcastOverlaps(t *testing.T, h *readonlyFollowupHub, planID string, want, since int) *assistant.TaskPlan {
 	t.Helper()
 	h.mu.Lock()
 	broadcasts := append([]assistant.Broadcast(nil), h.broadcasts...)
 	h.mu.Unlock()
-	for _, b := range broadcasts {
+	if since > len(broadcasts) {
+		t.Fatalf("broadcast cursor %d is beyond %d messages", since, len(broadcasts))
+	}
+	for _, b := range broadcasts[since:] {
 		var event assistantwire.TaskPlanEvent[*assistant.TaskPlan]
 		if json.Unmarshal(b.Message, &event) != nil || event.Type != assistantwire.TaskPlanChanged || event.Plan == nil || event.Plan.ID != planID {
 			continue
 		}
 		if event.Plan.Start != nil && len(event.Plan.Start.Overlaps) == want {
-			return
+			return event.Plan
 		}
 	}
-	t.Fatalf("no task_plan broadcast for %s carried %d overlaps (%d broadcasts)", planID, want, len(broadcasts))
+	t.Fatalf("no new task_plan broadcast for %s carried %d overlaps (%d new broadcasts, %d total)", planID, want, len(broadcasts)-since, len(broadcasts))
+	return nil
+}
+
+func assertPlanBroadcastMatchesStored(t *testing.T, broadcast, stored *assistant.TaskPlan) {
+	t.Helper()
+	if broadcast == nil || stored == nil || len(broadcast.Tasks) != len(stored.Tasks) {
+		t.Fatalf("broadcast/stored task count = %+v/%+v", broadcast, stored)
+	}
+	for i := range stored.Tasks {
+		got, want := broadcast.Tasks[i], stored.Tasks[i]
+		if got.Title != want.Title || got.ReservedTodoID != want.ReservedTodoID ||
+			got.Permission != want.Permission || got.PermissionSource != want.PermissionSource ||
+			got.PermissionDeferred != want.PermissionDeferred ||
+			!reflect.DeepEqual(got.PermissionConfirmation, want.PermissionConfirmation) {
+			t.Fatalf("broadcast task %d carries uncommitted Start state: got %+v, stored %+v", i, got, want)
+		}
+	}
 }

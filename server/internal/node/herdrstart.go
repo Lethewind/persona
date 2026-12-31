@@ -45,6 +45,19 @@ func herdrMissingDetail(err, startErr error) string {
 	return herdr.MissingDetail(err, startErr)
 }
 
+// herdrStartBlocked checks a stopped server against the same policy and binary
+// lookup as ensureHerdr. A placement probe must not start or install anything.
+func (n *Node) herdrStartBlocked(ctx context.Context) bool {
+	if n.hstart.AutostartOff() {
+		return true
+	}
+	h, ok := n.hosts.Get(host.Herdr).(*herdrHost)
+	if !ok || h.Client() == nil || n.hinstall.Auto() {
+		return false
+	}
+	return findHerdr(ctx, h.Client().Bin) == "" && ctx.Err() == nil
+}
+
 // ensureHerdr starts herdr when the engine is enabled, the default host has a client and autostart is on.
 func (n *Node) ensureHerdr(ctx context.Context, why string) error {
 	if !n.hostEnabled(proto.EngineHerdr) {

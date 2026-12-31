@@ -44,7 +44,7 @@ func (n *Node) replayWorkerReport(ctx context.Context, raw any) ([]byte, error) 
 	if !allowed {
 		return nil, errors.New("original worker caller cannot be verified")
 	}
-	if session == "" || n.isAssistantSession(session) || n.runtimeAssistant(session) || n.assistantOrigin(session) != "" || n.guestOf(session) != nil {
+	if session == "" || n.isAssistantSession(session) || n.runtimeAssistant(session) || n.assistantOrigin(session) != "" || n.guests(nil).Tools(session) != nil {
 		return nil, errors.New("worker binding is not available")
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)

@@ -19,7 +19,7 @@ import { MANAGER_HEADER, sameManager, shownManager, useKnownDefault } from "../.
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { WORKSPACE_NAMING_VERSION } from "../../lib/workspace-naming";
 import { mainRuntimeDetails, type MainExecution } from "../../lib/main-runtime";
-import { permissionModes } from "../../lib/session-actions";
+import { BYPASS_MODE, permissionModes } from "../../lib/session-actions";
 import { ASSISTANT_PAGES_FEATURE } from "../../lib/extension-ui";
 import { ConfigurationManager } from "./ConfigurationManager";
 import { AgentAutoNaming, supportsAgentAutoNaming, type AgentAutoNamingState } from "./AgentAutoNaming";
@@ -51,6 +51,7 @@ import { TaskAttentionSettingsCard } from "./TaskAttentionSettingsCard";
 import { DirectionNotes, directionNotesDeps } from "./DirectionNotes";
 import { PageBoundary } from "../PageBoundary";
 import { AutonomousConfirmDialog, OrchestrationPolicyRow, type OrchestrationPolicy } from "./OrchestrationPolicyControl";
+import { DefaultPermissionConfirmDialog } from "./DefaultPermissionConfirmDialog";
 import { hasPromptSlim, isPromptSlimLocked, PromptSlimRows, promptSlimOf, type PromptSlimField, type PromptSlimInfo } from "./PromptSlimSwitches";
 import { resolveWorkspaceCleanupRetention, WorkspaceCleanupRetentionRow, type WorkspaceCleanupPolicyPatch } from "./WorkspaceCleanupRetention";
 import { ParkWatchAutoApprove } from "./ParkWatchAutoApprove";
@@ -402,6 +403,8 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
   }, [revealAnchor, info, manager]);
   const [startBusy, setStartBusy] = useState(false);
   const [permissionBusy, setPermissionBusy] = useState(false);
+  const [permissionConfirmOpen, setPermissionConfirmOpen] = useState(false);
+  const pendingPermissionMode = useRef<string>(BYPASS_MODE);
   const [readonlyBusy, setReadonlyBusy] = useState(false);
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
   const [replyWakeBusy, setReplyWakeBusy] = useState(false);
@@ -471,16 +474,30 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
       if (mountedRef.current) setWorkspaceRetentionBusy(false);
     }
   };
-  const setPermission = async (mode: string) => {
+  const savePermissionMode = async (mode: string, confirmFullAccess: boolean) => {
     setPermissionBusy(true);
     try {
-      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: { default_permission_mode: mode } });
+      const payload = confirmFullAccess
+        ? { default_permission_mode: mode, confirm_autonomous: true }
+        : { default_permission_mode: mode };
+      const r = await scopedApi<AssistantState>("/assistant", { method: "PUT", json: payload });
       if (r.manager !== manager || r.default_permission_mode !== mode) throw new Error(t("settings-assistantsettings.default_permissions_unconfirmed"));
       setInfo((i) => i ? { ...i, default_permission_mode: r.default_permission_mode } : i);
+      setPermissionConfirmOpen(false);
     } catch (e) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally { setPermissionBusy(false); }
   };
+  const setPermission = (mode: string) => {
+    if (permissionBusy || info?.manager !== manager) return;
+    if (mode === BYPASS_MODE) {
+      pendingPermissionMode.current = mode;
+      setPermissionConfirmOpen(true);
+      return;
+    }
+    void savePermissionMode(mode, false);
+  };
+  const confirmPermission = () => void savePermissionMode(pendingPermissionMode.current, true);
   const setReadonlyMode = async (mode: "sandbox" | "prompt") => {
     setReadonlyBusy(true);
     try {
@@ -1986,6 +2003,12 @@ function AssistantSettingsForManager({ manager, owner, bare, revealAnchor }: { m
         busy={orchestrationBusy}
         onCancel={() => setAutonomousConfirmOpen(false)}
         onConfirm={() => void confirmAutonomousPolicy()}
+      />
+      <DefaultPermissionConfirmDialog
+        open={permissionConfirmOpen}
+        busy={permissionBusy}
+        onCancel={() => setPermissionConfirmOpen(false)}
+        onConfirm={confirmPermission}
       />
     </>
   );

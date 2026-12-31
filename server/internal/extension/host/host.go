@@ -284,6 +284,9 @@ type Proc struct {
 	holds      int
 	openHTTP   int
 	calls      int // in flight
+
+	pendingCleanup *child // timed out, still owned by this supervisor
+
 	// busy is the session count the current run last reported through host.busy (extension.EventBusy); it holds
 	// until busyUntil (BusyExpiry after that report) and is cleared when the run ends.
 	busy       int64
@@ -336,18 +339,16 @@ func Start(ctx context.Context, spec Spec) *Proc {
 	return p
 }
 
-// Stop stops the plugin and waits for its program to end. Its idle HTTP connections close too: a plugin served from
-// elsewhere outlives the Proc, and its keep-alive connections would stay open for good.
+// Stop waits for shutdown or a teardown timeout. Status reports StateError
+// while the supervisor retains an unfinished run after a timeout.
 func (p *Proc) Stop() {
 	p.cancel()
-	<-p.done
-	if p.client != nil {
-		p.client.CloseIdleConnections()
-	}
+	p.waitStop()
 }
 
-// StopIfGeneration stops the process run gen identifies. It reports false without cancelling a newer or uninitialized
-// run. The generation check and cancellation happen under p.mu, so a supervisor restart cannot slip between them.
+// StopIfGeneration reports false for a stale generation or a teardown timeout.
+// The generation check and cancellation share p.mu so a supervisor restart
+// cannot slip between them.
 func (p *Proc) StopIfGeneration(gen uint64) bool {
 	p.mu.Lock()
 	if gen == 0 || !p.ready || p.sess == nil || p.generation != gen || p.cancel == nil {
@@ -356,11 +357,26 @@ func (p *Proc) StopIfGeneration(gen uint64) bool {
 	}
 	p.cancel()
 	p.mu.Unlock()
-	<-p.done
+	return p.waitStop()
+}
+
+func (p *Proc) waitStop() bool {
 	if p.client != nil {
-		p.client.CloseIdleConnections()
+		defer p.client.CloseIdleConnections()
 	}
-	return true
+	for {
+		p.mu.Lock()
+		pending, change := p.pendingCleanup, p.change
+		p.mu.Unlock()
+		if pending != nil {
+			return false
+		}
+		select {
+		case <-p.done:
+			return true
+		case <-change:
+		}
+	}
 }
 
 type invocationRunKey struct{}
@@ -817,6 +833,10 @@ func (p *Proc) BeginHTTP(ctx context.Context) (end func(), err error) {
 	default:
 	}
 	p.mu.Lock()
+	if p.pendingCleanup != nil {
+		p.mu.Unlock()
+		return nil, p.notRunningErr()
+	}
 	p.openHTTP++
 	p.lastUse = time.Now()
 	ready := p.ready
@@ -903,8 +923,11 @@ func (p *Proc) loop(ctx context.Context) {
 		}
 		start := time.Now()
 		wasUp, err := p.runOnce(ctx, resetBackoff)
-		if (!wasUp || p.spec.attached()) && p.spec.Release != nil {
+		if (!wasUp || p.spec.attached() || p.pendingCleanup != nil) && p.spec.Release != nil {
 			p.spec.Release()
+		}
+		if ch := p.pendingCleanup; ch != nil {
+			p.retainCleanup(ch)
 		}
 		if ctx.Err() != nil {
 			p.set(StateStopped, "")
@@ -1111,6 +1134,14 @@ func (s *sentStdin) Write(b []byte) (int, error) {
 	return s.File.Write(b)
 }
 
+// InterruptWrite only affects this run's pipe. The peer clears the deadline
+// before releasing the writer and closes the stream on any partial frame.
+func (s *sentStdin) InterruptWrite() {
+	if err := s.SetWriteDeadline(time.Now()); err != nil {
+		_ = s.Close()
+	}
+}
+
 // nothingSent reports whether ch's stdin, an RPC program's, was closed with nothing ever written on it.
 func nothingSent(ch *child) bool {
 	s, ok := ch.stdin.(*sentStdin)
@@ -1118,14 +1149,16 @@ func nothingSent(ch *child) bool {
 }
 
 type child struct {
-	cmd    *exec.Cmd
-	stdin  io.Closer
-	stdout io.Closer
-	served chan struct{}
-	conn   net.Conn
-	// exited is closed once the program has ended, with why in waitErr (never, for a plugin elsewhere). Closed, not
-	// sent on: the run and then end both wait for it, and a value taken by the first left end waiting forever (#2277).
-	exited  chan struct{}
+	cmd      *exec.Cmd
+	stdin    io.Closer
+	stdout   io.Closer
+	served   chan struct{}
+	released chan struct{} // after overdue cleanup and socket removal
+	conn     net.Conn
+	// Broadcast completion by closing each channel. The run and teardown
+	// can both observe a single Wait result (#2277).
+	reaped  chan struct{} // Wait returned, even if resource disposal is still running
+	exited  chan struct{} // reaped and disposed
 	waitErr error
 }
 
@@ -1186,13 +1219,28 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 			if s != nil {
 				peer = s.peer
 			}
-			p.end(ch, peer)
+			if !p.end(ch, peer) {
+				p.mu.Lock()
+				p.pendingCleanup = ch
+				p.setLocked(StateError, i18n.T(i18n.En, "extension-status.cleanup_pending"))
+				p.mu.Unlock()
+			}
 		}
 	}()
+	if p.spec.Command != "" {
+		if err := p.waitForPreviousRun(runCtx); err != nil {
+			return false, err
+		}
+	}
 	if p.spec.Check != nil {
 		if err := p.spec.Check(runCtx); err != nil {
 			return false, err
 		}
+	}
+	// A replacement may cancel this attempt before Check can record its
+	// decision. Honor cancellation before spawn asks for credentials.
+	if err := runCtx.Err(); err != nil {
+		return false, err
 	}
 	var out io.Reader
 	var err error
@@ -1296,7 +1344,7 @@ func (p *Proc) runOnce(ctx context.Context, onReset func()) (wasUp bool, _ error
 		select {
 		case <-ctx.Done():
 			return false, nil
-		case <-ch.exited:
+		case <-ch.reaped:
 			return false, classifyChildExit(ch.waitErr)
 		case <-peerDone:
 			if ch.cmd != nil {
@@ -1385,7 +1433,7 @@ func (p *Proc) waitChildExitBriefly(ctx context.Context, ch *child) error {
 	timer := time.NewTimer(PeerExitWait)
 	defer timer.Stop()
 	select {
-	case <-ch.exited:
+	case <-ch.reaped:
 		return classifyChildExit(ch.waitErr)
 	case <-ctx.Done():
 		return nil
@@ -1611,7 +1659,7 @@ func (p *Proc) spawn(ctx context.Context) (*child, io.Reader, error) {
 	cmd.Dir = p.spec.Dir
 	cmd.Env = p.spec.launchEnv(os.Environ(), wrapEnv, sysmon.CgroupMemoryLimit)
 	cmd.SysProcAttr = osproc.GroupAttr() // so stopping it takes its children too
-	ch := &child{cmd: cmd, exited: make(chan struct{})}
+	ch := &child{cmd: cmd, reaped: make(chan struct{}), exited: make(chan struct{})}
 	// The log and RPC pipes are ours, not cmd.StderrPipe/StdinPipe/StdoutPipe: Wait closes those once the program
 	// exits, dropping whatever is still buffered in them (crash logs, final RPC replies/events, or initialize
 	// refusals) and racing with active readers/writers. Ours stay open until read to EOF or closed by end().
@@ -1662,6 +1710,11 @@ func (p *Proc) spawn(ctx context.Context) (*child, io.Reader, error) {
 		return nil, nil, i18n.Err("extension-status.program_start", i18n.Args{"name": p.spec.Name, "err": err.Error()})
 	}
 	started = true
+	if inW != nil {
+		// Run cancellation must interrupt even a background notification or
+		// reply without waiting for the RPC writer or the supervisor loop.
+		context.AfterFunc(ctx, func() { _ = inW.Close() })
+	}
 	if p.spec.OOMScoreAdj > 0 && cmd.Process != nil {
 		if err := applyProcessOOMScoreAdj(cmd.Process.Pid, p.spec.OOMScoreAdj); err != nil {
 			p.note("oom_score_adj %d not applied (degraded): %v", p.spec.OOMScoreAdj, err)
@@ -1670,6 +1723,7 @@ func (p *Proc) spawn(ctx context.Context) (*child, io.Reader, error) {
 	go p.logLines(logs)
 	go func() {
 		ch.waitErr = cmd.Wait()
+		close(ch.reaped)
 		if dispose != nil {
 			dispose()
 		}
@@ -1688,77 +1742,90 @@ func writerOf(ch *child) io.Writer {
 	return io.Discard
 }
 
-// end stops a run: closes stdin (a program exits when the hub goes away), then SIGTERM, then SIGKILL, to its whole
-// process group. A program that does not speak the protocol, or that was sent nothing yet, gets SIGTERM right away.
-func (p *Proc) end(ch *child, peer *rpc.Peer) {
-	if ch.conn != nil {
-		if peer != nil {
-			peer.Close(rpc.ErrClosed)
+// Only overdue runs need a fence across Proc replacements. Key by child so
+// one completion cannot release a different run of the same extension.
+var overdueRuns sync.Map // *child -> extension ID
+
+func (p *Proc) waitForPreviousRun(ctx context.Context) error {
+	var waitErr error
+	overdueRuns.Range(func(key, value any) bool {
+		if value == p.spec.ID {
+			p.set(StateError, i18n.T(i18n.En, "extension-status.cleanup_pending"))
+			select {
+			case <-key.(*child).released:
+				p.set(StateStarting, "")
+			case <-ctx.Done():
+				waitErr = ctx.Err()
+				return false
+			}
 		}
-		_ = ch.conn.Close()
+		return true
+	})
+	return waitErr
+}
+
+// The original supervisor owns the admission hold. Stop can already report
+// failure. Only actual completion permits a new run or socket removal.
+func (p *Proc) retainCleanup(ch *child) {
+	p.note("shutdown timed out, retaining the run until cleanup completes")
+	<-ch.exited
+	if ch.served != nil {
+		<-ch.served
 	}
+	if p.spec.HTTP && p.spec.Socket != "" {
+		p.removeSocket()
+	}
+	overdueRuns.Delete(ch)
+	close(ch.released)
+	p.mu.Lock()
+	p.pendingCleanup = nil
+	p.mu.Unlock()
+}
+
+// end stops the owned group, then gives the waiter and any buffered stdout
+// a final grace period. A timeout transfers the hold to the supervisor.
+func (p *Proc) end(ch *child, peer *rpc.Peer) bool {
 	if ch.cmd == nil || ch.cmd.Process == nil {
 		if peer != nil {
 			peer.Close(rpc.ErrClosed)
 		}
-		return // a plugin elsewhere owns its socket
-	}
-	if p.spec.HTTP && p.spec.Socket != "" {
-		defer p.removeSocket() // once the program is gone: a killed one leaves its socket file behind
+		if ch.conn != nil {
+			_ = ch.conn.Close()
+		}
+		return true
 	}
 	pid := ch.cmd.Process.Pid
-	exited := false
-	select {
-	case <-ch.exited:
-		exited = true
-	default:
-	}
-	if exited {
-		if ch.stdin != nil {
-			_ = ch.stdin.Close()
-		}
-		_ = osproc.StopGroup(pid, false) // its children, if it left any
-		p.drainStdout(ch, peer)
-		return
-	}
-	if peer != nil {
-		peer.Close(rpc.ErrClosed)
-	}
 	if ch.stdin != nil {
 		_ = ch.stdin.Close()
-		// Stopped before anything was sent (before initialize): to the program that close is no stop, so SIGTERM now.
-		if !nothingSent(ch) {
-			timer := time.NewTimer(StopGrace)
-			select {
-			case <-ch.exited:
-				timer.Stop()
-				_ = osproc.StopGroup(pid, false) // its children, if it left any
-				p.drainStdout(ch, peer)
-				return
-			case <-timer.C:
-			}
+	}
+	select {
+	case <-ch.reaped:
+		// Preserve buffered final replies and events on natural exit.
+	default:
+		if peer != nil {
+			peer.Close(rpc.ErrClosed)
+		}
+		if ch.stdin != nil && !nothingSent(ch) {
+			waitForReap(ch)
 		}
 	}
-	_ = osproc.StopGroup(pid, false)
-	timer := time.NewTimer(StopGrace)
-	select {
-	case <-ch.exited:
-		timer.Stop()
-	case <-timer.C:
+	_ = osproc.StopGroup(pid, false) // include any remaining descendants
+	if !waitForReap(ch) {
 		_ = osproc.StopGroup(pid, true)
-		<-ch.exited
 	}
-	p.drainStdout(ch, peer)
+	return p.finishCleanup(ch, peer)
 }
 
-// drainStdout lets peer.Serve finish reading any replies or events already buffered in the exited child's stdout pipe
-// before closing the peer or forcing the read end shut if a descendant kept the write end open.
-func (p *Proc) drainStdout(ch *child, peer *rpc.Peer) {
-	if ch.served != nil {
-		timer := time.NewTimer(StopGrace)
-		defer timer.Stop()
+func (p *Proc) finishCleanup(ch *child, peer *rpc.Peer) bool {
+	timer := time.NewTimer(StopGrace)
+	defer timer.Stop()
+	exited, served := ch.exited, ch.served
+	for exited != nil || served != nil {
 		select {
-		case <-ch.served:
+		case <-exited:
+			exited = nil
+		case <-served:
+			served = nil
 		case <-timer.C:
 			if ch.stdout != nil {
 				_ = ch.stdout.Close()
@@ -1766,13 +1833,31 @@ func (p *Proc) drainStdout(ch *child, peer *rpc.Peer) {
 			if peer != nil {
 				peer.Close(rpc.ErrClosed)
 			}
-			<-ch.served
+			ch.released = make(chan struct{})
+			overdueRuns.Store(ch, p.spec.ID)
+			return false
 		}
-	} else if ch.stdout != nil {
+	}
+	if ch.stdout != nil && ch.served == nil {
 		_ = ch.stdout.Close()
 	}
 	if peer != nil {
 		peer.Close(rpc.ErrClosed)
+	}
+	if p.spec.HTTP && p.spec.Socket != "" {
+		p.removeSocket()
+	}
+	return true
+}
+
+func waitForReap(ch *child) bool {
+	timer := time.NewTimer(StopGrace)
+	defer timer.Stop()
+	select {
+	case <-ch.reaped:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 

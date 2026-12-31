@@ -1123,7 +1123,8 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		return rh.a2aMCPToken(h, params)
 	case "runtime.visitor_run":
 		if n := rh.current(); n != nil {
-			return n.visitorRun(ctx, params)
+			bin, visitor, loaded := n.visitorCommandSource(ctx)
+			return nodekit.VisitorRun(params, bin, loaded, visitor)
 		}
 		return nil, &rpc.Error{Message: "no hub connected", Code: "node_gone"}
 	case "session.attest_origin":

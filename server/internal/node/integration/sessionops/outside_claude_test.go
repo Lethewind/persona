@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/peer"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -25,6 +26,7 @@ const outsideID = "0d000000-0000-4000-8000-00000000000a"
 type claudeInbox struct {
 	path, transcript string
 	consume          bool
+	bypasses         bool // it does not ask, and holds a message from one that does, or does not say
 
 	mu   sync.Mutex
 	read []string // each message's priority and content
@@ -73,6 +75,16 @@ func (in *claudeInbox) serve(t *testing.T, c net.Conn) {
 		in.mu.Lock()
 		in.read = append(in.read, m.Priority+" "+m.Message.Content)
 		in.mu.Unlock()
+		if in.bypasses && !strings.Contains(m.Message.Content, `from-mode="bypass"`) {
+			name := ""
+			if sender := peer.EnvelopeRe.FindStringSubmatch(m.Message.Content); sender != nil {
+				name = sender[4]
+			}
+			in.write(t, map[string]any{"type": "system", "subtype": "informational", "level": "warning", "timestamp": time.Now().UTC().Format(time.RFC3339Nano),
+				"content": "Held peer message — from an unidentified session [verified pid 1] (peer claims name: " + name +
+					"); preview: «…» — not delivered to Claude (1 held). Review it below."})
+			continue
+		}
 		in.write(t, map[string]any{"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-01T09:00:10Z", "content": m.Message.Content})
 		if in.consume {
 			in.write(t, map[string]any{"type": "queue-operation", "operation": "dequeue", "timestamp": "2026-12-01T09:00:11Z"})

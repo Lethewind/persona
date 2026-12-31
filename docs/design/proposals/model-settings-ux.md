@@ -16,7 +16,7 @@ Everyday Persona users (`Assistant`, `docs/SUPER_RULES.md` rules 0 and 4) who wa
 1. **Four-layer implicit inheritance with opaque "Default" labels**:
    A call's effective model and thinking effort pass through `Model Profile` → `Category` → `Child purpose / Preset` → `Launcher / Local CLI config file` → `CLI / Model native default`. Empty fields render only `"Default"` or `"Follow default"` without naming the resolved model, resolved effort, or configuration source.
 2. **Silent ignoring of invalid local Codex defaults**:
-   `server/internal/node/codexconfig.go` exposes Codex's `model` key as an unvalidated free-text `string`. Writing a display name such as `"GPT-6.2 Sol"` into `~/.codex/config.toml` succeeds, while `server/internal/node/codex_models_cache_shim.go` silently drops values that fail `proto.ValidModelID`. Empty-model automatic conversations and scheduled tasks then invoke Codex without `-m`, failing inside Codex CLI instead of preventing or surfacing the broken config.
+   `server/internal/node/agentexec/codex/codexhome/settings.go` exposes Codex's `model` key as an unvalidated free-text `string`. Writing a display name such as `"GPT-6.2 Sol"` into `~/.codex/config.toml` succeeds, while `server/internal/node/codex_models_cache_shim.go` silently drops values that fail `proto.ValidModelID`. Empty-model automatic conversations and scheduled tasks then invoke Codex without `-m`, failing inside Codex CLI instead of preventing or surfacing the broken config.
 3. **Free-text model fields in mobile and API settings**:
    `apple/Persona/Views/Settings/ModelProfilesViews.swift`, `apple/Persona/Views/Settings/ModelConfigurationView.swift`, `android/feature/settings/src/main/kotlin/persona/feature/settings/ModelProfilesScreen.kt`, and `android/feature/settings/src/main/kotlin/persona/feature/settings/ModelConfigurationScreen.kt` still expose raw text fields for profile purpose bindings, Agent presets, and Direct API purposes instead of searchable model pickers.
 4. **Terminology overlap and dual-step scheme editing**:
@@ -28,7 +28,7 @@ Everyday Persona users (`Assistant`, `docs/SUPER_RULES.md` rules 0 and 4) who wa
 
 ### P0 (#18753): Codex config hardening & validated pickers everywhere
 
-- **Node (`server/internal/node/codexconfig.go`, `server/internal/node/codex_models_cache_shim.go`)**:
+- **Node (`server/internal/node/agentexec/codex/codexhome/settings.go`, `server/internal/node/codex_models_cache_shim.go`)**:
   - Populate Codex `model` dropdown options dynamically from `readCodexHomeModels` (slugs from `models_cache.json` / `config.toml`), mirroring `server/internal/node/agyompconfig.go`.
   - When `config.toml` already holds a `model` failing `proto.ValidModelID`, preserve the file untouched on read, set `IgnoredValue` and an actionable `Detail` warning (suggesting a matching catalog slug when one matches the normalized display name), and reject invalid `setCodexSetting("model", ...)` writes with the same slug suggestion.
   - Guard empty-model Codex launches (`server/internal/node/assistant_codex_thread.go`, `server/internal/node/codex_start.go`) before starting the CLI so broken local defaults fail fast with an actionable remediation message.

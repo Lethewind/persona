@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
@@ -243,7 +244,7 @@ func TestInboxHandoffCardIncludesMentions(t *testing.T) {
 		t.Fatalf("handoff suggest: %v", err)
 	}
 
-	var card handoffCard
+	var card assist.HandoffCard
 	found := false
 	items, err := h.Service.feedItems(context.Background(), "main", time.Time{})
 	if err != nil {

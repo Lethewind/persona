@@ -15,7 +15,8 @@ import (
 
 // plugin is a plugin runtime's process as its hello describes it. Connecting it again is the same process reconnecting.
 type plugin struct {
-	id     string          // the runtime id, and the agent its sessions run
+	id     string // the runtime id, and the agent its sessions run unless agent names another
+	agent  string
 	caps   map[string]bool // what the hello declares: "start", "send", "interrupt", "close", …
 	many   bool            // names no process in its hello: several of them may be connected at once
 	answer func(c *pluginConn, method string, params json.RawMessage) (any, error)
@@ -78,7 +79,7 @@ func (c *pluginConn) hello(p plugin) {
 	caps := map[string]bool{"driver_spi": true}
 	maps.Copy(caps, p.caps)
 	hello := map[string]any{
-		"runtime": p.id, "agent": p.id, "name": p.id, "launcher": p.id, "version": "test", "caps": caps,
+		"runtime": p.id, "agent": cmp.Or(p.agent, p.id), "name": p.id, "launcher": p.id, "version": "test", "caps": caps,
 		"driver": proto.DriverDescriptorWire{Version: 1, DisplayName: p.id, RuntimeID: proto.DriverRuntimeID(p.id)},
 	}
 	if !p.many {

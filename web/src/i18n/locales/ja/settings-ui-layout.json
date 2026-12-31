@@ -878,8 +878,6 @@
   "item_tasks_board_find_desc": "タスクボード上の項目をキーワードで絞り込みます。",
   "item_tasks_direction_okr": "方向 OKR と貢献分析ボード",
   "item_tasks_direction_okr_desc": "方向の概要に目標進捗、トレンドグラフ、3状態の貢献内訳、担当リードの提案を表示します。",
-  "item_tasks_direction_okr_collection": "OKR 手動計測アクション",
-  "item_tasks_direction_okr_collection_desc": "収集状態と、その方向専用スケジュールへ最新の計測を依頼するボタンを表示します。",
   "item_tasks_delete": "タスクを削除",
   "item_tasks_delete_desc": "確認のうえこのタスクを完全に削除します。",
   "item_tasks_done_check": "完了チェック",

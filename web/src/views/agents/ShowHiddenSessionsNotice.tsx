@@ -22,7 +22,7 @@ export function ShowHiddenSessionsNotice({ onHide }: ShowHiddenSessionsNoticePro
       {sidebarAgentsPlacement.showHiddenSessions && (
         <div
           data-testid="show-hidden-sessions-notice"
-          className="mt-1 flex items-center gap-1.5 rounded-[8px] bg-inset/70 px-2 py-1 text-xs text-ink-2"
+          className="mt-1 flex items-center gap-1.5 rounded-control bg-inset/70 px-2 py-1 text-xs text-ink-2"
         >
           <Icon name="eye" size={11} stroke={2} className="shrink-0 text-ink-3" />
           <span className="min-w-0 flex-1 truncate">{t("sidebar.showing_hidden_sessions")}</span>

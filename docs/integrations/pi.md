@@ -321,7 +321,7 @@ A failed prepare releases no input. Descendants cannot reply as the DM.
 
 A request from a command in a visitor's session is that session's, whatever
 session it names. The node tells it by the command's process and its parents
-(`visitorIn` in `server/internal/node/assistant_guest.go`,
+(`visitorIn` in `server/internal/node/guest_peers.go`,
 `nodekit/visitor_origin.go`), on its own socket and for a runtime started there.
 A terminal's Pi runs one session. pi-web runs many in one process, so a command
 there cannot be told apart: while pi-web lists a visitor's session, a command

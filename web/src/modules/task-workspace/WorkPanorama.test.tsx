@@ -49,6 +49,7 @@ const load = vi.mocked(fetchTodoJourney);
 const show = (extra: Partial<ComponentProps<typeof WorkPanorama>> = {}) => act(async () => root.render(<WorkPanorama {...props} {...extra} />));
 const rows = () => host.querySelectorAll<HTMLButtonElement>('[data-testid="tw-story-row"]');
 beforeEach(() => {
+  props.onSelectTask.mockClear();
   host = document.createElement("div");
   root = createRoot(host);
   load.mockReset().mockImplementation(async id => story(id));
@@ -155,4 +156,54 @@ it("requires a visible toolbar placement even for a remembered panorama", async 
     view.mockRestore();
     localStorage.removeItem(key);
   }
+});
+
+it.each([2, 3, 4])("maps %i choices and their outcomes without repeating the same ask as progress", async count => {
+  const sample = story("parent");
+  const options = Array.from({ length: count }, (_, i) => ({ label: "Route " + i, leads_to: i ? "Outcome " + i : "" }));
+  sample.story!.pending_decision = { ask_id: "pending", asked_at: now, evidence: [],
+    ask: { asked_at: now, verdict: "Decide", question: "Which route?", options } };
+  sample.story!.latest_change = { event_id: "pending", at: now, code: "decision_asked", verification: "recorded", evidence: [],
+    params: { question: "Which route?", reason: "only_owner_knows" } };
+  sample.story!.latest_report!.text = "The new connection still needs to be checked at the station.".repeat(12);
+  load.mockResolvedValueOnce(sample);
+  await show();
+  const map = host.querySelector('[data-testid="tw-story-map"]')!;
+  expect(map.querySelectorAll("svg path").length).toBeGreaterThan(0);
+  const paths = map.querySelectorAll("[data-map-branch]");
+  expect(paths).toHaveLength(count);
+  expect(paths[0].textContent).toContain(t("task-workspace.story_unknown"));
+  expect(paths[count - 1].textContent).toContain("Outcome " + (count - 1));
+  expect(map.textContent?.match(/Which route\?/g)).toHaveLength(1);
+  expect(map.textContent).not.toContain("only_owner_knows");
+  const expand = map.querySelector<HTMLButtonElement>('[data-map-node="progress"] button')!;
+  expect(expand.getAttribute("aria-expanded")).toBe("false");
+  const bodyId = expand.getAttribute("aria-controls");
+  expect(bodyId).toBeTruthy();
+  const body = [...map.querySelectorAll("p")].find(node => node.id === bodyId);
+  expect(body).not.toBeUndefined();
+  expect(expand.textContent).toContain(t("ui-disclosure.full_text"));
+  expect(expand.textContent).not.toContain("The new connection");
+  await act(async () => expand.click());
+  expect(expand.getAttribute("aria-expanded")).toBe("true");
+  expect(expand.textContent).toContain(t("ui-disclosure.show_less"));
+  expect(body!.textContent).toContain(sample.story!.latest_report!.text);
+  expect(props.onSelectTask).not.toHaveBeenCalled();
+});
+
+it("still draws the task map without criteria, dependencies or a decision", async () => {
+  const sample = story("parent");
+  delete sample.story!.origin;
+  delete sample.story!.goal;
+  delete sample.story!.latest_report;
+  delete sample.story!.latest_verified_change;
+  load.mockResolvedValueOnce(sample);
+  await show();
+  const map = host.querySelector('[data-testid="tw-story-map"]')!;
+  expect(map.querySelectorAll("[data-map-node]")).toHaveLength(4);
+  expect(map.querySelector("svg[viewBox='0 0 400 32']")).not.toBeNull();
+  expect(map.querySelectorAll("[data-map-branch]")).toHaveLength(0);
+  expect(map.textContent).toContain(t("task-workspace.story_no_goal"));
+  expect(map.textContent).toContain(t("task-workspace.story_no_change"));
+  expect(map.textContent).toContain(t("task-workspace.story_monitor"));
 });

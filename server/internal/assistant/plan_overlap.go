@@ -298,7 +298,7 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 	if task.Brief != nil {
 		req = task.Brief.Request
 	}
-	var suspected *planOverlapMatch
+	priority := dispatchmatch.NewOverlapCandidatePriority()
 	distinct := distinctReasonMap(task)
 	var explicitID string
 	explicitCount := 0
@@ -315,41 +315,32 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 			}
 		}
 	}
-	for _, todo := range candidates {
+	for candidateIndex, todo := range candidates {
 		if excludePlanID != "" && todo.PlanID == excludePlanID {
 			continue
 		}
 		covered := dispatchmatch.Covered(todo.ID, distinct)
-
-		// 4. Same originating user message (conversation, message_id): only exact title matches
-		// overlap deterministically so splitting one user request into distinct subtasks does not
-		// trigger suspected overlap or require distinct_from declarations.
+		// 4. Same originating message: exact title matches overlap deterministically, so splitting one
+		// request into distinct subtasks needs no suspected-overlap or distinct_from declaration.
 		sameReq := false
 		if req != nil && req.Conversation != "" && req.MessageID != "" && todo.DoneAt == nil {
 			if brief, ok := s.tbriefs.OfTodo(s, todo.ID); ok && brief.Request != nil {
 				sameReq = brief.Request.Conversation == req.Conversation && brief.Request.MessageID == req.MessageID
 			}
 		}
-		if covered && explicitCount == 1 && todo.ID == explicitID {
+		sameTitle := dispatchmatch.SameTitle(task.Title, todo.Title)
+		if covered && ((explicitCount == 1 && todo.ID == explicitID) || sameReq && sameTitle) {
 			if s.readonlyOverlapBlocked(ctx, taskIndex, task, todo, distinct, excludePlanID != "", true) {
-				return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintySuspected, false, todo)
+				priority.Add(candidateIndex, wireids.TodoID(todo.ID), true)
 			}
 			continue
 		}
-		sameTitle := dispatchmatch.SameTitle(task.Title, todo.Title)
 		if sameReq && sameTitle {
-			if covered {
-				if s.readonlyOverlapBlocked(ctx, taskIndex, task, todo, distinct, excludePlanID != "", true) {
-					return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintySuspected, false, todo)
-				}
-				continue
-			}
 			if task.Readonly || !s.taskStage(ctx, todo.ID).Readonly {
-				return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, false, todo)
+				priority.Confirm(candidateIndex)
+				break
 			}
-			if suspected == nil {
-				suspected = s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintySuspected, false, todo)
-			}
+			priority.Add(candidateIndex, wireids.TodoID(todo.ID), false)
 			continue
 		}
 
@@ -364,24 +355,33 @@ func (s *Service) deterministicTaskOverlap(ctx context.Context, self, excludePla
 				continue
 			}
 			if !covered && dispatchmatch.SameOriginOrDirection(self, task.DirectionID, todo.Origin, todo.DirectionID) && s.effectiveScopeMatches(ctx, self, task, todo) && (task.Readonly || !s.taskStage(ctx, todo.ID).Readonly) {
-				return s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintyConfirmed, false, todo)
+				priority.Confirm(candidateIndex)
+				break
 			}
 		} else if time.Since(*todo.DoneAt) > dispatchRecentClose || !s.reusableDispatchAgent(ctx, todo) {
 			continue
 		}
 		if covered {
-			// A bare distinct_from separates ordinary duplicate work, but it cannot clear an open read-only scope
-			// mismatch. Keep this active/reusable title match visible for the same explicit Start override.
+			// A bare distinct_from cannot clear an open read-only scope mismatch; keep this title match
+			// visible for the same explicit Start override.
 			if s.readonlyOverlapBlocked(ctx, taskIndex, task, todo, distinct, excludePlanID != "", true) {
-				suspected = s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintySuspected, false, todo)
+				priority.Add(candidateIndex, wireids.TodoID(todo.ID), true)
 			}
 			continue
 		}
-		if suspected == nil {
-			suspected = s.makeOverlapMatch(ctx, taskIndex, assistantwire.PlanOverlapCertaintySuspected, false, todo)
-		}
+		priority.Add(candidateIndex, wireids.TodoID(todo.ID), covered)
 	}
-	return suspected
+	candidateIndex, confirmed, ok := priority.Winner()
+	if !ok {
+		return nil
+	}
+	certainty := assistantwire.PlanOverlapCertaintyConfirmed
+	if !confirmed {
+		certainty = assistantwire.PlanOverlapCertaintySuspected
+	}
+	match := s.makeOverlapMatch(ctx, taskIndex, certainty, false, candidates[candidateIndex])
+	match.extraTodos = priority.AdditionalIDs()
+	return match
 }
 
 // planOverlaps computes per-task overlaps for an open plan using strictly O(N) in-memory deterministic checks merged
@@ -814,7 +814,7 @@ func (s *Service) resolvePlanStartOverlaps(ctx context.Context, p *TaskPlan, fro
 			}
 		}
 		if overlapChanged && !planPublished {
-			s.publishTaskPlan(ctx, p)
+			s.tasks.planBook.Republish(ctx, s.store(), p.ID, func(row db.TaskPlanRow) { s.publishTaskPlan(ctx, planFromRow(row)) })
 		}
 		return false, nil, planInvalid{&planOverlapConflictsError{
 			plan:      s.planWithSpace(ctx, p),

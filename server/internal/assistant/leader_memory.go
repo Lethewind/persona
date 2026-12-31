@@ -3,11 +3,10 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"fmt"
 	"slices"
-	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/entrysources"
 	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
@@ -144,42 +143,8 @@ func (s *Service) leaderKBMemorySection(ctx context.Context, machine, session st
 	return renderLeaderProjectSection(answerLanguage(s.hello(ctx).Locale), projectName, entries, prompts.RenderLeaderKBMemory)
 }
 
-func formatLedgerUserDecision(e proto.AssistantEntry) string {
-	text := oneLine(prompts.ContextBody(e.Text))
-	quote := oneLine(prompts.ContextBody(e.Quote))
-	switch {
-	case text == "" && quote == "":
-		return ""
-	case quote == "":
-		return text
-	case text == "" || text == quote || strings.Contains(text, quote):
-		if text != "" {
-			return text
-		}
-		return quote
-	default:
-		return fmt.Sprintf("%s (quote: %q)", text, quote)
-	}
-}
-
-func entryTagValue(tags []string, prefix string) string {
-	for _, tag := range tags {
-		if v, ok := strings.CutPrefix(strings.TrimSpace(tag), prefix); ok {
-			if v = strings.TrimSpace(v); v != "" {
-				return v
-			}
-		}
-	}
-	return ""
-}
-
-func entryTodoID(e proto.AssistantEntry) string {
-	return entryTagValue(e.Tag, entryTagTodoPrefix)
-}
-
-func entryDirectionID(e proto.AssistantEntry) string {
-	return entryTagValue(e.Tag, entryTagDirectionPrefix)
-}
+func entryTodoID(e proto.AssistantEntry) string      { return entrysources.DecisionTodo(e) }
+func entryDirectionID(e proto.AssistantEntry) string { return entrysources.DecisionDirection(e) }
 
 // scopedLedgerUserDecisions reads active, non-expired user decisions from the unified ledger visible to session.
 // Both main and leader snapshots age out non-standing decisions (livesnapshot.RecentDecision), and
@@ -189,15 +154,23 @@ func entryDirectionID(e proto.AssistantEntry) string {
 // and decisions sourced from or relayed via session are kept. Results are returned newest first within maxBytes and
 // leaderDecisionsMaxCount.
 func (s *Service) scopedLedgerUserDecisions(ctx context.Context, machine, session string, main bool, projectSlug string, maxBytes int) []prompts.RecoveryEntry {
-	if maxBytes <= 0 || machine == "" || machine != s.settings(ctx).MachineID {
+	if maxBytes <= 0 {
 		return nil
 	}
+	return formatLedgerDecisions(s.visibleLedgerUserDecisions(ctx, machine, session, main, projectSlug).Entries, maxBytes)
+}
+
+// Keep the original scope and source until the consumer has narrowed the selection.
+func (s *Service) visibleLedgerUserDecisions(ctx context.Context, machine, session string, main bool, projectSlug string) assembled {
+	if machine == "" || machine != s.settings(ctx).MachineID {
+		return assembled{}
+	}
 	if s.isGuest(ctx, machine, session) {
-		return nil
+		return assembled{}
 	}
 	raw, err := s.memoryEntriesFor(ctx, proto.AssistantEntriesParams{Type: "decision", By: "user"}, true)
 	if err != nil || len(raw) == 0 {
-		return nil
+		return assembled{}
 	}
 	now := time.Now().UTC()
 	todosLoaded := false
@@ -251,43 +224,13 @@ func (s *Service) scopedLedgerUserDecisions(ctx context.Context, machine, sessio
 		}
 	}
 	if len(scoped) == 0 {
-		return nil
+		return assembled{}
 	}
-	visible := s.recallMemory(ctx, session, scoped).Entries
-	if len(visible) == 0 {
-		return nil
-	}
-	left := maxBytes
-	seen := map[string]bool{}
-	var out []prompts.RecoveryEntry
-	for i := len(visible) - 1; i >= 0; i-- {
-		e := visible[i]
-		line := formatLedgerUserDecision(e)
-		if line == "" {
-			continue
-		}
-		norm := normalizeMemoryLine(line)
-		if seen[norm] {
-			continue
-		}
-		if len(line) > left {
-			continue
-		}
-		seen[norm] = true
-		left -= len(line)
-		src := fmt.Sprintf("entry/%s trust=%s", e.ID, e.Trust)
-		if e.Source.Session != "" {
-			src += " " + e.Source.Machine + "/" + e.Source.Session
-		}
-		if !e.At.IsZero() {
-			src += " at=" + e.At.UTC().Format(time.RFC3339)
-		}
-		out = append(out, prompts.RecoveryEntry{Source: src, Text: line})
-		if left == 0 || len(out) >= leaderDecisionsMaxCount {
-			break
-		}
-	}
-	return out
+	return s.recallMemory(ctx, session, scoped)
+}
+
+func formatLedgerDecisions(visible []proto.AssistantEntry, maxBytes int) []prompts.RecoveryEntry {
+	return entrysources.DecisionEntries(visible, maxBytes, leaderDecisionsMaxCount, normalizeMemoryLine)
 }
 
 func (s *Service) leaderDecisionsSection(ctx context.Context, machine, session string) string {

@@ -31,8 +31,8 @@ func NewSessions(execution *sessionexec.Directory) Sessions {
 	return Sessions{execution: execution}
 }
 
-// Execution is the shared directory. A zero-value Sessions (a switchShare
-// literal that never went through NewSessions) builds a standalone one once.
+// Execution is the shared directory. A zero-value Sessions, one that never
+// went through NewSessions, builds a standalone one once.
 func (s *Sessions) Execution() *sessionexec.Directory {
 	s.execOnce.Do(func() {
 		if s.execution == nil {

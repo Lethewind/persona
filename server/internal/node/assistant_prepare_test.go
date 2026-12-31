@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	assistantguest "github.com/nwverse/persona/server/internal/node/assistant/guest"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
@@ -255,7 +256,7 @@ func TestSkillsListPreparedDirectoryFallback(t *testing.T) {
 			}
 			params := map[string]any{}
 			if tc.cwd != "" {
-				params["cwd"] = n.assistantDirOf(tc.cwd)
+				params["cwd"] = assistantguest.AssistantDirOf(n.dir, n.home, tc.cwd)
 			}
 			raw, _ := json.Marshal(params)
 			out, err := n.handle(context.Background(), "skills.list", raw)

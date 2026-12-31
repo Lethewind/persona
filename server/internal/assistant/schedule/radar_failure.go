@@ -40,7 +40,7 @@ func UnresolvedFailures(tasks []Task, runs []ScheduleRun, since time.Time) []Rad
 		byID[task.ID] = task
 	}
 	groups := make(map[string]RadarFailure)
-	for _, run := range missedRuns(runs, since) {
+	for _, run := range missedRuns(runs, since, moduleOwnerTaskIDs(tasks)) {
 		if run.NotReady || run.Ended {
 			continue
 		}

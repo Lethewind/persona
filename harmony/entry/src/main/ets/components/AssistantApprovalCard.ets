@@ -39,7 +39,15 @@ import {
   AssistantReceiptCriterion
 } from '../models/AssistantReceipt';
 import { fastTextHash } from '../core/StreamMarkdown';
+import type { ProgressAgentMeta, ProgressMachineInfo } from '../core/ProgressAgentMeta';
+import { firstValidIsoTimestamp, resolveProgressAgentMeta } from '../core/ProgressAgentMeta';
 import { DispatchBindingLine, dispatchSession, dispatchTodo } from './AssistantPlanCard';
+import {
+  HandoffAgentAvatar,
+  HandoffAgentMetaStrip,
+  lookupProgressMachine,
+  progressActivityTimeStrings
+} from './HandoffAgentVisuals';
 import { decisionHashFor } from './AssistantTrayPanel';
 import type { CarryoverTaskSummary } from '../core/PinnedProgressModel';
 
@@ -354,6 +362,7 @@ export interface DirectStartPresentation {
   readonly state: string;
   readonly status: string;
   readonly destination?: ResourceRow;
+  readonly meta?: ProgressAgentMeta;
 }
 
 /**
@@ -448,36 +457,91 @@ export function directStartPresentation(model: ClientModel, feed: AssistantFeedM
   const state = card ? Wire.text(card, 'state') : '';
   const status = state && state !== 'not_started' && state !== 'unknown' ? feedStateLabel(state)
     : link ? '' : tr('activity_starting');
+  const sessionData = session ? session.readData() : undefined;
+  const body = Wire.object(item, 'body');
+  const plannedMachine = Wire.text(body, 'machine') || Wire.text(body, 'machine_id');
+  const fallbackAt = (session || link)
+    ? firstValidIsoTimestamp([
+        Wire.text(todo, 'done_at'),
+        Wire.text(todo, 'updated_at'),
+        Wire.text(item, 'at')
+      ])
+    : '';
+  const meta = resolveProgressAgentMeta({
+    session: sessionData,
+    sessionMachineId: session?.machine || '',
+    sessionState: session?.state || '',
+    link,
+    binding: receipt.binding,
+    plannedMachineId: plannedMachine,
+    rolesEnabled: model.collaborationRolesEnabled === true,
+    catalog: model.collaborationRoleCatalog ?? null,
+    machineLookup: (id: string): ProgressMachineInfo | undefined => lookupProgressMachine(model, id),
+    fallbackAt,
+    hasAgent: Boolean(session || link),
+    nowMs: Date.now(),
+    compactTime: nativeEnvironment.isCompactSlab,
+    statusHint: state || (link ? '' : 'starting'),
+    timeStrings: progressActivityTimeStrings()
+  });
   return {
     title: Wire.text(todo, 'title') || tr('assistant_feed_task'),
     binding, state, status,
-    destination: session || feed.openTodo(todoId)
+    destination: session || feed.openTodo(todoId),
+    meta
   };
+}
+
+function directStartStatusColor(state: string): ResourceColor {
+  if (state === 'failed' || state === 'error' || state === 'interrupted') return Colors.danger;
+  if (state === 'needs_you') return Colors.needs;
+  if (state === 'done' || state === 'accepted') return Colors.positive;
+  return Colors.secondary;
 }
 
 @Builder
 export function directStartCard(receipt: () => DirectStartPresentation | undefined, environment: NativeEnvironment) {
-  Row({ space: Tokens.spaceS }) {
-    SymbolGlyph(Symbols.agent)
-      .fontSize(Tokens.symbolFont).fontColor([Colors.secondary]).accessibilityLevel('no')
-    Column({ space: Tokens.fine }) {
+  Row({ space: Tokens.spaceM }) {
+    if (receipt()?.meta && receipt()!.meta!.showAvatar) {
+      HandoffAgentAvatar({ meta: receipt()!.meta!, surface: Colors.surface })
+    } else {
+      Stack({ alignContent: Alignment.Center }) {
+        SymbolGlyph(Symbols.agent)
+          .fontSize('15vp').fontColor([Colors.secondary]).accessibilityLevel('no')
+      }.width(28).height(28).flexShrink(0)
+    }
+    Column({ space: 2 }) {
       Text(receipt()?.title || '')
         .fontSize(Tokens.typeSize('cardTitle', environment.isCompactSlab))
         .minFontScale(Tokens.typeMinScale('cardTitle'))
         .maxFontScale(Tokens.typeMaxScale('cardTitle'))
-        .fontWeight(FontWeight.Medium).fontColor(Colors.ink).width('100%')
-      if (receipt()?.binding) {
+        .fontWeight(FontWeight.Medium).fontColor(Colors.ink)
+        .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
+      if (receipt()?.meta && (receipt()!.meta!.bindingChip || receipt()!.meta!.deviceName || receipt()!.meta!.timeText)) {
+        HandoffAgentMetaStrip({ meta: receipt()!.meta!, compact: environment.isCompactSlab })
+      } else if (receipt()?.binding) {
         DispatchBindingLine({ binding: receipt()!.binding, compact: environment.isCompactSlab })
       }
-      if (receipt()?.status) Text(receipt()!.status)
-        .fontSize(Tokens.typeSize('caption', environment.isCompactSlab))
-        .minFontScale(Tokens.typeMinScale('caption'))
-        .maxFontScale(Tokens.typeMaxScale('caption'))
-        .fontColor(receipt()?.state === 'failed' ? Colors.danger : Colors.secondary).width('100%')
     }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-    if (receipt()?.destination) SymbolGlyph(Symbols.expand)
-      .fontSize(Tokens.cappedFontVp('secondary', environment.fontScale, environment.isCompactSlab))
-      .fontColor([Colors.secondary]).accessibilityLevel('no')
+    if (receipt()?.status || receipt()?.destination) {
+      Row({ space: Tokens.spaceXs }) {
+        if (receipt()?.status) {
+          Text(receipt()!.status)
+            .fontSize(Tokens.typeSize('caption', environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontWeight(receipt()?.state === 'failed' || receipt()?.state === 'needs_you' ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(directStartStatusColor(receipt()?.state || ''))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+        }
+        if (receipt()?.destination) {
+          SymbolGlyph(receipt()?.state === 'done' ? Symbols.check : Symbols.expand)
+            .fontSize('12vp')
+            .fontColor([receipt()?.state === 'done' ? Colors.positive : Colors.secondary])
+            .width(Tokens.spaceL).flexShrink(0).accessibilityLevel('no')
+        }
+      }.alignItems(VerticalAlign.Center).constraintSize({ maxWidth: '38%' }).flexShrink(0)
+    }
   }.width('100%').padding(Tokens.inset).alignItems(VerticalAlign.Center)
 }
 

@@ -519,12 +519,14 @@ nativeLog(child=this.proc){const file=this.nativeLogs.get(child)?.file;try{retur
         error.coldStartAuth=true;
         throw error;
       }
-      const wokeEarly=await waitColdAuthDelay(Math.min(this.nativeColdAuthBackoffMs[attempt],remaining),signal,this.startAbort.signal,authReadyWoke?null:authReady);
+      const delayMs=Math.min(this.nativeColdAuthBackoffMs[attempt],remaining);
+      const cappedByDeadline=this.nativeColdAuthBackoffMs[attempt]>=remaining;
+      const wokeEarly=await waitColdAuthDelay(delayMs,signal,this.startAbort.signal,authReadyWoke?null:authReady);
       if(wokeEarly)authReadyWoke=true;
       if(this.closed)throw this.closeError||stoppedError();
       if(child!==this.proc)throw new Error("Antigravity process changed during the conversation operation");
       if(opts?.expectedProc&&!this.ready)throw abortError();
-      if(Date.now()>=coldAuthDeadline){
+      if((cappedByDeadline&&!wokeEarly)||Date.now()>=coldAuthDeadline){
         error.coldStartAuth=true;
         throw error;
       }

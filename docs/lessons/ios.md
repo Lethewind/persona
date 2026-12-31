@@ -40,6 +40,13 @@ the path already right, or builds a new page that starts on the other chat: a no
 the wrong conversation. Opening a chat by name goes through `AppModel.askedFor`, and a page that lists chats clears
 `chatSwitched` when it comes back, as the Agents list does. A new way to open a chat needs the same call.
 
+## A later page is as old as the first one (#51496)
+
+The hub freezes a paged list with its first page, so what a cursor brings is from then, however late it is asked for. The first page
+of a `since` read is current, and the pages after it are from that moment. Code that lets the newer word win must take the age of
+the first page, not that of its own request: an old page of the Bots list ended a block that had come in between. The same list has
+a second way in, all rows at once (`SessionListQuery.legacy`). What is done with the rows of a page belongs in both.
+
 ## A raw string inside another can keep a source check from ending (#50237)
 
 `scripts/test/test_apple_state_initial_values.py` pairs quotes by a regular expression. A fixture such as

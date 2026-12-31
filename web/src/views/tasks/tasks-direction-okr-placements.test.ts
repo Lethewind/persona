@@ -10,7 +10,6 @@ import {
 } from "../../lib/ui-placements-wire";
 import {
   TASKS_DIRECTION_OKR,
-  TASKS_DIRECTION_OKR_COLLECTION,
   TASKS_DIRECTION_OKR_REGION,
   projectTasksDirectionOkr,
   tasksDirectionOkrPlacementBinding,
@@ -18,19 +17,11 @@ import {
 
 function makeSnapshot(
   okrVisibility: UIPlacementVisibility | undefined,
-  collectionVisibility: UIPlacementVisibility | undefined,
   scope = "web:regular",
 ): PublicPlacements {
   const entries = [];
   if (okrVisibility) {
     entries.push({ id: uIPlacementID(TASKS_DIRECTION_OKR), visibility: okrVisibility, binding: { hosts: ["web"] } });
-  }
-  if (collectionVisibility) {
-    entries.push({
-      id: uIPlacementID(TASKS_DIRECTION_OKR_COLLECTION),
-      visibility: collectionVisibility,
-      binding: { hosts: ["web"] },
-    });
   }
   const bucket = {
     scope: uIPlacementScope(scope),
@@ -52,47 +43,13 @@ function makeSnapshot(
 describe("tasks-direction-okr-placements", () => {
   it("defaults to shown (pinned) when placements are absent or hub does not publish the entry", () => {
     expect(tasksDirectionOkrPlacementBinding.entries[TASKS_DIRECTION_OKR].defaultVisibility).toBe("pinned");
-    expect(projectTasksDirectionOkr(undefined, "regular")).toEqual({ shown: true, collectionShown: false });
-    expect(projectTasksDirectionOkr(undefined, "compact")).toEqual({ shown: true, collectionShown: false });
-  });
-
-  it("keeps the manual collection action hidden by default even when the board is shown", () => {
-    expect(
-      tasksDirectionOkrPlacementBinding.entries[TASKS_DIRECTION_OKR_COLLECTION].defaultVisibility,
-    ).toBe("hidden");
-    expect(projectTasksDirectionOkr(makeSnapshot("pinned", undefined), "regular")).toEqual({
-      shown: true,
-      collectionShown: false,
-    });
+    expect(projectTasksDirectionOkr(undefined, "regular")).toEqual({ shown: true });
+    expect(projectTasksDirectionOkr(undefined, "compact")).toEqual({ shown: true });
   });
 
   it("hides the OKR section when overridden to hidden in Interface Layout", () => {
-    expect(projectTasksDirectionOkr(makeSnapshot("hidden", "pinned"), "regular")).toEqual({
-      shown: false,
-      collectionShown: true,
-    });
-    expect(projectTasksDirectionOkr(makeSnapshot("hidden", "pinned", "web:compact"), "compact")).toEqual({
-      shown: false,
-      collectionShown: true,
-    });
-    expect(projectTasksDirectionOkr(makeSnapshot("pinned", "hidden"), "regular")).toEqual({
-      shown: true,
-      collectionShown: false,
-    });
-  });
-
-  it("shows the collection action only when explicitly enabled", () => {
-    expect(projectTasksDirectionOkr(makeSnapshot(undefined, "pinned"), "regular")).toEqual({
-      shown: true,
-      collectionShown: true,
-    });
-    expect(projectTasksDirectionOkr(makeSnapshot(undefined, "more", "web:compact"), "compact")).toEqual({
-      shown: true,
-      collectionShown: true,
-    });
-    expect(projectTasksDirectionOkr(makeSnapshot(undefined, "hidden"), "regular")).toEqual({
-      shown: true,
-      collectionShown: false,
-    });
+    expect(projectTasksDirectionOkr(makeSnapshot("hidden"), "regular")).toEqual({ shown: false });
+    expect(projectTasksDirectionOkr(makeSnapshot("hidden", "web:compact"), "compact")).toEqual({ shown: false });
+    expect(projectTasksDirectionOkr(makeSnapshot("pinned"), "regular")).toEqual({ shown: true });
   });
 });

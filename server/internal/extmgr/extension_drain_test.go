@@ -81,8 +81,14 @@ func serveDrainWorker() {
 				}
 				if mode == "commit" && !committing {
 					committing = true
+					delay := 1500 * time.Millisecond
+					if raw := os.Getenv("DRAIN_COMMIT_MS"); raw != "" {
+						if ms, err := strconv.Atoi(raw); err == nil && ms > 0 {
+							delay = time.Duration(ms) * time.Millisecond
+						}
+					}
 					go func() {
-						commit := time.NewTimer(1500 * time.Millisecond)
+						commit := time.NewTimer(delay)
 						defer commit.Stop()
 						select {
 						case <-ctx.Done():
@@ -233,6 +239,63 @@ func TestDrainOnManagerShutdown(t *testing.T) {
 		}
 	case <-time.After(20 * time.Second):
 		t.Fatal("manager shutdown timed out")
+	}
+	drainCheckpoint(t, dir)
+}
+
+func TestShutdownDrainGraceBoundsAndIdleFastPath(t *testing.T) {
+	if shutdownDrainGrace != 8*time.Second {
+		t.Fatalf("shutdownDrainGrace = %v, want 8s", shutdownDrainGrace)
+	}
+	// Must stay well below systemd TimeoutStopSec=20s so stopExtensions() still has room to close stdin / SIGTERM.
+	if shutdownDrainGrace >= 20*time.Second-host.StopGrace {
+		t.Fatalf("shutdownDrainGrace = %v leaves insufficient stop margin inside 20s TimeoutStopSec", shutdownDrainGrace)
+	}
+	h := drainTestManager(t)
+	dir := t.TempDir()
+	startDrainWorker(t, h, "worker", dir, "")
+	waitDrainUnit(t, dir, 1)
+	start := time.Now()
+	report := h.DrainExtensions(t.Context(), ExtensionDrainRequest{
+		Reason:    "manager_shutdown",
+		TimeoutMS: int(shutdownDrainGrace.Milliseconds()),
+	})
+	elapsed := time.Since(start)
+	if !report.AllSafe || !report.Drained || report.TimedOut {
+		t.Fatalf("idle manager_shutdown drain: %+v", report)
+	}
+	if elapsed >= 2*time.Second {
+		t.Fatalf("idle manager_shutdown drain took %v, expected fast return", elapsed)
+	}
+}
+
+func TestDrainOnManagerShutdownWaitsForInFlightCommit(t *testing.T) {
+	t.Setenv("DRAIN_COMMIT_MS", "4500")
+	h := newRunOrderTestManager(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+	select {
+	case <-h.Started():
+	case <-time.After(30 * time.Second):
+		t.Fatal("manager start timed out")
+	}
+	dir := t.TempDir()
+	startDrainWorker(t, h, "worker", dir, "commit")
+	waitDrainUnit(t, dir, 1)
+	start := time.Now()
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("manager shutdown timed out")
+	}
+	if elapsed := time.Since(start); elapsed < 4*time.Second {
+		t.Fatalf("manager shutdown returned in %v before 4.5s commit finished", elapsed)
 	}
 	drainCheckpoint(t, dir)
 }

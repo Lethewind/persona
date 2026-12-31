@@ -214,13 +214,13 @@ type sendOpts struct {
 	Effort           string `json:"effort"`
 	ModelFingerprint string `json:"model_fingerprint"`
 	// ApplySwitch: the user's own message from the chat of a session with a pending launcher switch, which carries the
-	// switch out before it is typed (launcher_switch.go). Without it (any other sender) the message goes on the launcher
+	// switch out before it is typed (sessionexec/switchflow/launcher.go). Without it (any other sender) the message goes on the launcher
 	// the agent runs on and the switch keeps waiting.
 	ApplySwitch bool `json:"apply_switch"`
 	// SwitchNow: the assistant's agent_switch (#5973), which picked the switch a moment before. It is carried out with
 	// this message now or not at all: where apply_switch alone would type the message on the launcher the agent runs on
 	// and keep the switch waiting (the agent busy, a draft or a dialog in the box), the message is refused with nothing
-	// typed and the switch is dropped, so none waits for the user's next message (switchNowRefusal).
+	// typed and the switch is dropped, so none waits for the user's next message (switchflow.Flow.Apply).
 	SwitchNow bool `json:"switch_now"`
 	// OwnerInput: the owner typed this message in their own app (the devices manager sets it from the hub's
 	// human-input marker and drops any a caller sent). A Claude outside Persona's terminals takes it as the person's
@@ -792,7 +792,7 @@ func (n *Node) resumeEngineRefusal(ctx context.Context, id string) error {
 
 func (n *Node) execution() *sessionexec.Directory { return n.assistantExec().Execution() }
 
-func (n *Node) assistantExec() *assistant.Sessions { return &n.switches().sessions }
+func (n *Node) assistantExec() *assistant.Sessions { return n.books().Assistants() }
 
 // Wait outside the input reservation. A start supplies its own first prompt.
 func (n *Node) inputTurn(ctx context.Context, id string) (func(), error) {
@@ -800,7 +800,7 @@ func (n *Node) inputTurn(ctx context.Context, id string) (func(), error) {
 		if err := n.starts.wait(ctx, id); err != nil {
 			return err
 		}
-		return n.switches().wait(ctx, id)
+		return n.books().Switches().Wait(ctx, id)
 	})
 }
 

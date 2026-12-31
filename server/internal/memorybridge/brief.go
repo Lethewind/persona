@@ -120,7 +120,7 @@ func (s *Service) Brief(ctx context.Context, grant SpaceGrant, fork string) (wir
 		if !s.spaceAllowed(ctx, analogy.OriginSpace) {
 			continue
 		}
-		if (analogy.LifePersonalOnly || originDomain == "life" || strings.EqualFold(analogy.OriginSpace, "life")) && !grant.ownerPrivate {
+		if (analogy.LifePersonalOnly || originDomain == "life") && !grant.ownerPrivate {
 			continue
 		}
 		// Source handles are opaque. An analogy stays only when a registered

@@ -6,7 +6,7 @@ import { useSidePanelHeader } from "../../../lib/panel";
 import { cx, IconButton } from "../../../ui/atoms";
 import { PanelHeaderTitle, type PanelHeaderTitleButton } from "../../../ui/PanelHeader";
 import { t } from "../../../i18n";
-import { onSegmentKey, SegmentedTrack } from "../../../ui/Segmented";
+import { onSegmentKey, SEGMENT, SEGMENT_THUMB, SEGMENT_TRACK, SegmentedTrack } from "../../../ui/Segmented";
 
 // Empty and FileGlyph live in their own files, so the app shell (Empty) and the palette (FileGlyph) do not carry the
 // rest of these parts on the first screen and the idle tier (#17321).
@@ -83,7 +83,7 @@ export function GitDot({ letter }: { letter: string }) {
  *  bar): one keyboard stop, Arrow keys, Home and End choose. */
 export function Segmented<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
   return (
-    <SegmentedTrack role="radiogroup" label={label} className="flex h-7 shrink-0 items-center rounded-[8px] p-0.5" thumbClassName="rounded-[6px]">
+    <SegmentedTrack role="radiogroup" label={label} className={cx("flex h-7 shrink-0 items-center", SEGMENT_TRACK)} thumbClassName={SEGMENT_THUMB}>
       {options.map(([v, text], i) => (
         <button
           key={v}
@@ -95,7 +95,7 @@ export function Segmented<T extends string>({ value, options, onChange, label }:
           onClick={() => onChange(v)}
           onKeyDown={(e) => onSegmentKey(e, i, options.length, (j) => onChange(options[j]![0]))}
           className={cx(
-            "relative z-[1] h-6 whitespace-nowrap rounded-[6px] px-2 text-[12px] font-medium transition-colors duration-150",
+            SEGMENT, "h-6 px-2 font-medium",
             v === value ? "text-ink" : "text-ink-3 hover:text-ink",
           )}
         >

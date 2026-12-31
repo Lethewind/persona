@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/conversation/cardroute"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -190,7 +191,7 @@ const (
 )
 
 // EndWakeUndecided moves the card a wake left undecided. onChain reports a move on a custody chain, to be relayed.
-func (b *Book) EndWakeUndecided(w Wake, reminders int, now time.Time) (end WakeEnd, m RouteMove, onChain bool) {
+func (b *Book) EndWakeUndecided(w Wake, reminders int, now time.Time, lang i18n.Lang) (end WakeEnd, m RouteMove, onChain bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	c := b.wokenLocked(w, now)
@@ -211,7 +212,7 @@ func (b *Book) EndWakeUndecided(w Wake, reminders int, now time.Time) (end WakeE
 		return WakeClimbed, RouteMove{Ix: c.ix, Todo: todo, From: w.to, To: next, Step: step}, false
 	}
 	todo := r.Todo()
-	ix := c.unrouteLocked()
+	ix := c.releaseUndecidedLocked(lang, "assistant-supervisors.review_undecided")
 	c.told = true
 	if todo != "" {
 		b.escalations.init()

@@ -1,5 +1,6 @@
 import BeautifulUI
 import Foundation
+import SwiftUI
 import Testing
 @testable import Persona
 import PersonaWire
@@ -196,19 +197,73 @@ import PersonaWire
         #expect(byID["gpt-5.4-mini"]?.triggerTitle == nil)
         #expect(PromptBar.modelTriggerTitle(actionTitle: nil, currentModel: byID["gpt-5.4-mini"]) == "GPT-5.4 Mini")
         // PromptBar also caps the trigger width within the composer's remaining space after leading/trailing controls.
+        let reserved = PromptComposer.trailingReservedWidth(for: .large)
         let stackedMax = PromptBar.modelButtonMaxWidth(
             containerWidth: 360,
-            controlSize: 34,
+            controlSize: PromptComposer.control,
             wide: true,
             showsMention: true,
             showsCommand: true,
             showsDictation: false,
-            trailingReservedWidth: Theme.Size.tapTarget + Theme.Space.xs
+            trailingReservedWidth: reserved
         )
         #expect(stackedMax > 0)
         #expect(stackedMax <= 180)
         // Leading (+, @, /) + trailing (send + overlaid mic) + padding + gaps + stackedMax never exceeds containerWidth.
-        let occupied = 12 + 4 * 34 + 5 * 4 + (Theme.Size.tapTarget + Theme.Space.xs)
+        let occupied = 12 + 4 * PromptComposer.control + 5 * 4 + reserved
         #expect(occupied + stackedMax <= 360)
+    }
+
+    /// `PromptComposer`'s trailing reservation scales with Dynamic Type and `shellBaseTypeSize` via the same
+    /// `ShellScale` + `Theme.sizeScale` + mic offset math used by `sharedButtons`, keeping `modelButton` clear of the
+    /// enlarged `ComposerMicButton` from standard through Accessibility text sizes (#51636).
+    @Test func promptComposerTrailingReservationScalesWithDynamicTypeWithoutOverlap() {
+        #expect(ShellScale.steppedTypeSize(for: .large) == .xLarge)
+        #expect(ShellScale.steppedTypeSize(for: .accessibility5) == .accessibility5)
+        #expect(ShellScale.steppedTypeSize(for: .accessibility3, base: .large) == .xLarge)
+
+        let compactReserved = PromptComposer.trailingReservedWidth(for: .xSmall)
+        let standardReserved = PromptComposer.trailingReservedWidth(for: .large)
+        let largeReserved = PromptComposer.trailingReservedWidth(for: .xxLarge)
+        let ax1Reserved = PromptComposer.trailingReservedWidth(for: .accessibility1)
+        let ax5Reserved = PromptComposer.trailingReservedWidth(for: .accessibility5)
+
+        // Grows monotonically as Dynamic Type enlarges the mic button, saturating at Theme.sizeScale's 1.6x cap.
+        #expect(compactReserved < standardReserved)
+        #expect(standardReserved < largeReserved)
+        #expect(largeReserved < ax1Reserved)
+        #expect(ax1Reserved == ax5Reserved)
+
+        let sizes: [(DynamicTypeSize, DynamicTypeSize?)] = [
+            (.xSmall, nil),
+            (.large, nil),
+            (.xxLarge, nil),
+            (.xxxLarge, nil),
+            (.accessibility1, nil),
+            (.accessibility5, nil),
+            (.accessibility5, Theme.interfaceLargestTypeSize),
+        ]
+        for (size, base) in sizes {
+            let reserved = PromptComposer.trailingReservedWidth(for: size, base: base)
+            let micLeadingExtent = PromptComposer.overlaidMicLeadingExtent(for: size, base: base)
+            // Send control + reserved width always covers the overlaid mic button's full leading extent.
+            #expect(PromptComposer.control + reserved >= micLeadingExtent)
+
+            let containerWidth: CGFloat = 360
+            let maxTriggerWidth = PromptBar.modelButtonMaxWidth(
+                containerWidth: containerWidth,
+                controlSize: PromptComposer.control,
+                wide: true,
+                showsMention: true,
+                showsCommand: true,
+                showsDictation: false,
+                trailingReservedWidth: reserved
+            )
+            // Model button's trailing edge (after 6pt pad + 3 leading controls + 3 gaps) never crosses the mic's leading edge.
+            let modelRightEdge = 6 + 3 * PromptComposer.control + 3 * 4 + maxTriggerWidth
+            let micLeftEdge = containerWidth - 6 - micLeadingExtent
+            #expect(maxTriggerWidth > 0)
+            #expect(modelRightEdge <= micLeftEdge)
+        }
     }
 }

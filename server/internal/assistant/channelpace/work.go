@@ -19,6 +19,7 @@ type WorkReceipts map[string]workReceipt
 
 type workReceipt struct {
 	Channel string `json:"channel"`
+	Plugin  string `json:"plugin,omitempty"`
 	Session string `json:"session"`
 	Receipt string `json:"receipt"`
 }
@@ -27,6 +28,12 @@ func (w WorkReceipts) Without(id string) WorkReceipts {
 	next := maps.Clone(w)
 	maps.DeleteFunc(next, func(_ string, r workReceipt) bool { return r.Channel == id })
 	return next
+}
+
+// The manager reports the channel as disabled when either its program or its
+// connector is off. Older views without a plugin ID still carry that state.
+func canDeliver(v channel.View, id string) bool {
+	return v.ID == id && v.State != channel.StateDisabled && (v.Plugin == "" || v.Installed && v.Enabled)
 }
 
 type WorkPort interface {
@@ -49,6 +56,9 @@ func SendPieces(ctx context.Context, p WorkPort, call channelroute.ChannelsCall,
 	if !ok {
 		return fmt.Errorf("%w %s", pushrefuse.ErrNoChannel, id)
 	}
+	if !canDeliver(v, id) {
+		return errPluginAway
+	}
 	pending := session != "" && reply.ReplyTo != "" && reply.Kind == channel.OutAnswer && p.WorkPending(ctx, session)
 	var generation uint64
 	if pending {
@@ -65,13 +75,15 @@ func SendPieces(ctx context.Context, p WorkPort, call channelroute.ChannelsCall,
 		if current != nil && !current() {
 			return ErrAdmissionChanged
 		}
+		if pending {
+			params["work_pending"] = true
+		}
 		if into != nil && into(params) {
 			return nil
 		}
 		if !pending {
 			return call(ctx, assistantwire.ChannelsSend, params, nil)
 		}
-		params["work_pending"] = true
 		var out channel.SendResult
 		if err := call(ctx, assistantwire.ChannelsSend, params, &out); err != nil {
 			return err
@@ -89,7 +101,7 @@ func SendPieces(ctx context.Context, p WorkPort, call channelroute.ChannelsCall,
 			if *book == nil {
 				*book = make(WorkReceipts)
 			}
-			(*book)[channelroute.AnchorID(v.ID, reply.ReplyTo)] = workReceipt{Channel: v.ID, Session: session, Receipt: receipt}
+			(*book)[channelroute.AnchorID(v.ID, reply.ReplyTo)] = workReceipt{Channel: v.ID, Plugin: v.Plugin, Session: session, Receipt: receipt}
 			if saveErr := p.SaveStateLocked(ctx); err == nil {
 				err = saveErr
 			}
@@ -117,13 +129,18 @@ func SettleWork(ctx context.Context, p WorkPort, call channelroute.ChannelsCall)
 		if p.WorkPending(ctx, r.Session) {
 			continue
 		}
+		// A replacement program cannot interpret its predecessor's receipts.
+		v, ok, err := p.PluginView(ctx, r.Channel)
+		if err != nil || !ok || !canDeliver(v, r.Channel) || r.Plugin != "" && v.Plugin != r.Plugin {
+			continue
+		}
 		p.Lock()
 		valid := (*p.WorkBookLocked())[key] == r
 		p.Unlock()
 		if !valid {
 			continue
 		}
-		err := call(ctx, assistantwire.ChannelsEdit, map[string]string{"channel": r.Channel, "work_receipt": r.Receipt}, nil)
+		err = call(ctx, assistantwire.ChannelsEdit, map[string]string{"channel": r.Channel, "work_receipt": r.Receipt}, nil)
 		if err != nil {
 			continue
 		}

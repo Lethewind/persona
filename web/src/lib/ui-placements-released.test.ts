@@ -744,10 +744,9 @@ describe("Web secondary placement projectors (placements = undefined) vs ui-plac
     const res = projectTasksDirectionOkr(undefined, formFactor);
     assertBooleanVisibility(gen, {
       "module/task-workspace/direction-okr": res.shown,
-      "module/task-workspace/direction-okr-collection": res.collectionShown,
     });
     const lim = projectTasksDirectionOkr(limitProbe, formFactor);
-    assertObservedCountRule(gen.count_rule, lim.shown && lim.collectionShown ? "none" : "truncate");
+    assertObservedCountRule(gen.count_rule, lim.shown ? "none" : "truncate");
   });
 
   // 24. core/tasks.detail-toolbar

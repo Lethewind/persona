@@ -141,7 +141,7 @@ func (h *rewoundChat) Lock() {
 func (h *rewoundChat) Unlock() {}
 
 func (h *rewoundChat) manager() *Component {
-	return New(h, nil, WithRewound(h, func(_ context.Context, _ string, signal json.RawMessage, _ time.Time) bool {
+	return New(h, WithRewound(h, func(_ context.Context, _ string, signal json.RawMessage, _ time.Time) bool {
 		h.did = append(h.did, "raise "+strings.Trim(string(signal), `"`))
 		return string(signal) != `"`+h.waits+`"`
 	}, func(_ context.Context, sender, _, id string, _ time.Time) bool {
@@ -289,7 +289,7 @@ func TestAPreviewSaysWhatIsToldAgain(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for manager, want := range map[*Component]bool{h.manager(): c.want, New(h, nil): false} {
+			for manager, want := range map[*Component]bool{h.manager(): c.want, New(h): false} {
 				var got assistantwire.RewindPreview
 				raw := manager.PublicRewindPreview(t.Context(), assistantwire.DeviceSessionRewindPreview, "here", "chat", h.store.conv.Segments[0], json.RawMessage(c.raw))
 				if err := json.Unmarshal(raw, &got); err != nil || got.ToldAgain != want {

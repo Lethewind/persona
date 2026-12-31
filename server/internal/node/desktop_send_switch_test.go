@@ -17,7 +17,7 @@ func TestDesktopCreatedCodexDoesNotBypassSwitchNowRefusal(t *testing.T) {
 	if code, data := refusalOf(t, err); code != proto.CodeSwitchUnsupported || data["delivered"] != deliveredNone {
 		t.Fatalf("desktop creation recovery bypassed launcher-switch refusal: %v (%v)", err, data)
 	}
-	if n.pendingSwitch(id) != nil {
+	if n.switching().Pending(id) != nil {
 		t.Fatal("unsupported desktop session kept its pending switch")
 	}
 	if trace := drove(terminal); len(trace) != 0 {

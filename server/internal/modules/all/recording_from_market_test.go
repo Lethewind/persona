@@ -1036,6 +1036,9 @@ func TestACrashedPackageOfARemovedMarketDoesNotComeBack(t *testing.T) {
 	if !meetingbook.RecordingCompiled() {
 		t.Skip("this build has no built-in recording program")
 	}
+	saved := host.RestartFirst
+	host.RestartFirst = 200 * time.Millisecond      // tried again soon after a crash
+	t.Cleanup(func() { host.RestartFirst = saved }) // after the manager stopped
 	m := newMarketRecording(t, nil)
 	m.save(db.ModuleSwitch{Enabled: []string{"recording"}})
 	m.restart()

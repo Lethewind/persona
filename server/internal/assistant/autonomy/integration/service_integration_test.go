@@ -53,6 +53,32 @@ type autonomyTestHub struct {
 	revProbe       chan string
 	revProbePrefix string
 	revProbeSeq    atomic.Int64
+
+	startSession bool
+	nodeMu       sync.Mutex
+	nodeCalls    []autonomyNodeCall
+}
+
+type autonomyNodeCall struct {
+	Device string
+	Method string
+	Params json.RawMessage
+}
+
+func (h *autonomyTestHub) nodeCallsList() []autonomyNodeCall {
+	h.nodeMu.Lock()
+	defer h.nodeMu.Unlock()
+	return slices.Clone(h.nodeCalls)
+}
+
+func (h *autonomyTestHub) sessionStartCount() int {
+	n := 0
+	for _, call := range h.nodeCallsList() {
+		if call.Method == "session.start" {
+			n++
+		}
+	}
+	return n
 }
 
 func newAutonomyTestHub(devices ...assistant.Device) *autonomyTestHub {
@@ -109,6 +135,18 @@ func (h *autonomyTestHub) DeviceCall(_ context.Context, call assistant.DeviceCal
 			return json.Marshal(page)
 		}
 		return json.RawMessage(`{"items":[]}`), nil
+	case "session.start":
+		h.nodeMu.Lock()
+		h.nodeCalls = append(h.nodeCalls, autonomyNodeCall{Device: call.Device, Method: call.Method, Params: slices.Clone(call.Params)})
+		h.nodeMu.Unlock()
+		if !h.startSession {
+			return json.RawMessage(`{}`), nil
+		}
+		var args struct {
+			Cwd string `json:"cwd"`
+		}
+		_ = json.Unmarshal(call.Params, &args)
+		return json.Marshal(map[string]any{"session": proto.Session{SessionID: "spawned-agent-1", Cwd: args.Cwd, Agent: "claude"}})
 	default:
 		return json.RawMessage(`{}`), nil
 	}

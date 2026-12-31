@@ -270,7 +270,7 @@ func TestHerdrSetModelTakesALateSwitchFromTheTranscript(t *testing.T) {
 		if err := setModel(t, n, sidA, "opus"); err == nil {
 			t.Fatal("confirmed with nothing to go by")
 		}
-		n.noteSwitchedModel(sidA, proto.PendingSwitch{}) // the session moved to another launcher's process
+		switchConnection{n}.NoteSwitchedModel(sidA, proto.PendingSwitch{}) // the session moved to another launcher's process
 		record("opus")
 		if got := shownModelOf(t, n); got == "opus" {
 			t.Fatalf("the old process's switch shows on the new launcher: %q", got)
@@ -515,7 +515,7 @@ func TestSetModelAndModesRefusesPluginDuringSwitch(t *testing.T) {
 	}
 	n.ccPlugins.Mu.Unlock()
 
-	done := n.markSwitching(sidA)
+	done := n.books().Switches().Mark(sidA)
 	defer done()
 
 	_, _, _, err := n.setModelAndModes(context.Background(), sidA, "opus", "", "high", false, nil)

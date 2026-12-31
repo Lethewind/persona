@@ -5,6 +5,8 @@ import (
 	"time"
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/assistant/tui"
+
 	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -20,9 +22,11 @@ func init() { nodeRPC("assistant.cancel_supervision", (*Node).assistantCancelSup
 // queueNews is what the node does as a queue changes: it lists the sessions, and reads an unsure outcome again.
 type queueNews struct{ n *Node }
 
-func (q queueNews) QueueChangesSoon()             { q.n.notifySessionsSoon() }
-func (q queueNews) QueueUncertain(id string)      { q.n.scheduleTUIInputReports(id) }
-func (q queueNews) QueueJournal(id string) string { return tuisubmit.QueuePath(q.n.tuiInputPath(id)) }
+func (q queueNews) QueueChangesSoon()        { q.n.notifySessionsSoon() }
+func (q queueNews) QueueUncertain(id string) { tui.ScheduleReports(q.n.serveCtx, id) }
+func (q queueNews) QueueJournal(id string) string {
+	return tuisubmit.QueuePath(tui.InputPath(q.n.dir, id))
+}
 
 func (q queueNews) QueueChanged(id string, withdrawn []wireids.ClientMsgID) {
 	for _, clientID := range withdrawn {

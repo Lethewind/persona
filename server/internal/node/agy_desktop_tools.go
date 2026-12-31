@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	sessionassistant "github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 )
 
 var (
@@ -76,7 +77,7 @@ func (n *Node) canonicalDesktopSessionCandidate(h *runtimeConn, rawOrID string) 
 	if n.runtimes != nil {
 		uniqueLive = func(suffix string) string { return n.runtimes.uniqueLiveSessionWithSuffix(h, suffix) }
 	}
-	return runtimeextras.CanonicalDesktopSessionCandidate(rawOrID, uuidRe.MatchString, runtimeSessionID, uniqueLive)
+	return runtimeextras.CanonicalDesktopSessionCandidate(rawOrID, sessionassistant.UUIDPattern.MatchString, runtimeSessionID, uniqueLive)
 }
 
 // desktopToolConn adapts a root runtimeConn to the agy connection port.

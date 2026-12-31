@@ -16,7 +16,6 @@ type quietFacts struct {
 	SettingsKnown   bool
 	Main            string
 	Background      string
-	Leaders         []string
 	Pinned          []string
 	SupervisorKnown bool
 	Supervisor      string
@@ -31,14 +30,13 @@ type quietFacts struct {
 func (f quietFacts) protected(id string) bool {
 	return f.SettingsKnown && f.SupervisorKnown && f.OriginKnown && f.HumanKnown &&
 		f.Origin == "task" && f.Main != id && f.Background != id &&
-		!slices.Contains(f.Leaders, id) && !slices.Contains(f.Pinned, id) &&
+		!slices.Contains(f.Pinned, id) &&
 		f.Supervisor == "" && !f.HumanSpoke
 }
 
 type quietProfile struct {
-	Main                 string   `json:"main"`
-	BackgroundSupervisor string   `json:"background_supervisor"`
-	Leaders              []string `json:"leaders"`
+	Main                 string `json:"main"`
+	BackgroundSupervisor string `json:"background_supervisor"`
 	Pinned               []struct {
 		ConversationID string `json:"conversation_id"`
 		MachineID      string `json:"machine_id"`
@@ -67,7 +65,7 @@ func loadQuietFacts(ctx context.Context, store any, seats supervisionstore.Direc
 		return f
 	}
 	f.SettingsKnown = true
-	f.Main, f.Background, f.Leaders = profile.Main, profile.BackgroundSupervisor, profile.Leaders
+	f.Main, f.Background = profile.Main, profile.BackgroundSupervisor
 	for _, pin := range profile.Pinned {
 		f.Pinned = append(f.Pinned, pin.ConversationID)
 	}

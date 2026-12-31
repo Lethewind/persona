@@ -65,6 +65,8 @@ import {
   todoAskNeedsYouTime
 } from '../core/NeedsYouTime';
 import { AssistantPlanOutline, startFailureStrings } from './AssistantPlanCard';
+import type { ProgressAgentMeta } from '../core/ProgressAgentMeta';
+import { HandoffAgentAvatar, HandoffAgentMetaStrip, resolveTrayRowAgentMeta } from './HandoffAgentVisuals';
 
 export function todoIsHeldDelivery(todo: Record<string, Object>): boolean {
   const delivery = Wire.object(todo, 'delivery');
@@ -858,9 +860,17 @@ function taskMark(entry: TaskTrayRow, environment: NativeEnvironment, color: Res
 @Builder
 export function trayRowContent(entry: TaskTrayRow, environment: NativeEnvironment, state: () => string,
   detail: () => string, note: () => string, time: () => NeedsYouTimePart,
-  expandable: () => boolean, expanded: () => boolean) {
+  expandable: () => boolean, expanded: () => boolean,
+  agentMeta?: () => ProgressAgentMeta | undefined) {
   Row({ space: Tokens.spaceM }) {
-    taskMark(entry, environment, trayColor(entry.bucket))
+    if (agentMeta && agentMeta()?.showAvatar) {
+      HandoffAgentAvatar({
+        meta: agentMeta()!,
+        surface: environment.dark ? Colors.sheetCard : Colors.surface
+      })
+    } else {
+      taskMark(entry, environment, trayColor(entry.bucket))
+    }
     Column({space:2}) {
       Text(entry.title || state())
         .fontSize(Tokens.typeSize('cardTitle', environment.isCompactSlab))
@@ -868,6 +878,9 @@ export function trayRowContent(entry: TaskTrayRow, environment: NativeEnvironmen
         .maxFontScale(Tokens.typeMaxScale('cardTitle'))
         .fontColor(Colors.ink)
         .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
+      if (agentMeta && agentMeta()) {
+        HandoffAgentMetaStrip({ meta: agentMeta()!, compact: environment.isCompactSlab })
+      }
       if (note()) Text(note())
         .fontSize(Tokens.typeSize('caption', environment.isCompactSlab))
         .minFontScale(Tokens.typeMinScale('caption'))
@@ -907,7 +920,7 @@ export function trayRowContent(entry: TaskTrayRow, environment: NativeEnvironmen
           .width(Tokens.spaceL).flexShrink(0).accessibilityLevel('no')
       }
     }.alignItems(VerticalAlign.Center).constraintSize({ maxWidth: '38%' }).flexShrink(0)
-  }.width('100%').padding({ left: Tokens.page, right: Tokens.page, top: 8, bottom: 8 }).constraintSize({ minHeight: note() ? 54 : Tokens.touch }).alignItems(VerticalAlign.Center)
+  }.width('100%').padding({ left: Tokens.page, right: Tokens.page, top: 8, bottom: 8 }).constraintSize({ minHeight: note() || (agentMeta && agentMeta()) ? 54 : Tokens.touch }).alignItems(VerticalAlign.Center)
 }
 
 @ComponentV2
@@ -1093,6 +1106,7 @@ export struct AssistantTrayPanel {
   @Builder trayProgressStepsBody(entry: TaskTrayRow, steps: RowStepsModel) {
     AssistantPlanOutline({
       entry: entry, steps: steps,
+      avatarAligned: Boolean(resolveTrayRowAgentMeta(this.model, this.feed, entry, Date.now(), this.environment.isCompactSlab)),
       subtaskButton: (sub: RowStepsSubtask): void => this.traySubtaskButton(sub),
       openTaskButton: (row: TaskTrayRow): void => this.trayOpenTaskButton(row)
     })

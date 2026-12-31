@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"slices"
 	"time"
 
 	todobook "github.com/nwverse/persona/server/internal/assistant/task/book"
@@ -45,6 +46,9 @@ func todoRelatedKeys(t *Todo) []string {
 
 // todoSupersededFor maps each superseded failed start in rows to its covering to-do's [id, title].
 func (s *Service) todoSupersededFor(rows []listedTodo, now time.Time) map[string][2]string {
+	if !slices.ContainsFunc(rows, func(r listedTodo) bool { return r.StartError != "" && !r.Cancelled() }) {
+		return nil
+	}
 	candidates := make([]Todo, len(rows))
 	for i := range rows {
 		candidates[i] = rows[i].Todo

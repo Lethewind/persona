@@ -198,3 +198,57 @@ func TestHandoverToAnswerStaleReleaseDoesNotClearNewerClaim(t *testing.T) {
 	}
 	release4()
 }
+
+func TestHandoverHasOpenDoesNotClaim(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	id, forget := b.For("main", "lead", "Lead", "main", "m1")
+	defer forget()
+	if !b.Set(id, HandoverDelivered, "", nil) {
+		t.Fatal("deliver")
+	}
+	if b.HasOpen("main", "lead", nil) || b.HasOpen("other", "main", nil) || b.HasOpen("lead", "other", nil) {
+		t.Fatal("only a reply to the original sender can answer")
+	}
+	for range 2 {
+		if !b.HasOpen("lead", "main", nil) || b.Replying != nil || b.replyClaim != nil || b.replySeq != 0 {
+			t.Fatal("checking a hand-over must leave claim state untouched")
+		}
+	}
+	got, release := b.ToAnswer("lead", "main", nil)
+	if got != id || b.HasOpen("lead", "main", nil) {
+		t.Fatal("an in-flight answer must exclude the hand-over")
+	}
+	release()
+	if !b.HasOpen("lead", "main", nil) {
+		t.Fatal("release must reopen an unanswered hand-over")
+	}
+}
+
+func TestHandoverConcurrentChecksAndClaims(t *testing.T) {
+	b := newTestHandoverBook(newMemSettings())
+	id, forget := b.For("main", "lead", "Lead", "main", "m1")
+	defer forget()
+	if !b.Set(id, HandoverDelivered, "", nil) {
+		t.Fatal("deliver")
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 50 {
+				if !b.HasOpen("lead", "main", nil) {
+					continue
+				}
+				got, release := b.ToAnswer("lead", "main", nil)
+				// A competing reply can win between the check and claim.
+				if got != "" && (got != id || b.HasOpen("lead", "main", nil)) {
+					t.Errorf("unexpected or non-exclusive claim %q", got)
+				}
+				release()
+			}
+		})
+	}
+	wg.Wait()
+	if len(b.Replying) != 0 || len(b.replyClaim) != 0 || b.replySeq == 0 || !b.HasOpen("lead", "main", nil) {
+		t.Fatalf("expected an open hand-over after %d claims, got %v, %v", b.replySeq, b.Replying, b.replyClaim)
+	}
+}

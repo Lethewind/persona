@@ -3,7 +3,7 @@
 // the model picker; a reply whose model is unknown is skipped, and nothing goes inside an exchange.
 
 import { legacyEngineSwitch } from "./engine-switch";
-import { cleanModelRef, modelDisplayName, sameModelId } from "./model-display";
+import { cleanModelRef, matchesReplyAlias, modelDisplayName, sameModelId } from "./model-display";
 import { resolveAgyEffortVariant, splitAgyEffortVariant } from "./model-variant-groups";
 import { isOrchestratorModelId } from "./orchestrator-model-id";
 import type { ChatLine, ChatLinesOptions, Segment } from "./turns";
@@ -247,7 +247,7 @@ function matchesPickedModel(
  *  only explicit fallback evidence turns an Orchestrator mismatch into a warning. */
 export function markReplyModels(
   lines: ChatLine[],
-  { asked, replyModelAgent, activeModelFallback, stale, reportedModels }: Pick<ChatLinesOptions, "asked" | "replyModelAgent" | "activeModelFallback" | "stale" | "reportedModels"> = {},
+  { asked, askedAliases, replyModelAgent, activeModelFallback, stale, reportedModels }: Pick<ChatLinesOptions, "asked" | "askedAliases" | "replyModelAgent" | "activeModelFallback" | "stale" | "reportedModels"> = {},
 ): ChatLine[] {
   const out = lines.slice();
   const latestEngineStart = lines.findLastIndex((line) => line.kind === "segment" && line.seg.engineSwitch);
@@ -339,7 +339,9 @@ export function markReplyModels(
     const rm: ReplyModel = { answered: m.answered };
     if (pick) rm.picked = pick;
     if (m.switched && !orchestrated) rm.switched = m.switched;
-    if (pick && !matchesPickedModel(pick, m.answered, reportedModels) && (!orchestrated || m.fallback || (m === latest && currentFallback))) rm.off = true;
+    const fallback = m.fallback || (m === latest && currentFallback);
+    const aliases = currentReply && era === last && pick === asked && !m.turnModel ? askedAliases : undefined;
+    if (pick && !matchesPickedModel(pick, m.answered, reportedModels) && (fallback || (!orchestrated && !matchesReplyAlias(pick, m.answered, aliases)))) rm.off = true;
     out[m.at] = { ...line, seg: { ...line.seg, replyModel: rm } };
   }
   return out;

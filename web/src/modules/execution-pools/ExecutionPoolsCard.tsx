@@ -1131,7 +1131,7 @@ export function ExecutionPoolsCard({ onMissing, onConnections }: { onMissing?: (
                           </div>
 
                           {issue && (
-                            <div className="rounded-control bg-danger/10 px-2.5 py-1.5 text-submeta text-danger">
+                            <div className="rounded-control bg-red-tint px-2.5 py-1.5 text-submeta text-red">
                               {formatFetchIssue(issue)}
                             </div>
                           )}

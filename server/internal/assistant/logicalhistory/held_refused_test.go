@@ -4,16 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"testing"
-
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"testing"
 )
 
 // refusingPort answers for a session that is a retired segment of a logical conversation, and remembers the request it is given.
 type refusingPort struct {
-	WritePort
+	DeviceServices
 	machine, method string
 	got             assistantwire.HeldRefused
 }
@@ -32,7 +31,7 @@ func (p *refusingPort) NodeRequest(_ context.Context, machine, method string, pa
 // A message that a retired segment refused is kept with the conversation the owner sees, not dropped with the segment.
 func TestHeldRefusedByARetiredSegmentGoesToItsConversation(t *testing.T) {
 	p := &refusingPort{}
-	c := New(fakeHost{platformtest.NewBase(t)}, p)
+	c := New(fakeHost{platformtest.NewBase(t)}, WithDeviceServices(p))
 	raw, err := json.Marshal(assistantwire.HeldRefused{SessionID: "old-segment", Message: assistantwire.RewindHeld{Text: "hello"}, Reason: "retired"})
 	if err != nil {
 		t.Fatal(err)

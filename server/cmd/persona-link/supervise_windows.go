@@ -39,6 +39,9 @@ func supervise(e *env, args []string) error {
 	if e.goos != "windows" {
 		return link.NewTextError("link-cli.supervise_not_windows", nil)
 	}
+	if err := prepareWindowsServiceEntry(e); err != nil {
+		log.Printf("repair Windows GUI service copy failed: %v", err)
+	}
 	withNode := true
 	for _, a := range args {
 		if a != "--no-node" {

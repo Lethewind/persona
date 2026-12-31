@@ -5,8 +5,6 @@ import persona.core.contracts.ExternalDirection
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
 
 /**
  * What a current leader's row shows of its direction (#4352, #6626), from `GET /api/v1/assistant/directions/tree`:
@@ -14,11 +12,10 @@ import kotlinx.serialization.Serializable
  * 「等你 N」). No working count: the mark says it. [canWait] lists deferred owner decisions neutrally and is never part
  * of [needsYou].
  */
-@Serializable
 data class LeaderCounts(
     val running: Boolean = false,
-    @SerialName("needs_you") val needsYou: Int = 0,
-    @SerialName("can_wait") val canWait: Int = 0,
+    val needsYou: Int = 0,
+    val canWait: Int = 0,
 )
 
 data class AssistantSnapshot(

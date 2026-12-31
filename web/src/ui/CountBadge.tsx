@@ -14,7 +14,7 @@ const COUNT_TONE: Record<CountTone, string> = {
 
 /** How many (#4538): `needs` counts what waits for the user, `neutral` a passive
  *  total, `accent` the selected item's count or a mention. Nothing at zero, "99+" past 99. `dense`: 16 px for a dense row,
- *  else 18. `label`: what a screen reader hears in place of the digits (by default the number, exact past 99); `false`
+ *  else 18; the digits are 11 px (`text-submeta`), the floor for text. `label`: what a screen reader hears in place of the digits (by default the number, exact past 99); `false`
  *  where the host control's own label already says it. */
 export function CountBadge({ count, tone = "needs", dense = false, label, className, ...rest }: { count: number; tone?: CountTone; dense?: boolean; label?: string | false; className?: string } & Omit<React.HTMLAttributes<HTMLSpanElement>, "children">) {
   if (!(count > 0)) return null;
@@ -26,7 +26,7 @@ export function CountBadge({ count, tone = "needs", dense = false, label, classN
         {...rest}
         data-count-badge={tone}
         aria-hidden={label === false || spoken ? true : undefined}
-        className={cx("flex shrink-0 items-center justify-center whitespace-nowrap rounded-full px-1 font-semibold tabular-nums", dense ? "min-h-4 min-w-4 text-[10px]" : "min-h-4.5 min-w-4.5 text-[10.5px]", COUNT_TONE[tone], className)}
+        className={cx("flex shrink-0 items-center justify-center whitespace-nowrap rounded-full px-1 text-submeta leading-none font-semibold tabular-nums", dense ? "min-h-4 min-w-4" : "min-h-4.5 min-w-4.5", COUNT_TONE[tone], className)}
       >
         {capped ? "99+" : count}
       </span>

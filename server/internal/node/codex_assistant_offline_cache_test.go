@@ -4,6 +4,7 @@ package node
 
 import (
 	"encoding/json"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"os"
 	"path/filepath"
 	"slices"
@@ -60,9 +61,9 @@ func TestOfflineCodexAssistantNegativeCache(t *testing.T) {
 				t.Fatalf("second poll reached the filesystem cache or returned rows: %+v", rows)
 			}
 			n.codices.mu.Lock()
-			miss, ok := n.codices.assistantMisses.peek(id)
-			miss.until = time.Now().Add(-time.Second)
-			n.codices.assistantMisses.put(id, miss)
+			miss, ok := n.codices.assistantMisses.Get(id)
+			miss = codexhome.NewAssistantMiss(miss.Source(), miss.Manager(), time.Now().Add(-time.Second))
+			n.codices.assistantMisses.Put(id, miss)
 			n.codices.mu.Unlock()
 			if !ok {
 				t.Fatal("first failed lookup was not cached")

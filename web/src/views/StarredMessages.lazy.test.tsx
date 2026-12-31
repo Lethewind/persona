@@ -89,10 +89,13 @@ const flush = async () => {
 };
 
 const waitForDialog = async () => {
-  for (let i = 0; i < 80; i++) {
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)); });
-    if (document.querySelector('[role="dialog"]')) return;
-  }
+  await vi.waitFor(async () => {
+    await act(async () => {
+      await vi.dynamicImportSettled();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  }, { timeout: 4000 });
 };
 
 describe("StarredMessages StarredBackupDialog lazy boundary", () => {

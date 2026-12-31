@@ -20,7 +20,8 @@ import (
 // Read the real logical index with one spelling per machine and no physical aliases.
 type receiptHistory struct {
 	logicalhistory.Host
-	logicalhistory.WritePort
+	logicalhistory.DeviceServices
+	logicalhistory.HistoryFeedServices
 	st *db.DB
 }
 
@@ -93,7 +94,7 @@ type ReceiptFixture struct {
 func NewReceiptFixture(t *testing.T, st *db.DB, host Host, rows map[Ref]proto.Session, parent, child Ref) *ReceiptFixture {
 	t.Helper()
 	h := receiptHistory{st: st}
-	d := &receiptDeliveryDeps{newAdmissionTestDeps(nil, 1), host, logicalhistory.New(h, h), rows}
+	d := &receiptDeliveryDeps{newAdmissionTestDeps(nil, 1), host, logicalhistory.New(h, logicalhistory.WithDeviceServices(h), logicalhistory.WithHistoryFeedServices(h)), rows}
 	f := &ReceiptFixture{
 		Engine: New(d, &WakeBook{NowFn: time.Now}, nil), deps: d, st: st,
 		cfg: assistantwire.A2AConfig{Machines: []string{parent.Machine, child.Machine}, PublicURL: "https://persona.example.com"},

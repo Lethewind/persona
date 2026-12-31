@@ -2,11 +2,10 @@ package logicalhistory
 
 import (
 	"fmt"
+	"github.com/nwverse/persona/server/internal/proto"
 	"runtime"
 	"sync"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // turnWatch follows one machine's projected lists as the assistant does: a session that worked in the list before and
@@ -37,7 +36,7 @@ func heldFleet(t *testing.T, rows int) (*Component, *turnWatch, []proto.Session)
 	t.Helper()
 	w := &turnWatch{sessionsProjectionPort: newSessionsProjectionPort(), status: map[string]string{}, ended: map[string]int{}}
 	c := sessionsProjectionComponent(t, w.sessionsProjectionPort)
-	c.w = w
+	c.devices, c.historyFeed = w, w
 	t.Cleanup(func() { w.releaseProjection(); c.WaitSessionLists() })
 	list := make([]proto.Session, rows)
 	for i := range list {

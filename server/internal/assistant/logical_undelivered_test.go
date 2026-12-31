@@ -6,17 +6,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
-	"strings"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
+	"slices"
+	"strings"
+	"testing"
+	"time"
 )
 
 func logicalUndeliveredFor(t *testing.T, s *Service, machine, session string) []proto.UndeliveredMessage {
@@ -93,7 +92,7 @@ func TestLogicalQueueSettlesOnlyConfirmedStartupRefusals(t *testing.T) {
 				if err != nil || c == nil {
 					t.Fatalf("load logical conversation: %v", err)
 				}
-				if err := s.drainLogicalInput(ctx, d, c); err != nil && !errors.Is(err, tc.sendErr) {
+				if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil && !errors.Is(err, tc.sendErr) {
 					t.Fatal(err)
 				}
 			}
@@ -213,7 +212,7 @@ func TestLogicalOwnerImageAfterCodexSwitch(t *testing.T) {
 				if err != nil || c == nil {
 					t.Fatalf("load the logical conversation: %v", err)
 				}
-				if err := s.drainLogicalInput(ctx, d, c); err != nil && !errors.Is(err, tc.firstErr) {
+				if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil && !errors.Is(err, tc.firstErr) {
 					t.Fatal(err)
 				}
 			}
@@ -291,7 +290,7 @@ func TestLogicalUnconfirmedInputExpiresReleasesQueueAndRetriesOnce(t *testing.T)
 		t.Fatal(err)
 	}
 	c, _ := d.LogicalConversation(ctx, "server", "side-chat")
-	_ = s.drainLogicalInput(ctx, d, c) // dispatched; the reply is lost: in doubt
+	_ = s.logicalHistory().DrainLogicalInput(ctx, d, c) // dispatched; the reply is lost: in doubt
 
 	// Sent now, behind the unconfirmed one: the answer says so at once, with the bubble.
 	raw, _ = json.Marshal(map[string]any{"session_id": "side-chat", "client_msg_id": "later", "text": "second words"})
@@ -319,7 +318,7 @@ func TestLogicalUnconfirmedInputExpiresReleasesQueueAndRetriesOnce(t *testing.T)
 	// Within the deadline: asked again, still waiting, nothing sent again, nothing overtakes.
 	for range 2 {
 		c, _ = d.LogicalConversation(ctx, "server", "side-chat")
-		_ = s.drainLogicalInput(ctx, d, c)
+		_ = s.logicalHistory().DrainLogicalInput(ctx, d, c)
 	}
 	if sends["lost"] != 1 || sends["later"] != 0 || receipts == 0 {
 		t.Fatalf("ambiguous input repeated or overtaken before its deadline: %v receipts=%d", sends, receipts)
@@ -328,7 +327,7 @@ func TestLogicalUnconfirmedInputExpiresReleasesQueueAndRetriesOnce(t *testing.T)
 	// Past it: expired, the queue goes on by itself in the same pass.
 	now = now.Add(logicalhistory.LogicalInputDeliveryDeadline + time.Second)
 	c, _ = d.LogicalConversation(ctx, "server", "side-chat")
-	if err := s.drainLogicalInput(ctx, d, c); err != nil {
+	if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil {
 		t.Fatal(err)
 	}
 	if sends["lost"] != 1 || sends["later"] != 1 {
@@ -353,7 +352,7 @@ func TestLogicalUnconfirmedInputExpiresReleasesQueueAndRetriesOnce(t *testing.T)
 	}
 	for range 2 {
 		c, _ = d.LogicalConversation(ctx, "server", "side-chat")
-		if err := s.drainLogicalInput(ctx, d, c); err != nil {
+		if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -377,7 +376,7 @@ func TestLogicalUnconfirmedInputExpiresReleasesQueueAndRetriesOnce(t *testing.T)
 	}
 	for range 2 {
 		c, _ = d.LogicalConversation(ctx, "server", "side-chat")
-		if err := s.drainLogicalInput(ctx, d, c); err != nil {
+		if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -412,14 +411,14 @@ func TestLogicalExpiredInputDeleteIsAuditedAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, _ := d.LogicalConversation(ctx, "server", "side-chat")
-	_ = s.drainLogicalInput(ctx, d, c)
+	_ = s.logicalHistory().DrainLogicalInput(ctx, d, c)
 	path := "/api/v1/assistant/conversations/side-chat/undelivered/gone"
 	if code, _ := conversationSwitchTestCall(t, s, "DELETE", path, "", ""); code != 409 {
 		t.Fatalf("input still awaiting its receipt was deleted: %d", code)
 	}
 	now = now.Add(logicalhistory.LogicalInputDeliveryDeadline + time.Second)
 	c, _ = d.LogicalConversation(ctx, "server", "side-chat")
-	if err := s.drainLogicalInput(ctx, d, c); err != nil {
+	if err := s.logicalHistory().DrainLogicalInput(ctx, d, c); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {

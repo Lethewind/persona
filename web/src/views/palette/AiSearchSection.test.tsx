@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiSearchDriver, AiSearchHeaderControls, AiSearchResultsPanel, type PaletteAiSearchState } from "./AiSearchSection";
 import type { Machine, Session } from "../../lib/types";
+import { PALETTE_TYPE } from "./palette-type";
 import { useState } from "react";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -144,6 +145,9 @@ describe("AiSearchSection", () => {
     expect(hit.textContent).toContain("Private chat server key");
     expect(hit.textContent).toContain("Matches chat server key");
     expect(hit.textContent).toContain("95%");
+    // a result row reads at the palette's row size (13 px), as every other palette row, with no half or 14 px sizes
+    expect(hit.querySelector("[data-ai-search-title]")?.className).toContain(PALETTE_TYPE.row);
+    expect(host.innerHTML).not.toMatch(/\btext-(?:sm|xs|base)\b|text-\[[\d.]+px\]/);
 
     const splitBtn = host.querySelector<HTMLButtonElement>('[data-ai-search-open-split="s:m1/s-chat"]')!;
     await act(async () => {

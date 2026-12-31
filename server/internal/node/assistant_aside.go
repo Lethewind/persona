@@ -97,13 +97,13 @@ func (n *Node) assistantAsideRPC(ctx context.Context, p assistantAsideParams) (a
 // asideRefusal is the agent of assistant conversation s, or why it cannot have a side chat.
 func (n *Node) asideRefusal(s proto.Session) (agent, reason string) {
 	id := s.SessionID
-	isGuest, _, _, _, _ := n.guestSessionInfo(id, s.Cwd)
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(id, s.Cwd)
 	switch {
 	case !s.Assistant && !n.isAssistantSession(id):
 		return "", "Side chats of this kind are for assistant conversations"
 	case isGuest:
 		return "", "A guest conversation cannot have a side chat"
-	case n.isVisitorSession(id):
+	case n.sessionFlags().Visitor(id):
 		return "", "A visitor session cannot have a side chat"
 	case s.Archived:
 		return "", "This conversation is archived"

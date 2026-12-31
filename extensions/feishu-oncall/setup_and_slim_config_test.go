@@ -82,6 +82,8 @@ func TestManifestSlimConfigAndVersion(t *testing.T) {
 	}
 
 	expectedGroups := map[string]string{
+		"test_chat_id": "[Core]", "diagnostic_machines": "[Optional]", "trace_directory": "[Archive]", "trace_chat_ids": "[Archive]",
+		"owner_join_mode": "[Optional]", "owner_join_profile": "[Optional]", "owner_join_chats": "[Optional]", "owner_join_inviters": "[Optional]",
 		"diagnostic_commands": "[Optional]", "alert_title_pattern": "[Optional]", "alert_url_pattern": "[Optional]", "playbook": "[Optional]",
 		"evidence_mode":            "[Core]",
 		"bot_name":                 "[Core]",

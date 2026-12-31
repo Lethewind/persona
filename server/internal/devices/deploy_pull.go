@@ -234,13 +234,14 @@ func (m *Machine) pullNodeUpdate(
 		}
 		return nil, "", "", nil, err
 	}
-	if res.ID == "" {
+	id := string(res.ID)
+	if id == "" {
 		return nil, "", "", nil, i18n.Err("devices-deploy.bad_transaction")
 	}
 	abort := func() {
 		actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_, _ = buswire.Call(actx, peer, devicewire.NodeUpdateAbortMethod, proto.NodeUpdateAbortParams{ID: res.ID})
+		_, _ = buswire.Call(actx, peer, devicewire.NodeUpdateAbortMethod, proto.NodeUpdateAbortParams{ID: id})
 	}
 	if res.Offset <= 0 || res.Offset > nodeupdate.MaxSize {
 		abort()
@@ -251,9 +252,9 @@ func (m *Machine) pullNodeUpdate(
 		return nil, "", "", nil, err
 	}
 	record.beginSent = true
-	record.TransactionID = res.ID
+	record.TransactionID = id
 	if record.BootstrapSizeCliff {
 		record.clearBootstrapSizeCliff()
 	}
-	return peer, preVersion, res.ID, abort, nil
+	return peer, preVersion, id, abort, nil
 }

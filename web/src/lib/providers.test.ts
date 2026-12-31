@@ -226,6 +226,11 @@ describe("providerBody", () => {
     expect(b).not.toHaveProperty("models");
     expect(b).not.toHaveProperty("effort");
   });
+  it("sends proxy_changed when proxy was edited even if the final value equals the masked view", () => {
+    const old: ProviderView = { ...stored, proxy: "http://proxy.example.com:8080" };
+    const f = { ...formFromView(old), proxy: "http://proxy.example.com:8080", proxy_touched: true };
+    expect(providerBody(f, old)).toMatchObject({ proxy: "http://proxy.example.com:8080", proxy_changed: true });
+  });
   it("unchecking a model sends the new list", () => {
     const f = formFromView(stored);
     f.models[1] = { ...f.models[1], checked: false };

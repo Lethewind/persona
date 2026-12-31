@@ -226,6 +226,29 @@ type FleetSessions struct {
 // a list that fits in the same bus budget as a whole event.
 const FleetSessionsEnvelopeBytes = len("{\"event\":\"" + EventFleetSessions + "\",\"params\":}\n")
 
+// FleetSessionsPage transfers the original FleetSessions JSON, including metadata. An empty data
+// field offers a revision (SHA-256 of the JSON). Attempt increases on each offer in a handshake.
+type FleetSessionsPage struct {
+	MachineID wireids.MachineID `json:"machine_id"`
+	Revision  string            `json:"revision"`
+	Attempt   uint64            `json:"attempt"`
+	Size      int               `json:"size"`
+	Offset    int               `json:"offset"`
+	Data      []byte            `json:"data"`
+}
+
+// FleetSessionsProgress acknowledges contiguous bytes. Next == Size means the list was applied.
+type FleetSessionsProgress struct {
+	Next int `json:"next"`
+}
+
+const MethodFleetSessionsPage = "fleet.sessions_page"
+
+// Bound the one unfinished revision per machine independently of the per-frame bus limit.
+const MaxFleetSessionsBytes = 256 << 20
+
+var FleetSessionsPageMethod = buswire.Method[FleetSessionsPage, FleetSessionsProgress]{Name: MethodFleetSessionsPage}
+
 // FleetSessionsPatch counts patches since the last whole list in Base (zero for the first patch). Rows contains
 // the original JSON of changed or new rows. Order, when present, replaces the whole order and drops unlisted ids.
 // Muted, Spaces and TodosTold replace their whole fields when present, with an empty array clearing the field.

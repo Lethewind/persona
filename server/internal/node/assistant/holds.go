@@ -75,22 +75,27 @@ func (m HeldModel) Execution() (e modelswitch.Execution, opening *record.Opening
 // Expired: a hold for this exact request ended by its age. None after a restart, and another model chosen, are not that.
 func (m HeldModel) Expired() bool { return m.expired }
 
-// Known: a hold decided this. Without one a marker left by an earlier node process may still say (AfterRestart).
-func (m HeldModel) Known() bool { return m.known }
-
 // Hold keeps conversation id on to, which answered at at after a recovery moved it away from from.
 func (o *Owner) Hold(id, launcher string, from, to modelswitch.Execution, opening *record.OpeningRecord, at time.Time) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	o.holdLocked(id, launcher, from, to, opening, at)
+}
+
+func (o *Owner) holdLocked(id, launcher string, from, to modelswitch.Execution, opening *record.OpeningRecord, at time.Time) {
 	o.holds.Add(Holds{held: map[string]hold{id: {launcher: launcher, from: from, to: to, opening: opening, at: at, until: at.Add(HoldDuration)}}})
 }
 
 // Held is what conversation id's message asking for asked on launcher runs on: the fallback while its hold lasts and the
 // message asks for the model the switch moved away from, else what it asks for. Another model asked for leaves the hold
-// as it is; it ends once that choice's input went in (ModelChosen).
+// as it is; it ends once that choice's input went in (CommitModelChoice).
 func (o *Owner) Held(id, launcher string, asked modelswitch.Execution) HeldModel {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	return o.heldLocked(id, launcher, asked)
+}
+
+func (o *Owner) heldLocked(id, launcher string, asked modelswitch.Execution) HeldModel {
 	asked.NewModelChoice = false
 	h, ok := o.holds.held[id]
 	if !ok {
@@ -117,6 +122,7 @@ func (o *Owner) Held(id, launcher string, asked modelswitch.Execution) HeldModel
 func (h hold) answering(asked modelswitch.Execution) modelswitch.Execution {
 	e := h.to
 	e.Origin, e.OriginKnown = asked.Origin, asked.OriginKnown
+	e.Supervision = asked.Supervision
 	e.IsMain, e.Public, e.Interject, e.Ultracode = asked.IsMain, asked.Public, asked.Interject, asked.Ultracode
 	e.SupervisionInstructions, e.SupervisionRole, e.StyleInstructions = asked.SupervisionInstructions, asked.SupervisionRole, asked.StyleInstructions
 	e.NewModelChoice, e.PersistedModel, e.FromRecovery = false, false, true
@@ -133,11 +139,9 @@ func AfterRestart(asked modelswitch.Execution, launcher string, marker *proto.Mo
 	return asked
 }
 
-// ModelChosen ends conversation id's hold: another model was chosen and its input went in. A recent one still keeps a
+// modelChosenLocked ends conversation id's hold: another model was chosen and its input went in. A recent one still keeps a
 // repeated refusal from spending its same-model retry again.
-func (o *Owner) ModelChosen(id string) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+func (o *Owner) modelChosenLocked(id string) {
 	if h, ok := o.holds.held[id]; ok && time.Since(h.at) < RefusalSticky {
 		h.until = time.Time{}
 		o.holds.held[id] = h
@@ -152,13 +156,6 @@ func (o *Owner) Holding(id string) bool {
 	defer o.mu.Unlock()
 	_, ok := o.holds.held[id]
 	return ok
-}
-
-// ForgetHold ends conversation id's hold and all it kept in mind: the refused turns are gone from its context.
-func (o *Owner) ForgetHold(id string) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	delete(o.holds.held, id)
 }
 
 // LeaveHolds takes what this connection knows for the next one.
@@ -207,11 +204,9 @@ func (o *Owner) RouteUnavailable(id, launcher, model, resolved string, at time.T
 	}
 }
 
-// ServedAgain ends conversation id's hold and forgets that launcher did not serve the configured model that marker says
+// servedAgainLocked ends conversation id's hold and forgets that launcher did not serve the configured model that marker says
 // it was moved away from.
-func (o *Owner) ServedAgain(id, launcher, configured string, marker *proto.ModelRecovery) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+func (o *Owner) servedAgainLocked(id, launcher, configured string, marker *proto.ModelRecovery) {
 	delete(o.holds.held, id)
 	for _, k := range assistantrecovery.DropUnavailableKeys(o.holds.unavailable, launcher, configured, marker) {
 		delete(o.holds.unavailable, k)

@@ -1,7 +1,6 @@
 package tray
 
 import (
-	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -816,11 +815,16 @@ func (b *book) splitAnalysis(in *assistantwire.TrayInput, loc *time.Location, an
 
 	var plansWaiting []*row
 	if len(in.Plans) > 0 {
-		for _, id := range slices.Sorted(maps.Keys(in.Plans)) {
-			p := in.Plans[id]
+		var ids []string
+		for id, p := range in.Plans {
 			if ((isMain && p.Space != "health") || p.Conversation == conversation) && p.State == "open" {
-				plansWaiting = append(plansWaiting, &row{key: "plan:" + string(p.ID), createdAt: p.CreatedAt})
+				ids = append(ids, id)
 			}
+		}
+		slices.Sort(ids)
+		for _, id := range ids {
+			p := in.Plans[id]
+			plansWaiting = append(plansWaiting, &row{key: "plan:" + string(p.ID), createdAt: p.CreatedAt})
 		}
 		slices.SortStableFunc(plansWaiting, func(a, c *row) int {
 			if d := sign(byTime(a.createdAt, c.createdAt)); d != 0 {

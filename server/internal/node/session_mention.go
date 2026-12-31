@@ -50,7 +50,7 @@ func (s sessionNotes) note(language, machine, session string) string {
 // runtime's session, the node's own send) and before the send is recorded for its echo, so the transcript's line is
 // the text recorded.
 func (n *Node) withSessionMentions(ctx context.Context, id, text string) string {
-	isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
+	isGuest, _, _, _, _ := n.guests(nil).Resolve(id, "")
 	if !strings.Contains(text, sessionMentionURL) || n.isAssistantSession(id) || isGuest {
 		return text
 	}

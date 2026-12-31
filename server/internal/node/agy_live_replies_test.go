@@ -67,7 +67,7 @@ func TestAgyACPDeltaMeasuresTTFTWhenSuppressed(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			f.n.live.agyOff.Store(tc.off)
+			f.n.liveBook.SetAgyOff(tc.off)
 			f.n.ttft.arm(f.id, time.Now().Add(-time.Second), "")
 			f.send(t, "first token")
 			if !f.n.ttft.has(f.id) {
@@ -84,7 +84,7 @@ func TestAgyACPDeltaOffStillForwardsWatchedClear(t *testing.T) {
 	}
 	f.send(t, "partial")
 	waitFor(t, "partial AGY delta", func() bool { return len(f.texts()) == 1 })
-	f.n.live.agyOff.Store(true)
+	f.n.liveBook.SetAgyOff(true)
 	f.send(t, "")
 	f.send(t, "hidden")
 	f.send(t, "")

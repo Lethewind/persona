@@ -133,7 +133,7 @@ func ExecuteToolErrorRecall(
 	}
 	source := strings.TrimSpace(extID)
 	for _, it := range res.Items {
-		if !recallItemAllowedForScene(it, callerScene, string(domain), authTiers) {
+		if !recallItemAllowedForScene(it, callerScene, strings.TrimSpace(in.ownership.space), string(domain), authTiers) {
 			continue
 		}
 		if in.itemAllowed != nil && !in.itemAllowed(callCtx, source, it.ID) {

@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/machineops"
 	"github.com/nwverse/persona/server/internal/node/netdiag"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/switchflow"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -108,7 +109,7 @@ type managedRestartKey struct{}
 
 // refreshManagedLauncher runs under the session's input lock. It carries no pending switch and cannot consume one.
 func (n *Node) refreshManagedLauncher(ctx context.Context, id, pane string) (bool, error) {
-	if n.restarting(id) {
+	if n.switching().UnderWay(id) {
 		return false, nil
 	}
 	st, had := n.state.Get(id)
@@ -137,7 +138,7 @@ func (n *Node) refreshManagedLauncher(ctx context.Context, id, pane string) (boo
 	if !ok || l.AgentType() != "claude" {
 		return false, nil
 	}
-	pctx, cancel := context.WithTimeout(ctx, switchProbeWait)
+	pctx, cancel := context.WithTimeout(ctx, switchflow.ProbeWait)
 	defer cancel()
 	if l.Withheld {
 		if n.switchBusy(pctx, id) != "" {
@@ -165,20 +166,22 @@ func (n *Node) refreshManagedLauncher(ctx context.Context, id, pane string) (boo
 		return false, nil
 	}
 
-	defer n.markSwitching(id)()
-	a, h, ref, err := n.switchSession(pctx, id, false)
+	defer n.books().Switches().Mark(id)()
+	flow := n.switching()
+	site, err := flow.Site(pctx, id, false, switchflow.SwitchUnsupported)
 	if err != nil {
 		return false, err
 	}
+	a := site.Agent()
 	cwd := n.switchCwd(id, a)
 	if cwd == "" {
 		return false, refusal(notDelivered, "Cannot find the conversation's folder to resume it with updated provider settings.", nil)
 	}
 	execution := n.ranExecution(id, st.LaunchRestore())
 	if _, _, err := n.checkSwitchLauncher(pctx, id, name, execution.Model); err != nil {
-		return false, modelswitch.AsSwitchError(err, modelswitch.SwitchUnsupported)
+		return false, switchflow.AsSwitchError(err, switchflow.SwitchUnsupported)
 	}
-	if err := n.refreshHosts(pctx, h); err != nil {
+	if err := n.refreshHosts(pctx, site.Host()); err != nil {
 		return false, refusal(notDelivered, "Cannot verify that the terminal is idle to apply updated provider settings.", nil)
 	}
 	current, live := n.agent(id)
@@ -205,24 +208,20 @@ func (n *Node) refreshManagedLauncher(ctx context.Context, id, pane string) (boo
 	r := n.resumeWith(id, sendOpts{})
 	row := proto.Session{SessionID: id, Cwd: cwd, Launcher: name, Agent: "claude", Status: proto.StatusIdle,
 		Starting: true, StartedByPersona: had, UpdatedAt: time.Now().UTC(), WorkspaceID: a.WorkspaceID}
-	row.SetPendingChanges(n.pendingSwitch(id), nil)
-	if !n.switches().begin(id, row) {
-		return false, modelswitch.SwitchUnderWay()
+	row.SetPendingChanges(n.switching().Pending(id), nil)
+	release, ok := flow.Occupy(id, row)
+	if !ok {
+		return false, switchflow.SwitchUnderWay()
 	}
-	defer func() {
-		if serving := n.switches().end(id); serving != nil && serving != n {
-			serving.notifySessionsSoon()
-		}
-		n.notifySessionsSoon()
-	}()
+	defer release()
 	// Like an explicit switch, finish the process replacement once the quit starts. The message still obeys ctx.
 	wctx, stop := context.WithTimeout(context.WithoutCancel(ctx), managedRestartWait)
 	defer stop()
-	shells, dir, err := n.quitForLauncherRestart(wctx, id, name, a, h, ref)
-	if err != nil {
+	terminal := flow.Terminal(id, id, site, claudeCLI{plainCLI{n}}.StillOpen)
+	if err := terminal.Leave(wctx, "on "+name+" as before", nil); err != nil {
 		return false, err
 	}
-	sctx, stopStart := switchStartCtx(wctx, a, h, ref, shells, dir, cwd)
+	sctx, stopStart := terminal.Starting(wctx, cwd)
 	defer stopStart()
 	if r.taskID != "" {
 		sctx, _ = withTaskSpace(sctx, r.taskID, r.workspaceID, r.workspaceLabel)

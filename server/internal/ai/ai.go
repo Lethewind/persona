@@ -180,7 +180,7 @@ func NewRun(cfg Config, run func(context.Context, Request) (Reply, error)) *Clie
 	if cfg.RunLauncher != "" && run != nil {
 		g := gateForRun(cfg)
 		return &Client{cfg: cfg, run: func(ctx context.Context, r Request) (Reply, error) {
-			return g.run(ctx, r, run)
+			return g.run(ctx, cfg, r, run)
 		}}
 	}
 	return &Client{cfg: cfg, run: run}
@@ -580,6 +580,13 @@ func (c *Client) chat(ctx context.Context, r Request) (Reply, error) {
 			_ = g.done(t, finding(), false, errUnwound)
 		}
 	}()
+	if a := admissionFor(c.cfg); a != nil {
+		defer a.release()
+		copied := *hc
+		a.next = hc.Transport
+		copied.Transport = a
+		hc = &copied
+	}
 	var reply Reply
 	var breakdown outputBreakdown
 	var answered bool

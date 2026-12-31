@@ -8,6 +8,7 @@ import (
 	"time"
 
 	directionowner "github.com/nwverse/persona/server/internal/assistant/conversation/direction"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/source"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
@@ -284,7 +285,7 @@ func (s *Service) expireExternalReviews(ctx context.Context, now time.Time) erro
 }
 
 // Recheck after any policy or task lookup that released the book lock.
-func authorizeExternalReview(ctx context.Context, it *record.InboxItem, session string, in suggestIn, now time.Time) error {
+func authorizeExternalReview(ctx context.Context, it *record.InboxItem, session string, in assist.SuggestIn, now time.Time) error {
 	if !it.Open() || it.ExternalRouteOf != it.Last || !it.ReviewPending() ||
 		!inboxreconcile.MatchesReview(it.ExternalReview, it.ExternalAsked, it.Last, it.ExternalReviewGen, now) {
 		return errStaleInboxTurn

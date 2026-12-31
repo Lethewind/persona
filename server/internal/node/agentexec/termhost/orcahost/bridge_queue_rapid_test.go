@@ -157,12 +157,12 @@ func (m *queueMachine) pass(t *rapid.T) {
 // queueLocal is as much of the node as the bridge needs for a chat's messages: a picture's data is its file here.
 type queueLocal struct{ BridgeLocal }
 
-func (queueLocal) StartPrefix() string            { return "persona-" }
-func (queueLocal) Preview(s string) string        { return s }
-func (queueLocal) LauncherModelLimit() int        { return 10 }
-func (queueLocal) PublishChats(map[string]string) {}
-func (queueLocal) PublishBotHomes(*BotHomes)      {}
-func (queueLocal) BotsChanged()                   {}
+func (queueLocal) StartPrefix() string                 { return "persona-" }
+func (queueLocal) Preview(s string) string             { return s }
+func (queueLocal) LauncherModelLimit() int             { return 10 }
+func (queueLocal) PublishChats(map[string]string)      {}
+func (queueLocal) PublishBotHomes(*BotHomes)           {}
+func (queueLocal) BotsChanged(map[string]proto.BotRef) {}
 func (queueLocal) BotQuestions() []orcawire.BotQuestion {
 	return nil
 }

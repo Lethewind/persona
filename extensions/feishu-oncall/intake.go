@@ -317,6 +317,11 @@ func (s *oncallStore) createIntakeRun(p startRunParams) (*oncallCase, *oncallRun
 	if err != nil {
 		return nil, nil, nil, rec, err
 	}
+	if p.machine != "" {
+		if _, err = tx.Exec("INSERT INTO run_routes(run_id,machine,event_key,waiting) VALUES(?,?,?,?)", run.ID, p.machine, p.DispatchKey, p.waitForMachine); err != nil {
+			return nil, nil, nil, rec, err
+		}
+	}
 	status := "pending"
 	if p.SkipPersonaEvent {
 		status = "dispatched"
@@ -368,6 +373,11 @@ func (b *feishuBot) resumeIntakeJob(ctx context.Context, key string, rec intakeR
 		return nil, nil, errors.New("intake case scope mismatch")
 	}
 	if !rec.Confirmed && job.Status == "pending" && job.PersonaSessionID == "" && job.PersonaTodoID == "" {
+		if route, e := b.store.route(job.RunID); e != nil {
+			return nil, nil, e
+		} else if route.machine != "" && (c.Status == "closed" || !b.canReadHistory(c.ChatID, c.ChatName)) {
+			return nil, nil, errors.New("paused by case or group policy")
+		}
 		if err = b.deliverIntakeJob(ctx, key, rec, *job); err != nil {
 			return nil, nil, err
 		}
@@ -378,6 +388,10 @@ func (b *feishuBot) resumeIntakeJob(ctx context.Context, key string, rec intakeR
 }
 
 func (b *feishuBot) deliverIntakeJob(ctx context.Context, key string, rec intakeRecord, job oncallPersonaJob) error {
+	ready, err := b.readyForDispatch(ctx, job)
+	if err != nil || !ready {
+		return err
+	}
 	job.PersonaTodoID, job.PersonaSessionID = rec.TodoID, rec.SessionID
 	job.TriggerText = appendAttachmentsSection(job.TriggerText, b.filterValidAttachmentPaths(rec.Paths))
 	var prefs string

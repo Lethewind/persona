@@ -7,15 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
-	"sync/atomic"
-	"testing"
-	"time"
-
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
 )
 
 // quietSweepStore is the hub's store for the history sweep's quiet tests: in memory, with a durable deletion ledger as
@@ -542,7 +541,7 @@ func newPendingSweep(t *testing.T, n int, pending ...string) (*Service, *pending
 func TestLogicalSweepAsksOnceWhichConversationsHaveInput(t *testing.T) {
 	s, st := newPendingSweep(t, 6, "chat-3")
 	st.rows[5].Switch = &db.ConversationSwitch{OperationID: "op-5", ExpectedEpoch: 1, Phase: "preparing", CreatedAt: time.Now()}
-	s.logicalSweep(t.Context())
+	s.logicalHistory().LogicalSweep(t.Context())
 	want := map[[2]string]bool{{"server", "chat-3"}: true, {"server", "chat-5"}: true}
 	for len(want) > 0 {
 		select {
@@ -574,7 +573,7 @@ func TestLogicalSweepAdvancesNothingWhenTheInputReadFails(t *testing.T) {
 	s, st := newPendingSweep(t, 3, "chat-1")
 	st.rows[2].Switch = &db.ConversationSwitch{OperationID: "op-2", ExpectedEpoch: 1, Phase: "preparing", CreatedAt: time.Now()}
 	st.batchErr = errors.New("database unavailable")
-	s.logicalSweep(t.Context())
+	s.logicalHistory().LogicalSweep(t.Context())
 	select {
 	case got := <-st.advanced:
 		t.Fatalf("advanced %v without knowing which conversations have input", got)

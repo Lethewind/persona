@@ -3,7 +3,7 @@ package assistant
 import "testing"
 
 func TestZeroSessionsIsUsable(t *testing.T) {
-	var s Sessions // a zero-value switchShare literal that never went through NewSessions
+	var s Sessions // one that never went through NewSessions
 	dir := s.Execution()
 	if dir == nil {
 		t.Fatal("Execution on a zero Sessions returned nil")

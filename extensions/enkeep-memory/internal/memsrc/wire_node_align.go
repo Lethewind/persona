@@ -58,18 +58,20 @@ const (
 // Populated asynchronously from local cache; memory.entries reads only
 // immutable snapshots with zero RPCs.
 type WireSessionPlace struct {
-	Found     bool   `json:"found"`
-	LogicalID string `json:"logical_id,omitempty"`
-	Main      bool   `json:"main,omitempty"`
-	Space     string `json:"space,omitempty"`
-	Project   string `json:"project,omitempty"`
+	Found       bool   `json:"found"`
+	LogicalID   string `json:"logical_id,omitempty"`
+	Main        bool   `json:"main,omitempty"`
+	Space       string `json:"space,omitempty"`
+	SpaceDomain string `json:"space_domain,omitempty"`
+	Project     string `json:"project,omitempty"`
 }
 
-// WireConversationPlace holds the resolved Hub space and project slug for one
+// WireConversationPlace holds the resolved Hub space, space domain, and project slug for one
 // assistant conversation keyed by its bare conversation ID (without "chats/persona-").
 type WireConversationPlace struct {
-	Space   string `json:"space,omitempty"`
-	Project string `json:"project,omitempty"`
+	Space       string `json:"space,omitempty"`
+	SpaceDomain string `json:"space_domain,omitempty"`
+	Project     string `json:"project,omitempty"`
 }
 
 type wireLookupRes[T comparable] struct {
@@ -286,11 +288,12 @@ func BuildWirePlaceIndex(projects []entry.KBProject, projectDirs map[string][]st
 				continue
 			}
 			idx.Sessions[nk] = WireSessionPlace{
-				Found:     v.Found,
-				LogicalID: v.LogicalID,
-				Main:      v.Main,
-				Space:     v.Space,
-				Project:   v.Project,
+				Found:       v.Found,
+				LogicalID:   v.LogicalID,
+				Main:        v.Main,
+				Space:       v.Space,
+				SpaceDomain: v.SpaceDomain,
+				Project:     v.Project,
 			}
 		}
 	}
@@ -302,8 +305,9 @@ func BuildWirePlaceIndex(projects []entry.KBProject, projectDirs map[string][]st
 				continue
 			}
 			idx.Conversations[nk] = WireConversationPlace{
-				Space:   v.Space,
-				Project: v.Project,
+				Space:       v.Space,
+				SpaceDomain: v.SpaceDomain,
+				Project:     v.Project,
 			}
 		}
 	}
@@ -461,7 +465,7 @@ func computeWirePlaceIndexVersion(idx *WirePlaceIndex) string {
 			if v.Main {
 				mainFlag = "1"
 			}
-			writeSep(tag, v.LogicalID+"|"+mainFlag+"|"+v.Space+"|"+v.Project)
+			writeSep(tag, v.LogicalID+"|"+mainFlag+"|"+v.Space+"|"+v.SpaceDomain+"|"+v.Project)
 		}
 	}
 	if len(idx.Conversations) > 0 {
@@ -472,12 +476,48 @@ func computeWirePlaceIndexVersion(idx *WirePlaceIndex) string {
 		sort.Strings(ks)
 		for _, k := range ks {
 			v := idx.Conversations[k]
-			writeSep("c:"+k, v.Space+"|"+v.Project)
+			writeSep("c:"+k, v.Space+"|"+v.SpaceDomain+"|"+v.Project)
 		}
 	}
 	var sum [16]byte
 	h.Sum(sum[:0])
 	return "idx:" + hex.EncodeToString(sum[:])
+}
+
+// SpaceDomains extracts the normalized Hub-resolved space -> domain map from
+// the index's cached conversations and sessions. Returns nil when no space
+// carries a Hub-resolved domain (for example, on older hubs).
+func (idx *WirePlaceIndex) SpaceDomains() map[string]string {
+	if idx == nil {
+		return nil
+	}
+	var out map[string]string
+	record := func(space, domain string) {
+		sp := strings.ToLower(strings.TrimSpace(space))
+		if sp == "" {
+			return
+		}
+		dom := NormalizeHubSpaceDomain(domain)
+		if sp == WireDomainHealth {
+			dom = WireDomainHealth
+		}
+		if dom == "" {
+			return
+		}
+		if out == nil {
+			out = make(map[string]string, 4)
+		}
+		out[sp] = dom
+	}
+	for _, c := range idx.Conversations {
+		record(c.Space, c.SpaceDomain)
+	}
+	for _, s := range idx.Sessions {
+		if s.Found && !s.Main {
+			record(s.Space, s.SpaceDomain)
+		}
+	}
+	return out
 }
 
 func wirePlaceKey(p settle.WirePlace) string {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/ledger"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
@@ -129,7 +130,7 @@ type inboxScopedResponse struct {
 	Items         []record.InboxItem                `json:"items"`
 	Scope         inboxScopeAnswer                  `json:"scope"`
 	StoredSources *assistantwire.InboxStoredSources `json:"stored_sources,omitempty"`
-	Triage        InboxTriage                       `json:"triage"`
+	Triage        assist.TriageStatus               `json:"triage"`
 	AIVisible     bool                              `json:"ai_visible,omitempty"`
 }
 

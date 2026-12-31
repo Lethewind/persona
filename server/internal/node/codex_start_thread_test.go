@@ -119,7 +119,7 @@ func TestCodexStartSettingsWithoutEffortOnSharedDaemon(t *testing.T) {
 			e.CodexEffortFallback = proto.CodexFallbackNotify
 			prompt := ""
 			if tc.name == "shared model with prompt fallback" {
-				if err := os.WriteFile(n.codexConfigPath(), []byte("developer_instructions = 'Configured policy.'\n"), 0o600); err != nil {
+				if err := os.WriteFile(codexhome.ConfigPath(n.codexHome()), []byte("developer_instructions = 'Configured policy.'\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				prompt = nodekit.TaskFallback("Review the change.", e.TaskInstructions)
@@ -197,7 +197,7 @@ func TestCodexStartThreadInheritsConfiguredSettings(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n, _, cwd, rf, _ := codexStartSettingsFixture(t)
 			config := []byte("model_reasoning_effort = 'low'\ndeveloper_instructions = 'Configured policy.'\n")
-			if err := os.WriteFile(n.codexConfigPath(), config, 0o600); err != nil {
+			if err := os.WriteFile(codexhome.ConfigPath(n.codexHome()), config, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			e := modelExecution{Effort: tc.effort, TaskInstructions: tc.instructions, CodexEffortFallback: proto.CodexFallbackNotify}

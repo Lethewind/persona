@@ -3,6 +3,7 @@
 // Keeps `core/navigation.switch-assistant`, main-chat navigation, and sidebar collapse host-protected,
 // never reads or writes legacy `/navigation` page groups, and preserves zero-disturbance bundled defaults.
 import type { ShellContribution } from "../core/ui-contracts";
+import { DEFAULT_SIDEBAR_AGENTS, type ProjectedSidebarAgents } from "../lib/sidebar-agents-placement";
 import { DEFAULT_ROW_DISPLAY, type SidebarRowDisplayPrefs } from "../lib/sidebar-display";
 import { RECENT_DEFAULT } from "../lib/sidebar-recent";
 import type { PublicPlacements } from "../lib/ui-placements-client";
@@ -22,6 +23,8 @@ import type {
   UIPlacementIndentChoices,
   UIPlacementVisibility,
 } from "../lib/ui-placements-wire";
+
+export { DEFAULT_SIDEBAR_AGENTS, type ProjectedSidebarAgents };
 
 export type SidebarHeaderVariant = "icon" | "icon-label";
 export type SidebarConversationVariant = "three-column" | "default" | "compact";
@@ -407,36 +410,6 @@ export function projectSidebarConversations(
     indent: resolveSidebarConversationIndent(resolved.indent, choice),
   };
 }
-
-export interface ProjectedSidebarAgents {
-  showSection: boolean;
-  /** True when `core/navigation.sidebar-agents-section` was explicitly pinned via user override. */
-  explicitPinned?: boolean;
-  showCounts: boolean;
-  showPinnedChip: boolean;
-  showDisplay: boolean;
-  showAdd: boolean;
-  showArchives: boolean;
-  showMarkAllSeen: boolean;
-  showSnoozed: boolean;
-  showHiddenSessions: boolean;
-  showHistory: boolean;
-  showTerminal: boolean;
-}
-
-export const DEFAULT_SIDEBAR_AGENTS: ProjectedSidebarAgents = {
-  showSection: true,
-  showCounts: true,
-  showPinnedChip: false,
-  showDisplay: true,
-  showAdd: true,
-  showArchives: true,
-  showMarkAllSeen: true,
-  showSnoozed: false,
-  showHiddenSessions: false,
-  showHistory: false,
-  showTerminal: true,
-};
 
 export function projectSidebarAgents(
   placements: PublicPlacements | undefined,

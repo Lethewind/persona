@@ -16,6 +16,7 @@ import { cx, Spinner } from "../../ui/atoms";
 import { HeaderActions, type HeaderAction } from "../../ui/HeaderActions";
 import type { MenuItem } from "../../ui/menu-model";
 import { Icon } from "../../ui/icons";
+import { Empty } from "../../ui/Empty";
 import { FileGlyph } from "./files/file-glyph";
 import { PanelHeader } from "../../ui/PanelHeader";
 import { t } from "../../i18n";
@@ -549,10 +550,7 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
             </section>
           ))}
           {!foldLoading && !selectedEdits.length && (
-            <div className="flex h-full min-h-32 flex-col items-center justify-center gap-2 p-5 text-center text-label text-ink-3">
-              <Icon name="fileDiff" size={22} />
-              {t("session-changes.empty")}
-            </div>
+            <Empty icon="fileDiff" title={t("session-changes.empty")} className="h-full min-h-32 p-5" />
           )}
         </div>
       </div>

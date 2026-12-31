@@ -134,7 +134,7 @@ func (n *Node) assistantSegment(ctx context.Context, method string, raw json.Raw
 		}
 		ctx = context.WithValue(ctx, workspaceRuntimeKey{}, h)
 	}
-	return nodeassistant.SegmentRequest(ctx, method, p, n.state, n.handleMethod, n.assistantExec().Segments().Start, n.segmentInputAccepted, n.echoes.AcceptedRecord, n.isOwnerAssistantOrSpacePath)
+	return nodeassistant.SegmentRequest(ctx, method, p, n.state, n.handleMethod, n.assistantExec().Segments().Start, n.segmentInputAccepted, n.echoes.AcceptedRecord, n.guestPaths(nil).OwnerPath)
 }
 
 // preparesSegments is a CLI the node prepares and retires segments of in processes of its own.

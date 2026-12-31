@@ -209,6 +209,7 @@ func WorkspacePrepared(created, reused, nodeDispatched bool) bool {
 // distinguishing pre-workspace read-only timeouts from unsafe side-effect or commit boundaries.
 type AssignFailureOutcome struct {
 	probeTimedOut    bool
+	refused          bool
 	workspaceTouched bool
 	commitAttempted  bool
 	versionConflict  bool
@@ -228,11 +229,24 @@ func NewAssignFailureOutcome(probeTimedOut, workspaceTouched, commitAttempted, v
 	}
 }
 
+// NewAssignRefusalOutcome builds the outcome of a confirmed refusal made before any workspace
+// preparation or commit attempt: the candidate cannot host the task, so the next ranked machine
+// may be tried without marking this one as timed out.
+func NewAssignRefusalOutcome(versionConflict, parentCanceled, budgetExhausted bool) AssignFailureOutcome {
+	return AssignFailureOutcome{
+		refused:         true,
+		versionConflict: versionConflict,
+		parentCanceled:  parentCanceled,
+		budgetExhausted: budgetExhausted,
+	}
+}
+
 // SafeToFailover reports whether automatic fallback may safely try the next healthy candidate.
-// It is true only when a read-only probe timed out before any workspace preparation or commit
-// attempt, without a version conflict, parent cancellation, or exhausted overall budget.
+// It is true when a read-only probe timed out or a confirmed refusal was returned before any
+// workspace preparation or commit attempt, without a version conflict, parent cancellation, or
+// exhausted overall budget.
 func (o AssignFailureOutcome) SafeToFailover() bool {
-	return o.probeTimedOut &&
+	return (o.probeTimedOut || o.refused) &&
 		!o.workspaceTouched &&
 		!o.commitAttempted &&
 		!o.versionConflict &&
@@ -241,8 +255,9 @@ func (o AssignFailureOutcome) SafeToFailover() bool {
 }
 
 // ShouldCoolDown reports whether the timed-out candidate should enter per-(task, machine) cooldown.
-// Overall budget exhaustion is excluded so a healthy trailing candidate truncated by an earlier
-// slow candidate does not get penalized into cooldown.
+// A confirmed refusal is not a timeout and never cools down. Overall budget exhaustion is excluded
+// so a healthy trailing candidate truncated by an earlier slow candidate does not get penalized
+// into cooldown.
 func (o AssignFailureOutcome) ShouldCoolDown() bool {
 	return o.probeTimedOut &&
 		!o.parentCanceled &&

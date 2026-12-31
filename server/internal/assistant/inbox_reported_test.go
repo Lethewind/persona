@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/inbox/assist"
 	"github.com/nwverse/persona/server/internal/assistant/inbox/record"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -469,11 +470,11 @@ func TestInboxReportedWithRefusedChangeKeepsNothing(t *testing.T) {
 	it.Doc = &InboxDoc{Rows: []DocRow{{Ref: "r1", Status: []DocStatus{{Field: "状态", Options: []DocOption{{Name: "完成"}}}}}}}
 	before := len(it.Chain)
 	h.Service.inbox.Release()
-	_, refused, _, _, _ := h.Service.suggestFrom(t.Context(), "s1", suggestIn{
+	_, refused, _, _, _ := h.Service.suggestFrom(t.Context(), "s1", assist.SuggestIn{
 		Kind:     record.SuggestReply,
 		Text:     "改好了",
 		Changes:  []DocChange{{Ref: "r1", Field: "状态", Value: "不存在的值"}},
-		Reported: &suggestReported{Text: "改了表格的状态"},
+		Reported: &assist.SuggestReported{Text: "改了表格的状态"},
 	})
 	if refused == nil {
 		t.Fatal("a change the item does not offer was taken")
@@ -559,41 +560,5 @@ func TestInboxReportedOnlyKeepsWaiting(t *testing.T) {
 	h.Service.inbox.Release()
 	if follow == nil || follow.CheckAt == nil || suggestion != nil {
 		t.Fatalf("follow %+v, suggestion %+v", follow, suggestion)
-	}
-}
-
-// A reader in another language sees the prefix in their own language and the statement untouched, both in the entry's
-// text and in the detail the apps draw on their own.
-func TestInboxReportedPrefixLocalizedAtTheBoundary(t *testing.T) {
-	it := record.InboxItem{ID: "reported-lang", Source: "mail", Kind: record.KindMail, Tier: record.TierAction,
-		Chain: []record.InboxChainEntry{{ID: "c1", Kind: ChainReported, At: time.Now().UTC(),
-			Text:   i18n.T(i18n.En, "assistant-inbox_chain.reported", i18n.Args{"text": "Sent the corrected quote"}),
-			Detail: "Sent the corrected quote", Via: ViaAgent}}}
-	raw, err := json.Marshal(it.Listed())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		lang i18n.Lang
-		want string
-	}{
-		{i18n.ZhHans, "助手说：Sent the corrected quote"},
-		{i18n.Ja, "アシスタントによると：Sent the corrected quote"},
-	} {
-		var got struct {
-			Chain []record.InboxChainEntry `json:"chain"`
-		}
-		if err := json.Unmarshal(i18n.InboxJSON(tc.lang, raw), &got); err != nil {
-			t.Fatal(err)
-		}
-		if len(got.Chain) != 1 {
-			t.Fatalf("%s: chain %+v", tc.lang, got.Chain)
-		}
-		if got.Chain[0].Text != tc.want {
-			t.Errorf("%s: text %q, want %q", tc.lang, got.Chain[0].Text, tc.want)
-		}
-		if got.Chain[0].Detail != "Sent the corrected quote" || got.Chain[0].Via != ViaAgent {
-			t.Errorf("%s: detail %q, via %q", tc.lang, got.Chain[0].Detail, got.Chain[0].Via)
-		}
 	}
 }

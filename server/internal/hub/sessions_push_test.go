@@ -536,10 +536,8 @@ func TestEncodeKeptSizedFromLastRows(t *testing.T) {
 // Only the hub's white-box tests need the short names of the cache helpers.
 var (
 	sessionsMessage = sessioncache.SessionsMessage
-	forDelta        = sessioncache.ForDelta
 	sessionsDelta   = sessioncache.Delta
 	sameSessions    = sessioncache.SameRows
-	allAsIs         = sessioncache.AllAsIs
 )
 
 func TestEligibilityAttentionPerReader(t *testing.T) {

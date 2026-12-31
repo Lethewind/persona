@@ -50,6 +50,11 @@ test('status motion marks guard every repeating animation with visibility, foreg
   }
   assert.equal((source.match(/shouldAnimateLoop\(this\.visible, this\.env\.foreground, this\.env\.reduceMotion\)/g) || []).length, 4);
   assert.equal((source.match(/onVisibleAreaChange\(/g) || []).length, 4);
+  const bgPulse = readFileSync(new URL('../entry/src/main/ets/design/BackgroundPulseMark.ets', import.meta.url), 'utf8');
+  assert.ok(bgPulse.includes('export struct BackgroundPulseMark'));
+  assert.equal((bgPulse.match(/shouldAnimateLoop\(this\.visible, this\.env\.foreground, this\.env\.reduceMotion\)/g) || []).length, 1);
+  assert.equal((bgPulse.match(/onVisibleAreaChange\(/g) || []).length, 1);
+  assert.ok(bgPulse.includes('HitTestMode.None'));
   assert.ok(source.includes('HitTestMode.None'));
 });
 

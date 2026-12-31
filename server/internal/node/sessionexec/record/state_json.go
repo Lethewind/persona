@@ -169,7 +169,7 @@ type wireRow struct {
 	// Ultracode: what was last seen of ultracode in the process Persona runs this session in (agentexec/claude/ultracode). Written
 	// by SetUltracode only, which never makes a record for a session that has none.
 	Ultracode *recordwire.Ultracode `json:"ultracode_process,omitempty"`
-	// PendingSwitch: a switch to another launcher waiting for the next message (launcher_switch.go), kept with the
+	// PendingSwitch: a switch to another launcher waiting for the next message (switchflow/launcher.go), kept with the
 	// record so a node restart neither loses it nor carries it out without the message. Written by QueueLauncher,
 	// which never makes a record; cleared by the start that carries it out (which writes a new record).
 	PendingSwitch *proto.PendingSwitch    `json:"pending_switch,omitempty"`
@@ -183,11 +183,11 @@ type wireRow struct {
 	// worker Agent conversations have neither flag.
 	FollowsSetting bool `json:"follows_setting,omitempty"`
 	// EngineHistory: the conversation's earlier stretches this session continues after a switch between Claude Code
-	// and Codex (engine_switch.go, Session.engine_history), oldest first. Only the session running the conversation now
+	// and Codex (switchflow/move.go, Session.engine_history), oldest first. Only the session running the conversation now
 	// has it: the switch that moves the conversation on gives it to the next session and clears it here. A start that
 	// resumes the session keeps it.
 	EngineHistory []proto.EngineLeg `json:"engine_history,omitempty"`
-	// PendingHandoff: the handoff of a switch to this session whose first message a dialog held back (engine_switch.go
+	// PendingHandoff: the handoff of a switch to this session whose first message a dialog held back (switchflow/move.go
 	// startEngine): put in front of the next message sent to the session, then cleared (send.go).
 	PendingHandoff *recordwire.Handoff `json:"pending_handoff,omitempty"`
 	// EngineRuntime: the engine runtime (Paseo, Cindy) whose new start wrote this record (recordRuntimeStart). The

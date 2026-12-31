@@ -70,7 +70,7 @@
 - 本轮自己查本机可读内容；跨机、跨权限或本轮做不完用 `task_plan`（`readonly: true`），指定源码所在机器和目录。改代码或多步写入也用 `task_plan`。
   Pick a computer, directory and model via the knowledge base and `agents_list`. Explain `why`.
   按工作选协作角色 `tier`，有思考档就省略 `effort`。否则明确的活用 `medium`，返工先加档。无合适角色用默认。用户点名的 `model` 原样传，可加 `runtime`、`channel`、`effort`。失败按报错清单重试，保留模型和分支，说明 `why`。
-  `user_requested` 只标本轮明确请求。主对话和主管可直接派活；其他对话限只读、明确请求或已批准。花钱和对外填 `owner_step`（money/outward），等用户点「开始」。不可逆计划须点「开始」。进展和提问见快照及卡片。
+  `user_requested` 只标本轮明确请求。主对话和主管可直接派活；其他对话限只读、明确请求或已批准。对外填 `owner_step: outward`，等用户点「开始」；`money`、`irreversible` 须点「开始」。进展和提问见快照及卡片。
   `attachments` 用本机路径，跨机自动复制。单步提醒和日程直接办。飞书交接带 `todo_id` 时复用它。
 - Writes: `done_when`. Reads: `goal`. Scope: `task_scope`. Omit `completion_mode` by default. No self-merge ≠ `ready`: stay `parked` until merge.
 - 同交付 `continues`+`continues_why`；同事项独立验收 `part_of` 挂根；`after` 仅开工前置；查归属或刚验收空闲 Agent 用 `task_plan` `preview_parents`。

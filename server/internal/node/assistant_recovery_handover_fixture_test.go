@@ -302,7 +302,7 @@ func TestAStopInterruptsACodexBetweenConnections(t *testing.T) {
 		for _, taken := range []string{"after", "meanwhile", "before"} {
 			a, b := codexTestNode(t), codexTestNode(t)
 			residentOf(a, b)
-			b.share.Store(a.switches())
+			b.carriedBooks = a.books()
 			p, c, f := newFakeCodexOn(t, a, t.TempDir(), agentexec.CodexLink{Thread: testThread, Turn: turn}, func(s *procNow) { s.ID, s.Busy = testThread, true })
 			exitWatched(p)
 			f.beforeAnswer(func(m agentexec.CodexMessage) {

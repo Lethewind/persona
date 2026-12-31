@@ -115,6 +115,10 @@ func TestAssignFailureOutcomeSafetyBoundaries(t *testing.T) {
 		wantCooldown bool
 	}{
 		{"non-timeout", NewAssignFailureOutcome(false, false, false, false, false, false), false, false},
+		{"confirmed refusal", NewAssignRefusalOutcome(false, false, false), true, false},
+		{"refusal with version conflict", NewAssignRefusalOutcome(true, false, false), false, false},
+		{"refusal with parent cancel", NewAssignRefusalOutcome(false, true, false), false, false},
+		{"refusal with budget exhausted", NewAssignRefusalOutcome(false, false, true), false, false},
 		{"workspace touched", NewAssignFailureOutcome(true, true, false, false, false, false), false, false},
 		{"commit attempted", NewAssignFailureOutcome(true, false, true, false, false, false), false, false},
 		{"version conflict", NewAssignFailureOutcome(true, false, false, true, false, false), false, false},

@@ -452,7 +452,7 @@ func TestStartFollowsTheSessionAScanFinds(t *testing.T) {
 				if old, _ := recordtest.Get(n.state, fallback); old.Pane != "" || old.StartOpID+old.CreationID+old.TodoCreationID+old.ParentSessionID != "" {
 					t.Errorf("%s still has %+v", fallback, old)
 				}
-				if st.Launcher != kind || st.Pane != a.PaneID || !n.isVisitorSession(real) || !n.sessionBoundaryConstraints(real).Equal(limits) || !n.hasSessionContentTaint(real) ||
+				if st.Launcher != kind || st.Pane != a.PaneID || !n.sessionFlags().Visitor(real) || !n.sessionBoundaryConstraints(real).Equal(limits) || !n.hasSessionContentTaint(real) ||
 					st.StartOpID != "op" || st.CreationID != "creation" || st.TodoCreationID != "todo_1" || st.ParentSessionID != sidB {
 					t.Errorf("%s: limits %+v, taint %+v, record %+v", real, st.BoundaryConstraints, st.ContentTaint, st)
 				}
@@ -477,8 +477,8 @@ func TestStartLeavesAKnownSessionAlone(t *testing.T) {
 	seedAlias(n, "omp-w1-p2", sidA, "w1:p2")
 	err := n.noteUnisolatedVisitorStart(map[string]bool{sidA: true}, true, &proto.Session{SessionID: "omp-w1-p2"}, nil, ompAgent)
 	n.applySessionContentTaint("omp-w1-p2", nil, true)
-	if err == nil || n.isVisitorSession(sidA) || !n.hasSessionContentTaint(sidA) {
-		t.Errorf("err %v, marked %v, tainted %v", err, n.isVisitorSession(sidA), n.hasSessionContentTaint(sidA))
+	if err == nil || n.sessionFlags().Visitor(sidA) || !n.hasSessionContentTaint(sidA) {
+		t.Errorf("err %v, marked %v, tainted %v", err, n.sessionFlags().Visitor(sidA), n.hasSessionContentTaint(sidA))
 	}
 }
 

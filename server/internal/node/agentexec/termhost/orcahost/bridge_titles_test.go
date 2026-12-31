@@ -21,6 +21,7 @@ import (
 
 type bookBridgeLocal struct {
 	book *orca.Book
+	told atomic.Int32 // how often the manager was to read the bots again
 }
 
 func (l *bookBridgeLocal) NoteChat(e orcawire.BookEntry, now time.Time) orcawire.BookEntry {
@@ -35,6 +36,7 @@ func (l *bookBridgeLocal) AppendClosed(rows []*orcawire.SessionRow, open map[str
 		orcaOf[e.Persona] = e.Orca
 		closed[e.Persona] = true
 	}
+	l.book.Flush(now, false)
 	return rows
 }
 
@@ -48,11 +50,13 @@ func (l *bookBridgeLocal) KeepBotQuestions(kept []orcawire.BotQuestion) {
 	l.book.KeepBotQuestions(kept)
 }
 
-func (l *bookBridgeLocal) Flush()                                 { l.book.Flush(time.Now(), true) }
-func (l *bookBridgeLocal) ForgetChat(orcaID string)               { l.book.Forget(orcaID) }
-func (l *bookBridgeLocal) PublishChats(map[string]string)         {}
-func (l *bookBridgeLocal) PublishBotHomes(*orcahost.BotHomes)     {}
-func (l *bookBridgeLocal) BotsChanged()                           {}
+func (l *bookBridgeLocal) Flush()                             { l.book.Flush(time.Now(), true) }
+func (l *bookBridgeLocal) ForgetChat(orcaID string)           { l.book.Forget(orcaID) }
+func (l *bookBridgeLocal) PublishChats(map[string]string)     {}
+func (l *bookBridgeLocal) PublishBotHomes(*orcahost.BotHomes) {}
+func (l *bookBridgeLocal) BotsChanged(ofBots map[string]proto.BotRef) {
+	l.book.OfBots(ofBots, func() { l.told.Add(1) })
+}
 func (l *bookBridgeLocal) Preview(s string) string                { return s }
 func (l *bookBridgeLocal) Images([]proto.Image) ([]string, error) { return nil, nil }
 func (l *bookBridgeLocal) Pictures(paths []string) (out []proto.Image) {
