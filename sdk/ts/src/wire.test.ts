@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { connect, type ConnectorTool, type ConnectorToolAccess, type Contributes, type Manifest } from "./index.ts";
-import { CALLS, type ChannelSendParams, type ChannelSendResult, type ChannelEditParams, parseConnectorToolAccess } from "./wire.ts";
+import {
+  CALLS,
+  type AssistantEntryDecision,
+  type AssistantEntryNullableBool,
+  type AssistantEntryNullableTime,
+  type AssistantLedgerEntry,
+  type ChannelSendParams,
+  type ChannelSendResult,
+  type ChannelEditParams,
+  parseConnectorToolAccess,
+} from "./wire.ts";
 import { testFixtures } from "./test-fixtures.ts";
 
 const fixture = new URL("Manifest.custom-contributions.json", testFixtures);
@@ -94,4 +105,97 @@ test("channel edits require one complete form", () => {
   const mixed: ChannelEditParams = { ...edit, ...receipt };
   // @ts-expect-error A receipt must not carry even an empty replacement.
   const extra: ChannelEditParams = { ...receipt, text: "" };
+});
+
+function stripComments(source: string): string {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
+}
+
+function parseInterfaceFields(wireSource: string, interfaceName: string): string[] {
+  const match = wireSource.match(new RegExp(`export interface ${interfaceName} \\{([\\s\\S]*?)\\n\\}`));
+  expect(match).not.toBeNull();
+  const body = stripComments(match![1]);
+  const props: string[] = [];
+  for (const line of body.split("\n")) {
+    const field = line.match(/^\s{2}([A-Za-z0-9_]+)\??:/);
+    if (field) props.push(field[1]);
+  }
+  return props;
+}
+
+function parseStringArrayLiteral(source: string, constName: string): string[] {
+  const match = source.match(new RegExp(`const ${constName}\\s*=\\s*\\[([\\s\\S]*?)\\]\\s*as const`));
+  expect(match).not.toBeNull();
+  return [...match![1].matchAll(/"([^"]+)"/g)].map(m => m[1]);
+}
+
+test("renderer native component allowlists match Wire.Component, Wire.View, and Wire.Section", () => {
+  const wireSource = readFileSync(new URL("./wire.ts", import.meta.url), "utf8");
+  const rendererSource = readFileSync(new URL("./renderer.ts", import.meta.url), "utf8");
+
+  const unionMatch = wireSource.match(/export type Component =([\s\S]*?);/);
+  expect(unionMatch).not.toBeNull();
+  const componentInterfaces = [...unionMatch![1].matchAll(/\b(\w+Component)\b/g)]
+    .map(m => m[1])
+    .filter(name => name !== "HtmlComponent");
+
+  const fieldsBlock = rendererSource.match(/const fields = \{([\s\S]*?)\}\s*as const satisfies/);
+  expect(fieldsBlock).not.toBeNull();
+  const rendererFields = new Map<string, string[]>();
+  for (const entry of fieldsBlock![1].matchAll(/([a-z0-9_]+):\s*\[([^\]]*)\]/g)) {
+    const keys = [...entry[2].matchAll(/"([^"]+)"/g)].map(m => m[1]);
+    rendererFields.set(entry[1], keys);
+  }
+
+  const wireTypes = new Set<string>();
+  for (const iface of componentInterfaces) {
+    const ifaceMatch = wireSource.match(new RegExp(`export interface ${iface} \\{([\\s\\S]*?)\\n\\}`));
+    expect(ifaceMatch).not.toBeNull();
+    const typeMatch = ifaceMatch![1].match(/\btype:\s*"([^"]+)";/);
+    expect(typeMatch).not.toBeNull();
+    const nativeType = typeMatch![1];
+    wireTypes.add(nativeType);
+
+    const omitted = new Set(["type", "key", "span", "visible"]);
+    if (nativeType === "progress") omitted.add("style");
+    const expectedProps = parseInterfaceFields(wireSource, iface).filter(p => !omitted.has(p)).sort();
+    const actualProps = [...(rendererFields.get(nativeType) ?? [])].sort();
+    expect(actualProps).toEqual(expectedProps);
+  }
+  expect(new Set(rendererFields.keys())).toEqual(wireTypes);
+
+  const viewExcluded = new Set(["sections", "pages", "fallback", "counts", "entry_count", "needs_look"]);
+  const expectedViewProps = parseInterfaceFields(wireSource, "View").filter(p => !viewExcluded.has(p)).sort();
+  expect(parseStringArrayLiteral(rendererSource, "viewAllowed").sort()).toEqual(expectedViewProps);
+
+  const sectionExcluded = new Set(["items", "key"]);
+  const expectedSectionProps = parseInterfaceFields(wireSource, "Section").filter(p => !sectionExcluded.has(p)).sort();
+  expect(parseStringArrayLiteral(rendererSource, "sectionAllowed").sort()).toEqual(expectedSectionProps);
+});
+
+test("AssistantEntryNullableTime and AssistantEntryNullableBool have narrowed wire types", () => {
+  const validTime: AssistantEntryNullableTime = "2026-12-30T12:00:00Z";
+  const nullTime: AssistantEntryNullableTime = null;
+  const validBool: AssistantEntryNullableBool = true;
+  const nullBool: AssistantEntryNullableBool = null;
+  expect([validTime, nullTime, validBool, nullBool]).toEqual(["2026-12-30T12:00:00Z", null, true, null]);
+
+  const decision: AssistantEntryDecision = {
+    options: ["a"],
+    selected: ["a"],
+    rejected: [],
+    reason: "fit",
+    reversible: nullBool,
+  };
+  const entry: Pick<AssistantLedgerEntry, "expires_at" | "decision"> = {
+    expires_at: validTime,
+    decision,
+  };
+  expect(entry.expires_at).toBe("2026-12-30T12:00:00Z");
+
+  // @ts-expect-error AssistantEntryNullableTime rejects numbers
+  const badTime: AssistantEntryNullableTime = 42;
+  // @ts-expect-error AssistantEntryNullableBool rejects strings
+  const badBool: AssistantEntryNullableBool = "true";
+  void [badTime, badBool];
 });
