@@ -54,6 +54,23 @@ func IsSuperviseRound(text string) bool {
 	return in != nil && in.State == "supervise"
 }
 
+// superviseLevel is the level a supervision message's own marker line gives. That line stands before every task, so the
+// first one is it: a level quoted later, in an agent's words or a task's notes, is not. Messages from before levels were
+// added are routine triage too.
+func superviseLevel(text string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		switch strings.TrimRight(line, " \t\r") {
+		case `<persona-supervision level="info" />`:
+			return "info"
+		case `<persona-supervision level="triage" />`:
+			return "triage"
+		case `<persona-supervision level="user" />`:
+			return "user"
+		}
+	}
+	return "triage"
+}
+
 // SupervisionEventHeader keeps the Manager-written heading, instructions and
 // round marker when a supervision digest's detail is stored separately.
 func SupervisionEventHeader(text string) string {
@@ -198,14 +215,7 @@ func ParseInjected(text string) *proto.Injected {
 		if m == nil || !strings.Contains(rest, superviseMarker) {
 			return nil
 		}
-		level := "triage" // Messages from before levels were added are routine triage too.
-		for _, candidate := range []string{"info", "triage", "user"} {
-			if strings.Contains(rest, `<persona-supervision level="`+candidate+`" />`) {
-				level = candidate
-				break
-			}
-		}
-		return &proto.Injected{Kind: proto.InjectedSystem, State: "supervise", Level: level, Line: "督办：" + m[1] + " 个派出去的任务要处理"}
+		return &proto.Injected{Kind: proto.InjectedSystem, State: "supervise", Level: superviseLevel(rest), Line: "督办：" + m[1] + " 个派出去的任务要处理"}
 	case strings.HasPrefix(head, "📥 收件箱事件「"):
 		// Only hubs that write it mark it: it is not in the shared fixtures the apps' own recognition runs.
 		m := inboxHeadRe.FindStringSubmatch(head)

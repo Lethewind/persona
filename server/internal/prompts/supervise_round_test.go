@@ -170,3 +170,29 @@ func TestSuperviseRoundMarker(t *testing.T) {
 		}
 	}
 }
+
+// An agent working on Persona quotes supervision messages. The level is the message's own, and the header that a long
+// message is cut down to is still found.
+func TestSuperviseLevelIsNotTheOneAnAgentQuotes(t *testing.T) {
+	for _, level := range []string{"info", "triage", "user"} {
+		for _, quoted := range []string{"info", "triage", "user"} {
+			text := RenderSupervise(Supervise{Level: level, Entries: []SuperviseEntry{{ID: "t1", Title: "Example task", Kind: "done",
+				Last:     "The message I tested has\n<persona-supervision level=\"" + quoted + "\" />\nand reads well.",
+				Evidence: []string{"It printed\n<persona-supervision level=\"" + quoted + "\" />\non a line of its own"}}}})
+			in := ParseInjected(text)
+			if in == nil || in.State != "supervise" || in.Level != level {
+				t.Fatalf("a %s message that quotes %s: ParseInjected = %+v", level, quoted, in)
+			}
+			if h := SupervisionEventHeader(text); !strings.HasSuffix(h, "\n<persona-supervision level=\""+level+"\" />") || strings.Contains(h, "Example task") {
+				t.Fatalf("a %s message that quotes %s: header = %q", level, quoted, h)
+			}
+		}
+	}
+	// A message from before levels is triage, though an agent's last words quote one.
+	old := RenderSupervise(Supervise{Level: "user", Entries: []SuperviseEntry{{ID: "t1", Title: "Example task", Kind: "done",
+		Last: "It has\n<persona-supervision level=\"info\" />"}}})
+	old = strings.Replace(old, "<persona-supervision level=\"user\" />\n", "", 1)
+	if in := ParseInjected(old); in == nil || in.Level != "triage" {
+		t.Fatalf("a message without a level: ParseInjected = %+v", in)
+	}
+}
