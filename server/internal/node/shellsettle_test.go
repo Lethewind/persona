@@ -344,6 +344,7 @@ func TestStartTypesARejectedLineAgain(t *testing.T) {
 	n, f, home := herdrNode(t)
 	watchShell(n)
 	withStartWaits(n, time.Minute, time.Minute)
+	n.readyPoll = 20 * time.Millisecond
 	n.shellQuiet = 200 * time.Millisecond
 	newShellTab(f, "zsh")
 	eatenHead(f, "w1:p2", func(try int) bool { return try == 1 })

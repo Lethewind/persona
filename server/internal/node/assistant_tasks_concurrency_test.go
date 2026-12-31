@@ -52,7 +52,7 @@ func TestCodexTaskSyncTimeoutReleasesWaiters(t *testing.T) {
 
 func waitForTaskGoroutine(t *testing.T, status, frame string) {
 	t.Helper()
-	waitFor(t, frame, func() bool { return goroutineAt(status, frame) })
+	waitClosely(t, 5*time.Second, frame, func() bool { return goroutineAt(status, frame) })
 }
 
 func TestModeWritePreservesConcurrentCodexTasks(t *testing.T) {

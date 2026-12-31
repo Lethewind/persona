@@ -431,7 +431,6 @@ func TestHerdrCoreAbsentOrGone(t *testing.T) {
 	if err := hc.stop(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(time.Second) // past the failed list kept for Agents
 	if err := n.refreshHosts(context.Background()); err != nil {
 		t.Fatal(err)
 	}

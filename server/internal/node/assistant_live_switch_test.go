@@ -506,7 +506,7 @@ func holdProcess(t *testing.T, p *nodeassistant.Process, name string) (end func(
 		answer := pendingAsk(p.Codex(), "q")
 		return func() {
 			answer()
-			cliWait(t, "the question is answered", func() bool { _, _, asks, _ := p.Codex().Inventory(); return asks == 0 })
+			waitClosely(t, 10*time.Second, "the question is answered", func() bool { _, _, asks, _ := p.Codex().Inventory(); return asks == 0 })
 		}
 	}
 	t.Fatalf("no such hold: %s", name)

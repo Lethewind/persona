@@ -136,6 +136,7 @@ func TestHerdrStartTimeoutNamesTheShellsLine(t *testing.T) {
 	withShellLaunchers(t, "cc_gone", "cc_work")
 	n, f, home := herdrNode(t)
 	withStartWaits(n, 1500*time.Millisecond, time.Minute)
+	n.readyPoll = 20 * time.Millisecond
 	newShellTab(f, "bash")
 	typedThenSays(f, "w1:p2", "bash: __git_ps1: command not found")
 	_, err := request(t, n, "session.start", map[string]any{"cwd": home, "workspace_id": "w1", "launcher": "cc_work", "prompt": "hi"})

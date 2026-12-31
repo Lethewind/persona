@@ -155,6 +155,7 @@ func TestHerdrStartOnAnUnknownDialogReportsItsScreen(t *testing.T) {
 	useSignedInClaudeProbe(t)
 	n, f, home := herdrNode(t)
 	withStartWaits(n, time.Minute, time.Minute)
+	n.readyPoll = 20 * time.Millisecond
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
 	startHerdr(f, "w1:p2", proto.StatusIdle)

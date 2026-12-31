@@ -50,6 +50,7 @@ func stdioTestNode(t *testing.T, home string) *Node {
 // during the barrier, and then ends the connection as a planned restart, with no error, for the hub's next
 // connection to be relayed to the resident node.
 func TestStdioNodeMovesToAResidentNodeThatStartsLater(t *testing.T) {
+	shortenSocketCheckEvery(t, 200*time.Millisecond)
 	home := shortHome(t)
 	n := stdioTestNode(t, home)
 	look := residentLookEvery

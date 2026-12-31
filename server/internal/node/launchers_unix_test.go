@@ -163,9 +163,7 @@ func isolatedZshHome(t *testing.T, extraBins ...string) (home, rc string) {
 func TestLaunchersRefreshReplacesTheCachedList(t *testing.T) {
 	emptyLauncherCache(t)
 	_, rc := isolatedZshHome(t)
-	if err := os.WriteFile(rc, []byte("alias custom-a='claude'\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, rc, "alias custom-a='claude'\n")
 
 	n := &Node{}
 
@@ -173,9 +171,7 @@ func TestLaunchersRefreshReplacesTheCachedList(t *testing.T) {
 	if err != nil || byName(first)["custom-a"].Name != "custom-a" {
 		t.Fatalf("initial discovery: %v, %v", first, err)
 	}
-	if err := os.WriteFile(rc, []byte("alias custom-b='claude'\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, rc, "alias custom-b='claude'\n")
 	cached, err := n.launchers(context.Background())
 	if err != nil || !slices.Equal(cached, first) {
 		t.Fatalf("ordinary read did not use the cache: %v, %v", cached, err)
@@ -193,9 +189,7 @@ func TestLaunchersRefreshReplacesTheCachedList(t *testing.T) {
 func TestLaunchersQueuedRefreshUsesDiscoveryCompletedWhileWaiting(t *testing.T) {
 	emptyLauncherCache(t)
 	home, rc := isolatedZshHome(t, "sleep")
-	if err := os.WriteFile(rc, []byte("alias custom-a='claude'\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, rc, "alias custom-a='claude'\n")
 
 	n, _ := testNode(t)
 	if _, err := n.launchers(context.Background()); err != nil {
@@ -205,9 +199,7 @@ func TestLaunchersQueuedRefreshUsesDiscoveryCompletedWhileWaiting(t *testing.T) 
 	started, release := filepath.Join(home, "discovery-started"), filepath.Join(home, "discovery-release")
 	gated := "alias custom-b='claude'\nprint -r -- started > \"$HOME/discovery-started\"\n" +
 		"while [[ ! -f \"$HOME/discovery-release\" ]]; do sleep 0.02; done\n"
-	if err := os.WriteFile(rc, []byte(gated), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, rc, gated)
 	t.Cleanup(func() { _ = os.WriteFile(release, []byte("release\n"), 0o600) })
 	type answer struct {
 		list []proto.Launcher
@@ -256,9 +248,7 @@ func TestLaunchersQueuedRefreshUsesDiscoveryCompletedWhileWaiting(t *testing.T) 
 		t.Error("snapshot waited for the unfinished discovery")
 	}
 	cancel() // The RPC caller may give up; node discovery deliberately finishes and publishes its result.
-	if err := os.WriteFile(rc, []byte("alias custom-c='claude'\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, rc, "alias custom-c='claude'\n")
 	secondDone := make(chan answer, 1)
 	queued := make(chan struct{})
 	secondCtx := context.WithValue(context.Background(), launcherFetchObserverKey{}, func() { close(queued) })
@@ -272,9 +262,7 @@ func TestLaunchersQueuedRefreshUsesDiscoveryCompletedWhileWaiting(t *testing.T) 
 	case <-time.After(5 * time.Second):
 		t.Fatal("the second refresh did not queue for discovery")
 	}
-	if err := os.WriteFile(release, []byte("release\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, release, "release\n")
 	select {
 	case got := <-firstDone:
 		if !errors.Is(got.err, context.Canceled) {
@@ -301,9 +289,7 @@ func TestLaunchersRejectUnframedDiscovery(t *testing.T) {
 			saveAndRestoreNodeLauncherState(t)
 			_, rc := isolatedZshHome(t)
 			// Exiting from the rc file prevents launcherScript from printing even its begin marker.
-			if err := os.WriteFile(rc, []byte("print -r -- unframed\nexit "+exit+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeFile(t, rc, "print -r -- unframed\nexit "+exit+"\n")
 			tkSetDiscoveryLoaded(true)
 			tkSetDiscoveryList([]proto.Launcher{{Name: "custom-a"}})
 
@@ -325,11 +311,16 @@ func TestLaunchersCanceledQueuedRefreshDoesNotStartAnotherShell(t *testing.T) {
 	started, release := filepath.Join(home, "discovery-started"), filepath.Join(home, "discovery-release")
 	starts := filepath.Join(home, "discovery-starts")
 	rc := "print -r -- started > \"$HOME/discovery-started\"\nprint -r -- start >> \"$HOME/discovery-starts\"\n" +
-		"while [[ ! -f \"$HOME/discovery-release\" ]]; do sleep 0.02; done\nexit 7\n"
-	if err := os.WriteFile(rcPath, []byte(rc), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.WriteFile(release, []byte("release\n"), 0o600) })
+		"while [[ ! -f \"$HOME/discovery-release\" ]]; do sleep 0.02; done\nprint -r -- done > \"$HOME/discovery-done\"\nexit 7\n"
+	writeFile(t, rcPath, rc)
+	t.Cleanup(func() {
+		_ = os.WriteFile(release, []byte("release\n"), 0o600)
+		if _, err := os.Stat(started); err != nil {
+			return
+		}
+		// Wait for the shell before HOME is removed so it does not spin until timeout.
+		waitFor(t, "the first discovery's shell to end", func() bool { _, err := os.Stat(filepath.Join(home, "discovery-done")); return err == nil })
+	})
 
 	n := &Node{}
 
@@ -374,9 +365,7 @@ func TestLaunchersCanceledQueuedRefreshDoesNotStartAnotherShell(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("canceled queued refresh did not return")
 	}
-	if err := os.WriteFile(release, []byte("release\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, release, "release\n")
 	out, err := os.ReadFile(starts)
 	if err != nil || string(out) != "start\n" {
 		t.Fatalf("shell starts = %q, %v; want only the first discovery", out, err)
@@ -422,9 +411,7 @@ func TestLaunchersKeepTheLastListWhenTheShellEndsBeforeListing(t *testing.T) {
 	rc := filepath.Join(home, ".zshrc")
 	write := func(defs string) {
 		t.Helper()
-		if err := os.WriteFile(rc, []byte(defs), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, rc, defs)
 	}
 	n, _ := runtimeNode(t)
 	ctx := context.Background()

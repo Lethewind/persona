@@ -87,6 +87,14 @@ func newWorkAgentTestTab(t *testing.T) (n *Node, f *fakeHerdr, home string, crea
 	return n, f, home, created
 }
 
+// shortAbandonWait shortens how long an abandoned start looks for an agent that is not coming.
+func shortAbandonWait(t *testing.T) {
+	t.Helper()
+	old := abandonStartWait
+	abandonStartWait = 20 * time.Millisecond
+	t.Cleanup(func() { abandonStartWait = old })
+}
+
 // Abandoning after the start's context was cancelled still quits the work agent under its pane-derived session id,
 // without closing the terminal it leaves for the user.
 func TestAbandonStartAfterCancelQuitsAgentAndKeepsTheTab(t *testing.T) {
@@ -98,14 +106,13 @@ func TestAbandonStartAfterCancelQuitsAgentAndKeepsTheTab(t *testing.T) {
 			f.reply("session.snapshot", snapshot(nil, nil, []any{running}, nil))
 			quitsOn(f, "w1:p2", id, nil, shellPane("w1:p2", "w1:t2", "w1", home, id))
 			withStop(t, 1, time.Millisecond)
+			shortAbandonWait(t)
 			ctx, cancel := context.WithCancel(context.Background())
 			cancel()
 			if err := n.abandonStart(ctx, created, kind, ctx.Err()); err != context.Canceled {
 				t.Fatalf("abandonStart: %v", err)
 			}
-			assertTrace(t, f.trace("pane.send_keys"), []string{
-				sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c"),
-			})
+			assertTrace(t, f.trace("pane.send_keys"), []string{sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c")})
 			closesNothing(t, f)
 		})
 	}
@@ -118,11 +125,14 @@ func TestAbandonStartWaitsForLateAgent(t *testing.T) {
 			id := otherSession(host.Agent{Agent: kind, PaneID: "w1:p2"})
 			running := agentOf(kind, "", proto.StatusIdle, "w1:p2", "w1:t2", "w1", home, kind)
 			refreshes := 0
+			wait := abandonStartWait
+			t.Cleanup(func() { abandonStartWait = wait })
 			f.handle("session.snapshot", func(map[string]any) any {
 				refreshes++
 				if refreshes == 1 {
 					return snapshot(nil, nil, nil, nil)
 				}
+				abandonStartWait = 20 * time.Millisecond // it came: the look after its quit need not wait as long
 				return snapshot(nil, nil, []any{running}, nil)
 			})
 			quitsOn(f, "w1:p2", id, nil, shellPane("w1:p2", "w1:t2", "w1", home, id))
@@ -135,9 +145,7 @@ func TestAbandonStartWaitsForLateAgent(t *testing.T) {
 			if refreshes < 2 {
 				t.Fatalf("only %d refresh before the agent appeared", refreshes)
 			}
-			assertTrace(t, f.trace("pane.send_keys"), []string{
-				sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c"),
-			})
+			assertTrace(t, f.trace("pane.send_keys"), []string{sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c")})
 			closesNothing(t, f)
 		})
 	}
@@ -272,17 +280,13 @@ func TestAbandonStartStopsKeysWhenRefreshFails(t *testing.T) {
 	if err := n.abandonStart(ctx, created, cursorAgent, ctx.Err()); err != context.Canceled {
 		t.Fatalf("abandonStart: %v", err)
 	}
-	assertTrace(t, f.trace("pane.send_keys"), []string{
-		sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c"),
-	})
+	assertTrace(t, f.trace("pane.send_keys"), []string{sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c")})
 	closesNothing(t, f)
 }
 
 func TestAbandonStartWithoutReportedAgentSendsNoKeys(t *testing.T) {
 	n, f, _, created := newWorkAgentTestTab(t)
-	old := abandonStartWait
-	abandonStartWait = 20 * time.Millisecond
-	t.Cleanup(func() { abandonStartWait = old })
+	shortAbandonWait(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := n.abandonStart(ctx, created, cursorAgent, ctx.Err()); err != context.Canceled {
@@ -331,9 +335,7 @@ func TestWorkAgentLaunchRunErrorKeepsTabAndQuitsAgent(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "run launcher") {
 		t.Fatalf("start: %v", err)
 	}
-	assertTrace(t, f.trace("pane.send_keys"), []string{
-		sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c"),
-	})
+	assertTrace(t, f.trace("pane.send_keys"), []string{sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c")})
 	closesNothing(t, f)
 	if got := f.trace("agent.prompt"); len(got) != 0 {
 		t.Errorf("delivered the first prompt: %v", got)
@@ -478,9 +480,7 @@ func TestPiStartWithoutExtensionQuitsAgentAndKeepsTheTab(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "pi_no_extension") && !strings.Contains(err.Error(), "没有 Persona 扩展") {
 			t.Fatalf("start: %v", err)
 		}
-		assertTrace(t, f.trace("pane.send_keys"), []string{
-			sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c"),
-		})
+		assertTrace(t, f.trace("pane.send_keys"), []string{sendKeys("w1:p2", "ctrl+c"), sendKeys("w1:p2", "ctrl+c")})
 		closesNothing(t, f)
 		for _, c := range f.trace("pane.send_input", "agent.prompt") {
 			if strings.Contains(c, message) {
@@ -530,6 +530,7 @@ func TestStartModeAgentTypesMatchTheNode(t *testing.T) {
 			n, f, home := herdrNode(t)
 			f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 			f.reply("tab.create", map[string]any{"tab": map[string]any{"tab_id": "w1:t2"}, "root_pane": map[string]any{"pane_id": "w1:p2"}})
+			shortAbandonWait(t)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			startLine := "HERDR_AGENT="

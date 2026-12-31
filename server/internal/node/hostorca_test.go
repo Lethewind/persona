@@ -551,7 +551,7 @@ func TestOrcaSendAfterTheAgentExited(t *testing.T) {
 	if tr := o.Trace("terminal.send"); len(tr) != 0 {
 		t.Errorf("typed: %v", tr)
 	}
-	time.Sleep(orcaProcsMaxAge)
+	staleScan(n.hosts.Get(host.Orca).(*orcaHost))
 	if m := byID(listSessions(t, n)); m[sidA].PaneID != "" {
 		t.Errorf("an exited agent still listed live: %+v", m[sidA])
 	}
@@ -945,7 +945,7 @@ func TestNotRunningOnAnEngineWithoutResume(t *testing.T) {
 	n.claudeStart, n.claudeReady = 200*time.Millisecond, 200*time.Millisecond
 	exit()
 	procs.set("tab1:leaf1") // suspended: no claude in front
-	time.Sleep(orcaProcsMaxAge)
+	staleScan(n.hosts.Get(host.Orca).(*orcaHost))
 	listSessions(t, n)
 	_, err := request(t, n, "session.send", map[string]any{"session_id": sidA, "text": "hello"})
 	if code, data := refusalOf(t, err); code != "agent_not_in_front" || data["delivered"] != "none" {
@@ -999,7 +999,6 @@ func TestNotRunningOnAnEngineWithoutResume(t *testing.T) {
 	})
 	exitHerdr()
 	hc.setTerminals()
-	time.Sleep(time.Second) // past the failed-list cache
 	listSessions(t, hn)
 	_, err = request(t, hn, "session.start", map[string]any{"resume_session_id": sidA})
 	if isRefusal(err, "not_running") {

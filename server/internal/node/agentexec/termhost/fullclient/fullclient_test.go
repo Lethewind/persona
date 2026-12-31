@@ -46,9 +46,9 @@ esac
 }
 
 const (
-	fullIdle   = `  while :; do sleep 0.05; done`
+	fullIdle   = `  while :; do printf ' '; sleep 0.05; done`
 	fullFlood  = `  exec yes aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`
-	fullSizing = `  last=""; while :; do s=$(stty size); if [ "$s" != "$last" ]; then echo "size $s"; last=$s; fi; sleep 0.05; done`
+	fullSizing = `  last=""; while :; do s=$(stty size); if [ "$s" != "$last" ]; then echo "size $s"; last=$s; fi; printf ' '; sleep 0.05; done`
 )
 
 // fullHub plays the hub: it records what the node sends about full clients.
