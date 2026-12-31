@@ -408,12 +408,36 @@ func (s *tieredScan) hybridOrder(messages bool) searchOrder {
 	return s.engine.rankedFilesContext(s.ctx, s.kindFilter, messages)
 }
 
+// cannotRank reports that no strict hit of an unread file can enter its
+// bucket, and whether the file is a bodyless item. Kept hits only improve
+// during a scan, so a file that is out now stays out.
+func (s *tieredScan) cannotRank(d *dirEnt, st fileTime) (excluded, bodyless bool) {
+	kind, entity := searchEntity(d.rel)
+	layer := searchLayerOf(d.rel)
+	b := s.buckets[bucketKey{kind, layer}]
+	if b == nil {
+		return false, false
+	}
+	// Until the page is full a pending handoff wants every text that is read,
+	// also those of an entity that has all the hits it may keep.
+	if len(b.hits) < s.limit && (b.counts[entity] < s.entityCap || s.req.handoff != nil) {
+		return false, false
+	}
+	score, at, bodyless := s.scoreBound(d, st)
+	if score <= 0 {
+		return false, false
+	}
+	best := tieredHit{Hit: Hit{Path: d.rel}, entity: entity, Layer: layer, Recency: at, Score: score}
+	return b.replacement(best, s.limit, s.entityCap) < 0, bodyless
+}
+
+// scoreBound is the highest score a file can reach and the date it ranks by.
 // A zero bound means "read". Dates are useful only for the same bytes
 // that supplied the postings. Scrubbing or hiding a field can replace a
 // source date with mtime, so a restricted projection cannot use that hint.
-func (s *tieredScan) scoreBound(d *dirEnt, st fileTime) (float64, bool) {
+func (s *tieredScan) scoreBound(d *dirEnt, st fileTime) (float64, time.Time, bool) {
 	if !st.ok || d.kind() == KindRecording || s.scrubText != nil || s.alias != nil || s.req.dirty[d.rel] {
-		return 0, false
+		return 0, time.Time{}, false
 	}
 	at := time.Unix(0, st.mod)
 	weight := fieldWeight(d.rel, "", s.ws)
@@ -423,16 +447,16 @@ func (s *tieredScan) scoreBound(d *dirEnt, st fileTime) (float64, bool) {
 		if sourceItem(d.rel) {
 			v := s.req.directory
 			if v == nil || s.filter == nil || v.snap != s.filter.snap || len(s.skips) != 0 || v.snap.stamp(d.rel) != st {
-				return 0, false
+				return 0, time.Time{}, false
 			}
 			hint, ok := v.hints[d.rel]
 			if !ok || hint.stamp != st || hint.at.IsZero() || hint.checksum != hint.check(d.rel) {
-				return 0, false
+				return 0, time.Time{}, false
 			}
 			at, bodyless = hint.at, hint.bodyless
 		}
 	}
-	return weight * searchDecay(s.now, at), bodyless
+	return weight * searchDecay(s.now, at), at, bodyless
 }
 
 // A write while candidates are being verified can invalidate an exclusion.

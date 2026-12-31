@@ -336,14 +336,11 @@ func (s *tieredScan) readCandidate(c *scanCandidate) (*findText, bool) {
 			s.stats.noteStat()
 		}
 		if !d.day && s.mode == fallbackNone {
-			kind, _ := searchEntity(d.rel)
-			if b := s.buckets[bucketKey{kind, searchLayerOf(d.rel)}]; b != nil && len(b.hits) >= s.limit {
-				if score, bodyless := s.scoreBound(d, st); score > 0 && score < b.hits[s.limit-1].Score {
-					if s.coverage == nil || s.coverage.full() && (!bodyless || len(s.coverage.ids) >= maxBodylessIDs) {
-						return nil, false
-					}
-					countOnly = true
+			if excluded, bodyless := s.cannotRank(d, st); excluded {
+				if s.coverage == nil || s.coverage.full() && (!bodyless || len(s.coverage.ids) >= maxBodylessIDs) {
+					return nil, false
 				}
+				countOnly = true
 			}
 		}
 	}
