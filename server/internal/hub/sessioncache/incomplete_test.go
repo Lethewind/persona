@@ -2,7 +2,10 @@ package sessioncache
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -81,6 +84,117 @@ func TestMergeIncompleteArchivedPreservesUnlistedArchivedRows(t *testing.T) {
 	}
 	if len(merged) != 3 || got["a1"] != proto.StatusOffline || got["a2"] != proto.StatusUnknown || got["a3"] != proto.StatusOffline {
 		t.Fatalf("merged archived = %+v", merged)
+	}
+}
+
+// The bytes of a delayed list, without those of the sessions deleted since: "" for an id given twice, none for a deleted
+// one, however often it is named, and nothing at all when the bytes are not the list's.
+func TestLiveRawsByID(t *testing.T) {
+	list := []proto.Session{{SessionID: "a"}, {SessionID: "gone"}, {SessionID: "b"}, {SessionID: "b"}, {SessionID: "gone"}, {SessionID: "c"}}
+	raws := []string{"raw a", "private words", "raw b", "raw b again", "private words again", "raw c"}
+	gone := map[string]proto.Session{"gone": {SessionID: "gone"}, "unlisted": {SessionID: "unlisted"}}
+	for _, tc := range []struct {
+		name    string
+		list    []proto.Session
+		raws    []string
+		deleted map[string]proto.Session
+		want    map[string]string
+	}{
+		{"none deleted", list[:3], raws[:3], nil, map[string]string{"a": "raw a", "gone": "private words", "b": "raw b"}},
+		{"named once", list[:3], raws[:3], gone, map[string]string{"a": "raw a", "b": "raw b"}},
+		{"named twice", list, raws, gone, map[string]string{"a": "raw a", "b": "", "c": "raw c"}},
+		{"not listed", list[2:3], raws[2:3], gone, map[string]string{"b": "raw b"}},
+		{"all deleted", list[1:2], raws[1:2], gone, map[string]string{}},
+		{"bytes unknown", list, nil, gone, nil},
+		{"bytes of a shorter list", list, raws[:5], gone, nil},
+		{"bytes of a longer list", list[:1], raws[:3], gone, nil}, // by as many as are deleted
+		{"no list", nil, nil, gone, nil},
+	} {
+		wasList, wasRaws, wasDeleted := slices.Clone(tc.list), slices.Clone(tc.raws), maps.Clone(tc.deleted)
+		if got := LiveRawsByID(tc.list, tc.raws, tc.deleted); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+		if !reflect.DeepEqual(tc.list, wasList) || !slices.Equal(tc.raws, wasRaws) || !reflect.DeepEqual(tc.deleted, wasDeleted) {
+			t.Errorf("%s: what it was given has changed", tc.name)
+		}
+	}
+}
+
+// Lists taken one after another while sessions are deleted, each naming deleted ones live with their bytes: the rows
+// encoded with LiveRawsByID, tombstones laid over the list, are those of an encoding without bytes; a deleted session
+// has none in the index, an unchanged one is the same slice again.
+func TestRapidLiveRawsByIDEncodesTombstones(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		var book KeptBook
+		deleted := map[string]proto.Session{}
+		last := map[string]SentRow{} // by id, with the bytes it was encoded from
+		lastRaw := map[string]string{}
+		for step := range rapid.IntRange(1, 12).Draw(rt, "steps") {
+			if rapid.IntRange(0, 2).Draw(rt, "delete") == 0 {
+				id := fmt.Sprintf("s%d", rapid.IntRange(0, 7).Draw(rt, "deleted"))
+				row := proto.Session{SessionID: id, Title: "deleted"}
+				row.SetDeleted(true)
+				deleted[id] = row
+			}
+			var list, shown []proto.Session
+			var raws []string
+			times := map[string]int{}
+			for range rapid.IntRange(1, 10).Draw(rt, "rows") {
+				s := proto.Session{SessionID: fmt.Sprintf("s%d", rapid.IntRange(0, 7).Draw(rt, "id")), LastText: fmt.Sprintf("words %d", rapid.IntRange(0, 1).Draw(rt, "text"))}
+				raw, err := json.Marshal(s)
+				if err != nil {
+					rt.Fatal(err)
+				}
+				list, raws = append(list, s), append(raws, string(raw))
+				times[s.SessionID]++
+				if row, ok := deleted[s.SessionID]; ok {
+					s = row
+				}
+				shown = append(shown, s)
+			}
+			byID := LiveRawsByID(list, raws, deleted)
+			for i, s := range list {
+				raw, has := byID[s.SessionID]
+				if _, gone := deleted[s.SessionID]; has == gone {
+					rt.Fatalf("step %d: %s deleted %v, in the index %v", step, s.SessionID, gone, has)
+				} else if want := raws[i]; has && raw != want && times[s.SessionID] == 1 || times[s.SessionID] > 1 && raw != "" {
+					rt.Fatalf("step %d: %s has bytes %q", step, s.SessionID, raw)
+				}
+			}
+			got := book.Encode(shown, "m", byID)
+			if want := EncodeStamped(shown, "m"); !SameRows(got, want) {
+				rt.Fatalf("step %d: encoded %+v, want %+v", step, got, want)
+			}
+			for _, sent := range got {
+				raw := byID[sent.ID]
+				if raw == "" {
+					continue
+				}
+				if was, ok := last[sent.ID]; ok && lastRaw[sent.ID] == raw && &was.Raw[0] != &sent.Raw[0] {
+					rt.Fatalf("step %d: %s encoded again from the same bytes", step, sent.ID)
+				}
+				last[sent.ID], lastRaw[sent.ID] = sent, raw
+			}
+		}
+	})
+}
+
+// The book lets go of the rows LiveRawsByID does not name once they are many: those of deleted sessions among them.
+func TestKeptBookDropsDeletedRows(t *testing.T) {
+	var book KeptBook
+	var list []proto.Session
+	var raws []string
+	for i := range 40 {
+		list, raws = append(list, proto.Session{SessionID: fmt.Sprintf("s%02d", i)}), append(raws, fmt.Sprintf("raw %d", i))
+	}
+	book.Encode(list, "m", LiveRawsByID(list, raws, nil))
+	deleted := map[string]proto.Session{}
+	for _, s := range list[:20] {
+		deleted[s.SessionID] = s
+	}
+	book.Encode(list, "m", LiveRawsByID(list, raws, deleted))
+	if _, kept := book.rows["s00"]; kept || len(book.rows) != 20 {
+		t.Errorf("the book keeps %d rows, of a deleted session %v", len(book.rows), kept)
 	}
 }
 

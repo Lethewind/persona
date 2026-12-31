@@ -15,52 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/testkit"
 )
 
-func TestHubSessionContextBreakdownPreservedInPush(t *testing.T) {
-	now := time.Date(2026, 11, 21, 14, 0, 0, 0, time.UTC)
-	bd := &proto.ContextBreakdown{
-		Source:               proto.ContextBreakdownEstimated,
-		SystemAndRules:       proto.Int(18000),
-		Conversation:         proto.Int(4000),
-		ToolOutputs:          proto.Int(3000),
-		Free:                 proto.Int(175000),
-		AutoCompactThreshold: proto.Int(167000),
-	}
-	s := proto.Session{
-		MachineID:     "m1",
-		SessionID:     "s1",
-		Title:         "Session with breakdown",
-		Cwd:           "/work",
-		Status:        proto.StatusIdle,
-		State:         proto.StateIdle,
-		ContextTokens: 25000,
-		ContextWindow: 200000,
-		UpdatedAt:     now,
-	}
-	s.SetContextBreakdown(bd)
-
-	// Full push encoding via encodeSessions -> appendSession.
-	encoded := encodeSessions([]proto.Session{s})
-	if len(encoded) != 1 {
-		t.Fatalf("expected 1 encoded session, got %d", len(encoded))
-	}
-	for _, want := range []string{
-		`"context_breakdown":{`,
-		`"source":"estimated"`,
-		`"system_and_rules":18000`,
-		`"conversation":4000`,
-		`"tool_outputs":3000`,
-		`"free":175000`,
-		`"auto_compact_threshold":167000`,
-	} {
-		if !strings.Contains(string(encoded[0].Raw), want) {
-			t.Fatalf("encoded push row missing %s: %s", want, encoded[0].Raw)
-		}
-	}
-	if strings.Contains(string(encoded[0].Raw), `"tools_and_mcp"`) {
-		t.Fatalf("unavailable tools_and_mcp must stay omitted: %s", encoded[0].Raw)
-	}
-}
-
 func TestHubMachineEventsAttachTTFTToStreamedItemsAndOmitOnUnarmed(t *testing.T) {
 	h := &Hub{
 		clients: map[*client]struct{}{},

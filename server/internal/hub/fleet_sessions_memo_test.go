@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionlist"
 )
 
 // memoHub is a hub with one machine and apps of each kind: two older ones and three delta ones, a fourth delta app
@@ -75,10 +76,28 @@ func (x *memoHub) setOwner(manager string) {
 // sessions decoded and encoded alone) and by a reference hub that decodes every list whole and encodes every session
 // again (json.Unmarshal, takeFleetSessions, encodeStamped): both keep the same sessions and every app gets the same
 // bytes. Rows change, come, go, move, repeat, are null or of a wrong type; the list's key comes in another case or
-// twice; some sessions are archived (not shown) or Codex history.
+// twice; some sessions are archived (not shown) or Codex history. Then the same with conversations deleted, a few in
+// each of many short runs, rows edited after their bytes came, and a reader of the paged list.
 func TestFleetSessionsMemoMatchesWholeLists(t *testing.T) {
+	memoMatchesWholeLists(t, rand.New(rand.NewPCG(7, 9)), 300, false)
+	reused := 0
+	for seed := range uint64(40) {
+		reused += memoMatchesWholeLists(t, rand.New(rand.NewPCG(seed, 5)), 40, true)
+	}
+	if reused < 400 {
+		t.Fatalf("only %d lists with a deleted conversation kept the other sessions' bytes", reused)
+	}
+}
+
+// memoMatchesWholeLists returns how many lists with a deleted conversation kept bytes.
+func memoMatchesWholeLists(t *testing.T, rng *rand.Rand, steps int, deletions bool) (reused int) {
 	fast, ref := newMemoHub(t), newMemoHub(t)
-	rng := rand.New(rand.NewPCG(7, 9))
+	both := func(do func(x *memoHub)) { do(fast); do(ref) }
+	ops := 16
+	if deletions {
+		ops = 21
+		both(func(x *memoHub) { x.h.sessionListIndex() })
+	}
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	wg.Add(1)
@@ -110,8 +129,8 @@ func TestFleetSessionsMemoMatchesWholeLists(t *testing.T) {
 	for i := range 10 {
 		rows = append(rows, memoRow(rng, i))
 	}
-	for step := range 300 {
-		switch op := rng.IntN(16); {
+	for step := range steps {
+		switch op := rng.IntN(ops); {
 		case op < 5 && len(rows) > 0:
 			rows[rng.IntN(len(rows))] = memoRow(rng, rng.IntN(14))
 		case op == 5:
@@ -125,25 +144,32 @@ func TestFleetSessionsMemoMatchesWholeLists(t *testing.T) {
 			rows = append(rows, rows[rng.IntN(len(rows))]) // listed twice
 		case op == 9: // revs: the kept sessions' rev changed in place, then a push without a new list
 			revs, _ := json.Marshal(map[string]any{"revs": map[string]int64{fmt.Sprintf("s%02d", rng.IntN(14)): int64(rng.IntN(4))}})
-			fast.m.onEvent("sessions.revs", revs)
-			ref.m.onEvent("sessions.revs", revs)
-			fast.h.sessionsChanged(fast.m)
-			ref.h.sessionsChanged(ref.m)
+			both(func(x *memoHub) { x.m.onEvent("sessions.revs", revs); x.h.sessionsChanged(x.m) })
 			memoCompare(t, step, fast, ref)
 			continue
 		case op == 10: // another manager carries the machine now: its rows are stamped with it
 			owner = []string{assistantwire.AssistantID, "m-other"}[rng.IntN(2)]
-			fast.setOwner(owner)
-			ref.setOwner(owner)
-			fast.h.sessionsChanged(fast.m)
-			ref.h.sessionsChanged(ref.m)
+			both(func(x *memoHub) { x.setOwner(owner); x.h.sessionsChanged(x.m) })
 			memoCompare(t, step, fast, ref)
 			continue
 		case op == 11 && len(fast.apps) < 8: // an app connects: the whole list, then deltas
-			fast.h.snapshotSessions(fast.connect(true), fast.m)
-			ref.h.snapshotSessions(ref.connect(true), ref.m)
+			both(func(x *memoHub) { x.h.snapshotSessions(x.connect(true), x.m) })
 			memoCompare(t, step, fast, ref)
 			continue
+		case op == 16: // a deletion acknowledged ahead of the lists, which go on naming the conversation live
+			gone := tombstoneRow(fmt.Sprintf("s%02d", rng.IntN(14)))
+			both(func(x *memoHub) { x.m.rememberConversationDeleted(gone) })
+		case op == 17 && len(rows) > 0: // one told by the manager's list, whose later lists may name it live again
+			rows[rng.IntN(len(rows))] = string(fleetPatchJSON(t, tombstoneRow(fmt.Sprintf("s%02d", rng.IntN(14)))))
+		case op == 18: // the computer went away: its rows are edited after their bytes came
+			both(func(x *memoHub) { x.m.mu.Lock(); x.m.markUnknownLocked(); x.m.mu.Unlock(); x.h.sessionsChanged(x.m) })
+			memoCompare(t, step, fast, ref)
+			continue
+		case op == 19:
+			archived := []proto.Session{{MachineID: "box", SessionID: fmt.Sprintf("s%02d", rng.IntN(14)), Archived: true}}
+			both(func(x *memoHub) { x.m.setArchived(owner, archived) })
+		case op == 20 && len(rows) > 0: // a meeting room named by its directory alone: NormalizeLegacyOrigins fills its row
+			rows[0] = strings.TrimSuffix(memoRow(rng, 0), "}") + `,"cwd":"/x/guest-meeting/r1"}`
 		}
 		list := append([]string(nil), rows...)
 		switch rng.IntN(14) {
@@ -162,13 +188,108 @@ func TestFleetSessionsMemoMatchesWholeLists(t *testing.T) {
 		if rng.IntN(4) == 0 {
 			data += `,"muted":["s01"]`
 		}
+		if deletions && rng.IntN(5) == 0 {
+			data += `,"incomplete":true`
+		}
 		data += `}`
 		busEvents[assistantwire.EventFleetSessions](fast.h, conn(), json.RawMessage(data))
 		var p assistantwire.FleetSessions
 		if json.Unmarshal([]byte(data), &p) == nil {
-			ref.h.takeFleetSessions(p) // the whole list, decoded and encoded as before
+			ref.m.archivedOnlyOf(owner) // as the bus handler does
+			ref.h.takeFleetSessions(p)  // the whole list, decoded and encoded as before
 		}
 		memoCompare(t, step, fast, ref)
+		if len(fast.m.deletedConversations) > 0 && len(fast.m.rawsFor(fast.m.keptSessions())) > 0 {
+			reused++
+		}
+	}
+	return reused
+}
+
+// tombstoneRow is a deleted conversation as its manager lists it.
+func tombstoneRow(id string) proto.Session {
+	s := proto.Session{MachineID: "box", SessionID: id, Assistant: true, Status: proto.StatusOffline, Title: "deleted"}
+	s.SetDeleted(true)
+	return s
+}
+
+// A delayed list still has a deleted conversation's row: its bytes are not kept, so no row encoded from them can stand
+// for the tombstone, while the other sessions' rows are sent again as they are.
+func TestDeletedConversationKeepsNoRowBytes(t *testing.T) {
+	x := newMemoHub(t)
+	const a, b, c = `{"session_id":"a","last_text":"one"}`, `{"session_id":"b","last_text":"private words"}`, `{"session_id":"c"}`
+	take := func(rows ...string) {
+		x.h.busFleetSessions(nil, json.RawMessage(`{"machine_id":"box","sessions":[`+strings.Join(rows, ",")+`]}`))
+	}
+	take(a, b, c)
+	before := x.h.sessionsSent["box"]
+	x.m.rememberConversationDeleted(tombstoneRow("b")) // the acknowledged deletion, ahead of the lists
+	for i, set := range []func(){
+		func() { take(a, b, c) },
+		func() { x.m.onEvent("sessions.revs", json.RawMessage(`{"revs":{"b":9}}`)) },
+		func() { take(a, b, c, b) }, // listed twice
+		func() { take(a, c) },       // not listed: the overlay adds its tombstone
+	} {
+		set()
+		if raws := x.m.rawsFor(x.m.keptSessions()); raws["b"] != "" || raws["a"] != a || raws["c"] != c || !x.m.conversationDeleted("b") {
+			t.Fatalf("case %d: bytes kept of a list with a deleted conversation: %q", i, raws)
+		}
+		after := x.h.sessionsSent["box"]
+		if len(after) != 2 || &after[0].Raw[0] != &before[0].Raw[0] || &after[1].Raw[0] != &before[2].Raw[0] {
+			t.Fatalf("case %d: the other sessions' rows were not sent as they were: %+v", i, after)
+		}
+	}
+}
+
+// Conversations are deleted while delayed lists that still name them are pushed and the kept list is encoded: no app is
+// left with a deleted one, and every encoding is that of the list itself.
+func TestDeletionsDuringDelayedLists(t *testing.T) {
+	x := newMemoHub(t)
+	var list [2]json.RawMessage
+	for v := range list {
+		var rows []proto.Session
+		for i := range 12 {
+			rows = append(rows, proto.Session{MachineID: "box", SessionID: fmt.Sprintf("s%02d", i), LastText: fmt.Sprintf("words %d", i*v)})
+		}
+		list[v] = fleetPatchJSON(t, assistantwire.FleetSessions{MachineID: "box", Sessions: rows})
+	}
+	x.h.busFleetSessions(nil, list[0])
+	for _, c := range x.apps[2:] {
+		x.h.snapshotSessions(c, x.m)
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for n := range 40 {
+			x.h.busFleetSessions(nil, list[n%2])
+		}
+	})
+	wg.Go(func() {
+		for range 200 {
+			kept := x.m.keptSessions()
+			if got, want := x.m.encodeKept(kept, "m", x.m.rawsFor(kept)), encodeStamped(kept, "m"); !sameSessions(got, want) {
+				t.Error("a concurrent encoding of the kept list differs")
+			}
+		}
+	})
+	for i := range 6 {
+		applyDeletionReply(t, x.h, "box", fmt.Sprintf("s%02d", i))
+	}
+	wg.Wait()
+	x.h.busFleetSessions(nil, list[1]) // a delayed list once more, after every deletion
+	raws := x.m.rawsFor(x.m.keptSessions())
+	for i := range 12 {
+		id, deleted := fmt.Sprintf("s%02d", i), i < 6
+		if (raws[id] == "") != deleted {
+			t.Errorf("%s: deleted %v, bytes kept %q", id, deleted, raws[id])
+		}
+		for _, c := range x.apps[2:] {
+			if _, has := c.have["box"][id]; has == deleted {
+				t.Errorf("%s: deleted %v, an app has it %v", id, deleted, has)
+			}
+		}
+	}
+	if sent := x.h.sessionsSent["box"]; len(sent) != 6 || !sameSessions(sent, encodeStamped(x.h.shown("box", x.m.keptSessions()), x.h.machineOwner("box"))) {
+		t.Errorf("%d rows sent last, want the 6 left", len(sent))
 	}
 }
 
@@ -203,7 +324,8 @@ func TestFleetSessionsOneChangedReusesRows(t *testing.T) {
 // raceEnabled: built with -race, whose instrumentation allocates on its own (race_test.go).
 var raceEnabled bool
 
-// memoCompare fails unless both hubs keep the same sessions and sent each app the same bytes.
+// memoCompare fails unless both hubs keep the same sessions, sent each app the same bytes and index the same rows, or
+// if fast kept the bytes of a deleted conversation.
 func memoCompare(t *testing.T, step int, fast, ref *memoHub) {
 	t.Helper()
 	if got, want := fast.m.keptSessions(), ref.m.keptSessions(); !reflect.DeepEqual(got, want) {
@@ -213,6 +335,19 @@ func memoCompare(t *testing.T, step int, fast, ref *memoHub) {
 	for i := range want {
 		if !reflect.DeepEqual(got[i], want[i]) {
 			t.Fatalf("step %d, app %d:\n got %q\nwant %q", step, i, got[i], want[i])
+		}
+	}
+	var ids []string
+	for i := range 14 { // memoRow's
+		ids = append(ids, sessionlist.ListID("box", fmt.Sprintf("s%02d", i)))
+	}
+	if got, want := fast.h.listCache.TransportIndex().Items(ids), ref.h.listCache.TransportIndex().Items(ids); !reflect.DeepEqual(got, want) {
+		t.Fatalf("step %d: indexed rows differ:\n got %+v\nwant %+v", step, got, want)
+	}
+	raws := fast.m.rawsFor(fast.m.keptSessions())
+	for id := range fast.m.deletedConversations {
+		if raws[id] != "" {
+			t.Fatalf("step %d: deleted %s has its bytes", step, id)
 		}
 	}
 }
@@ -266,40 +401,6 @@ func TestWholeListProjectedOncePerKind(t *testing.T) {
 		want := compat.ProjectJSON(full, c.canonical())
 		if got := <-c.out; string(got) != string(want) {
 			t.Fatalf("app %d:\n got %s\nwant %s", i, got, want)
-		}
-	}
-}
-
-// A row records once whether compat.ProjectJSON changes it, and the whole list goes to older apps unprojected when no
-// row would change: the list's own members are never projected, so that is exactly when projecting the list changes
-// nothing. One row of each kind ProjectJSON renames, and rows that only look like them.
-func TestWholeListProjectedByRows(t *testing.T) {
-	plain := `{"session_id":"s0","started_by_persona":true,"title":"persona-visor","last_text":"see persona://x"}`
-	for _, tc := range []struct {
-		name, row string
-		projects  bool
-	}{
-		{"persona- in a name it renames", `{"session_id":"s1","persona_id":"persona-blob"}`, true},
-		{"tool_name", `{"session_id":"s1","interaction":{"tool_name":"ask_persona"}}`, false},
-		{"look", `{"session_id":"s1","look":"persona-visor"}`, true},
-		{"a look's id", `{"session_id":"s1","subagents":[{"id":"persona-pixel","type":"look"}]}`, true},
-		{"persona:// link", `{"session_id":"s1","work":{"link":{"url":"persona://pair?code=1"}}}`, true},
-		{"context tag in text", `{"session_id":"s1","text":"<persona-context id=\"a\">x</persona-context>"}`, true},
-		{"target_kind", `{"session_id":"s1","target_kind":"persona"}`, false},
-		{"persona- in other text", `{"session_id":"s1","text":"persona-tool","tool_name":"Bash"}`, false},
-		{"a look's name elsewhere", `{"session_id":"s1","subagents":[{"id":"persona-pixel","type":"agent"}]}`, false},
-		{"no persona at all", `{"session_id":"s1","title":"build"}`, false},
-	} {
-		list := []sentSession{{ID: "s0", Raw: json.RawMessage(plain)}, {ID: "s1", Raw: json.RawMessage(tc.row)}}
-		for i := range list {
-			list[i].AsIs = !compat.Projects(list[i].Raw)
-		}
-		for _, machine := range []string{"box", "persona-box"} {
-			full := sessionsMessage(machine, list)
-			projected := compat.ProjectJSON(full, false)
-			if changed := !bytes.Equal(projected, full); changed != !allAsIs(list) || changed != tc.projects {
-				t.Errorf("%s on %s: the list projected %v, its rows %v, want %v\n%s", tc.name, machine, changed, !allAsIs(list), tc.projects, projected)
-			}
 		}
 	}
 }

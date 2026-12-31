@@ -15,12 +15,13 @@ import (
 
 func TestFleetSessionsPatchMatchesWholeLists(t *testing.T) {
 	patched, whole := newMemoHub(t), newMemoHub(t)
-	// The deletion overlay drops the broadcast cache's raws. The next patch must still use the manager's bytes.
+	// The deletion overlay drops a deleted row's bytes from the broadcast cache. The next patch must still use the manager's.
 	a := proto.Session{MachineID: "box", SessionID: "a", Title: "with <markup> & quotes \""}
 	b := proto.Session{MachineID: "box", SessionID: "é<&", Title: "\u2028 and \u2029"}
 	c := proto.Session{MachineID: "box", SessionID: "c", Title: "new"}
 	b2 := b
 	b2.Title = "changed"
+	hidden := proto.Session{MachineID: "box", SessionID: "hidden", LastText: "private words"} // deleted, still listed
 	spaces := []assistantwire.FleetSpace{{Group: "é<&", Key: "two"}, {Group: "", Key: "one"}}
 	muted := []string{b.SessionID}
 	steps := []struct {
@@ -40,6 +41,8 @@ func TestFleetSessionsPatchMatchesWholeLists(t *testing.T) {
 		{name: "fields", rows: []proto.Session{c, b2}, muted: muted, spaces: spaces, fields: true},
 		{name: "unchanged", rows: []proto.Session{c, b2}, muted: muted, spaces: spaces},
 		{name: "clear", rows: []proto.Session{c, b2}, muted: []string{}, spaces: []assistantwire.FleetSpace{}, fields: true},
+		{name: "add deleted", rows: []proto.Session{c, b2, hidden}, changes: []proto.Session{hidden}, order: []wireids.SessionID{"c", "é<&", "hidden"}},
+		{name: "edit beside deleted", rows: []proto.Session{c, b, hidden}, changes: []proto.Session{b}},
 		{name: "empty order", rows: []proto.Session{}, order: []wireids.SessionID{}},
 		{name: "after empty", rows: []proto.Session{b}, changes: []proto.Session{b}, order: []wireids.SessionID{"é<&"}},
 	}
