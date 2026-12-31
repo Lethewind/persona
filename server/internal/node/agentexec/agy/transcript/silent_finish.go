@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/promptnotice"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -31,10 +32,23 @@ func isSilentFinishTailNoise(text string) bool {
 	return lower == "no response returned. please try again." || lower == "no response returned."
 }
 
+// mayFinishSilently reports whether a call can stand for one of the Persona tools silentFinishDisposition reads. The
+// name of an ordinary call rules it out without its arguments being decoded.
+func mayFinishSilently(toolName string) bool {
+	if strings.TrimPrefix(strings.TrimSpace(toolName), "default_api:") == "call_mcp_tool" || compat.IsFoldMetaTool(toolName) {
+		return true // the arguments name the tool
+	}
+	switch transcript.PersonaToolName(toolName) {
+	case "message_react", supervisionFinishBareTool, interactionAnswerBareTool:
+		return true
+	}
+	return false
+}
+
 // silentFinishDisposition inspects a paired tool call and its GENERIC result to
 // report whether it completed a silent or user-visible supervision_finish receipt.
 func silentFinishDisposition(toolName string, toolArgs json.RawMessage, output string, isError bool, reactionID string) string {
-	if isError {
+	if isError || !mayFinishSilently(toolName) {
 		return ""
 	}
 	name, input := agyTool(toolName, toolArgs)
