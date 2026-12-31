@@ -523,10 +523,9 @@ function LineNo({ n, side, kind, width, picker, picked }: { n?: number; side: Si
 
 const signCls = (k: DiffRow["kind"]) => cx("w-[2ch] shrink-0 text-center select-none", k === "add" ? "text-green" : k === "del" ? "text-red" : "text-ink-3");
 
-/** One row of the one-column view. */
-const UnifiedLine = memo(function UnifiedLine({ r, tokens, spans, width, picker, pick, change }: { r: DiffRow; tokens?: Token[] | null; spans?: Span[]; width: string; picker: Picker; pick: LinePick | null; change: boolean }) {
+/** One row of the one-column view. Told only whether it is picked, so a pick elsewhere does not draw it again. */
+const UnifiedLine = memo(function UnifiedLine({ r, tokens, spans, width, picker, picked, change }: { r: DiffRow; tokens?: Token[] | null; spans?: Span[]; width: string; picker: Picker; picked: boolean; change: boolean }) {
   if (r.kind === "note") return <div className="px-3 text-submeta text-ink-3 italic">{r.text}</div>;
-  const picked = inPick(pick, r.kind === "del" ? "old" : "new", r.kind === "del" ? r.old : r.new);
   return (
     <div className={cx("flex", picked ? "bg-accent-tint/60" : ROW_BG[r.kind])} data-change={change ? "" : undefined}>
       <LineNo n={r.old} side="old" kind={r.kind} width={width} picker={{ ...picker, can: picker.can && r.kind === "del" }} picked={picked && r.kind === "del"} />
@@ -539,16 +538,16 @@ const UnifiedLine = memo(function UnifiedLine({ r, tokens, spans, width, picker,
   );
 });
 
-/** One row of the side by side view: the old line at the start, the new at the end. */
-function SplitLine({ old, nw, tokOld, tokNew, spanOld, spanNew, width, picker, pick, change }: {
-  old?: DiffRow; nw?: DiffRow; tokOld?: Token[] | null; tokNew?: Token[] | null; spanOld?: Span[]; spanNew?: Span[]; width: string; picker: Picker; pick: LinePick | null; change: boolean;
+/** One row of the side by side view: the old line at the start, the new at the end. Told of a pick as UnifiedLine is. */
+const SplitLine = memo(function SplitLine({ old, nw, tokOld, tokNew, spanOld, spanNew, width, picker, pickedOld, pickedNew, change }: {
+  old?: DiffRow; nw?: DiffRow; tokOld?: Token[] | null; tokNew?: Token[] | null; spanOld?: Span[]; spanNew?: Span[]; width: string; picker: Picker; pickedOld: boolean; pickedNew: boolean; change: boolean;
 }) {
   const half = (row: DiffRow | undefined, side: Side, tok?: Token[] | null, spans?: Span[]) => {
     const n = side === "old" ? row?.old : row?.new;
     const kind = row ? row.kind : "context";
     // an unchanged line is commented on as the new one
     const canSide = !!row && (row.kind !== "context" || side === "new");
-    const picked = inPick(pick, side, n) && canSide;
+    const picked = (side === "old" ? pickedOld : pickedNew) && canSide;
     return (
       <div className={cx("flex min-w-0", picked ? "bg-accent-tint/60" : row ? ROW_BG[kind] : "bg-hover/60", side === "new" && "border-l border-line")}>
         <LineNo n={n} side={side} kind={kind} width={width} picker={{ ...picker, can: picker.can && canSide }} picked={picked} />
@@ -563,7 +562,7 @@ function SplitLine({ old, nw, tokOld, tokNew, spanOld, spanNew, width, picker, p
       {half(nw, "new", tokNew, spanNew)}
     </div>
   );
-}
+});
 
 // ── threads ───────────────────────────────────────────
 
@@ -920,6 +919,10 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
   pickRef.current = pick;
   const boxRef = useRef<LinePick | null>(null);
   boxRef.current = box;
+  // a session review's state store is a new object after every pick and every key typed: the picker reaches the
+  // current one through a ref, so it stays the same and the rows not picked are not drawn again
+  const put = useRef({ setPick, setBox });
+  put.current = { setPick, setBox };
   const picker = useMemo<Picker>(
     () => ({
       can: canComment,
@@ -928,27 +931,27 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
         if ((shift || coarse) && (shift ? anchor.current : b && b.side === sp.side)) {
           const from = shift ? anchor.current! : { side: b!.side, line: b!.start_line ?? b!.line };
           const p = pickRange(from, sp);
-          setPick(p);
-          setBox(p);
+          put.current.setPick(p);
+          put.current.setBox(p);
           return;
         }
         anchor.current = sp;
         dragging.current = true;
         pickRef.current = { side: sp.side, line: sp.line };
-        setPick(pickRef.current);
+        put.current.setPick(pickRef.current);
       },
       over: (sp) => {
         if (!dragging.current || !anchor.current) return;
         pickRef.current = pickRange(anchor.current, sp);
-        setPick(pickRef.current);
+        put.current.setPick(pickRef.current);
       },
       up: () => {
         if (!dragging.current) return;
         dragging.current = false;
-        setBox(pickRef.current);
+        put.current.setBox(pickRef.current);
       },
     }),
-    [canComment, coarse, persisted],
+    [canComment, coarse],
   );
   useEffect(() => {
     const up = () => picker.up();
@@ -1024,7 +1027,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
   const width = `calc(${digits}ch + 14px)`;
   const mark = statusMark(item.status);
   const threads = item.threads?.length ?? 0;
-  const allWhitespace = ws && raw.length > 0 && onlyWhitespace(raw);
+  const allWhitespace = useMemo(() => ws && raw.length > 0 && onlyWhitespace(raw), [ws, raw]);
   // what goes under a row: the threads at its lines, and the comment box when the lines picked end there
   const under = (spots: Spot[], k: string) => {
     const out: React.ReactNode[] = [];
@@ -1056,7 +1059,7 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
     if (!split)
       return rows.map((r, i) => (
         <Fragment key={`${k}:${i}`}>
-          <UnifiedLine r={r} tokens={tok(r, i, r.kind === "del" ? "old" : "new")} spans={spans?.get(i)} width={width} picker={picker} pick={pick} change={r.kind !== "context" && r.kind !== "note" && (i === 0 || rows[i - 1].kind === "context")} />
+          <UnifiedLine r={r} tokens={tok(r, i, r.kind === "del" ? "old" : "new")} spans={spans?.get(i)} width={width} picker={picker} picked={r.kind === "del" ? inPick(pick, "old", r.old) : inPick(pick, "new", r.new)} change={r.kind !== "context" && r.kind !== "note" && (i === 0 || rows[i - 1].kind === "context")} />
           {under(spotsOf(r), `${k}:${i}`)}
         </Fragment>
       ));
@@ -1084,7 +1087,8 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
             spanNew={ni >= 0 ? spans?.get(ni) : undefined}
             width={width}
             picker={picker}
-            pick={pick}
+            pickedOld={inPick(pick, "old", sr.old?.old)}
+            pickedNew={inPick(pick, "new", sr.new?.new)}
             change={changed && !prevChanged}
           />
           {under(spots, `${k}:${i}`)}
