@@ -252,21 +252,40 @@ func IsAgyColdEffortUnsupported(text string) bool {
 // this value so cancellation-cause identity is preserved across the boundary.
 var ErrAgyInteractiveAuth = errors.New("agy requested interactive authentication")
 
+// coldRunDrain is how long output is still read once the process has exited and something else holds it open.
+const coldRunDrain = 2 * time.Second
+
 // RunWithEarlyAuthDetect captures combined stdout+stderr and cancels the process
 // immediately if matchLine detects an interactive login prompt (e.g. agy
-// waiting 60 seconds for an OAuth browser callback when signed out).
+// waiting 60 seconds for an OAuth browser callback when signed out). Output ends
+// with the process: one it left in the background with the same stdout is waited
+// for coldRunDrain at most.
 func RunWithEarlyAuthDetect(ctx context.Context, cancel context.CancelCauseFunc, cmd *exec.Cmd, matchLine func(string) bool) ([]byte, error) {
-	stdout, err := cmd.StdoutPipe()
+	// Not StdoutPipe: Wait closes that one, and here it runs while the output is still read.
+	stdout, output, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
+	defer stdout.Close()
+	cmd.Stdout, cmd.Stderr = output, output
+	err = cmd.Start()
+	_ = output.Close()
+	if err != nil {
 		return nil, err
 	}
-	// A descendant can retain the write end after the launcher dies. WaitDelay cannot interrupt Scan before Wait.
+	// A descendant can retain the write end after the launcher dies, and only closing the read end interrupts Scan.
 	stopReading := context.AfterFunc(ctx, func() { _ = stdout.Close() })
 	defer stopReading()
+	scanned, waited := make(chan struct{}), make(chan error, 1)
+	go func() {
+		err := cmd.Wait()
+		select {
+		case <-scanned:
+		case <-time.After(coldRunDrain):
+			_ = stdout.Close()
+		}
+		waited <- err
+	}()
 	var buf bytes.Buffer
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -278,7 +297,8 @@ func RunWithEarlyAuthDetect(ctx context.Context, cancel context.CancelCauseFunc,
 			cancel(ErrAgyInteractiveAuth)
 		}
 	}
-	waitErr := cmd.Wait()
+	close(scanned)
+	waitErr := <-waited
 	if ctx.Err() != nil {
 		// A child forking during the first group signal can survive it on macOS (#5942).
 		osproc.SweepGroup(cmd.Process.Pid, time.Second)
