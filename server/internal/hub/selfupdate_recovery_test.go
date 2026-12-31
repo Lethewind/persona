@@ -399,15 +399,23 @@ func TestInstallGoesBackWhenTheRestartFails(t *testing.T) {
 	requireRunningVersionKept(t, h.upd, target, "fixture: cannot run it")
 }
 
+// replaceWithDir blocks a file replacement even as root. Rollback can still remove the empty directory.
+func replaceWithDir(path string) error {
+	if err := os.Remove(path); err != nil {
+		return err
+	}
+	return os.Mkdir(path, 0o700)
+}
+
 func TestInstallGoesBackWhenTheFinishedRecordCannotBeSaved(t *testing.T) {
 	h, _, target, execs := updatingHub(t, pausingRelease(t, func(*update.Manifest) {}), "release")
 	r, err := h.upd.Check(t.Context())
 	requireNoError(t, err)
 	installWhilePausing(t, h.upd, r, func() {
 		requireThat(t, update.HasPendingRecovery(h.upd.Dir), "paused writers before the recovery record was saved")
-		requireNoError(t, os.Mkdir(update.PendingPath(h.upd.Dir)+".new", 0o700)) // the record is replaced through this name
+		requireNoError(t, replaceWithDir(update.PendingPath(h.upd.Dir)))
 	})
-	requireRunningVersionKept(t, h.upd, target, "pending.json.new")
+	requireRunningVersionKept(t, h.upd, target, "pending.json")
 	requireThat(t, len(execs()) == 0, "restarted without a finished record")
 }
 
@@ -482,7 +490,7 @@ func TestInstallGoesBackWhenAControlledSwitchCannotStart(t *testing.T) {
 		atPause func(dir string) error
 	}{
 		"no running hub to stop":   {why: "controlled update needs a running Hub to stop"},
-		"finished record not kept": {why: "pending.json.new", atPause: func(dir string) error { return os.Mkdir(update.PendingPath(dir)+".new", 0o700) }},
+		"finished record not kept": {why: "pending.json", atPause: func(dir string) error { return replaceWithDir(update.PendingPath(dir)) }},
 		"directory not synced":     {why: os.ErrPermission.Error(), atPause: func(dir string) error { return os.Chmod(dir, 0o300) }},
 	} {
 		t.Run(name, func(t *testing.T) {

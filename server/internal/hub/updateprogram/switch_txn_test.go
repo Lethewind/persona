@@ -280,10 +280,11 @@ func TestSwitchThatCannotRestoreKeepsEverything(t *testing.T) {
 func TestSwitchThatCannotSaveTheProgramsEndsItsAttempt(t *testing.T) {
 	s := newSwitching(t, "development")
 	s.deps.Recorded = func() {
-		check(t, os.Mkdir(s.target+".prev.new", 0o700)) // the copy is made through this name
+		check(t, os.Mkdir(s.target+".prev", 0o700))
 	}
 	txn, waitAgain, err := s.run(t)
-	if waitAgain || err == nil || !strings.Contains(err.Error(), "personad.prev.new") {
+	var rename *os.LinkError
+	if waitAgain || !errors.As(err, &rename) || rename.New != s.target+".prev" {
 		t.Errorf("wait again %t, %v", waitAgain, err)
 	}
 	if earlier, unrestored := txn.Retained(); earlier || unrestored {

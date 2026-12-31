@@ -94,29 +94,23 @@ func TestReleaseJournalsAllProgramsBeforeReplacingThem(t *testing.T) {
 	p := splitRelease(t, "persona-hub", "persona-manager")
 	h, _, target, execs := updatingHub(t, p, "release")
 	self := runningAs(t, h, target, "persona-hub")
-	// Block a live replacement and its immediate restore, while allowing the preimage to be saved.
-	obstruction := self + ".new"
-	if err := os.Mkdir(obstruction, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	u := h.upd
 	r, err := u.Check(t.Context())
 	requireNoError(t, err)
-	updateprogram.Install(t.Context(), u.InstallDeps(), r, false, nil)
-	if u.View().State != "failed" || len(execs()) != 0 {
-		t.Fatal("partial replacement was restarted")
-	}
+	// Pause after the preimages are saved, then block both replacement and immediate restore.
+	r = updateprogram.NewSelection(r).Release()
+	r.Manifest.Protocol++
+	installWhilePausing(t, u, r, func() { requireNoError(t, replaceWithDir(self)) })
+	requireThat(t, u.View().State == "failed" && len(execs()) == 0, "partial replacement was restarted")
 	var pended update.Pending
 	if ok, err := update.Load(update.PendingPath(u.Dir), &pended); err != nil || !ok || !pended.RecoveryReady || pended.InstallComplete ||
 		pended.Prev != target+".prev" || len(pended.Programs) != 2 || pended.Programs[0].Prev != self+".prev" {
 		t.Fatalf("partial replacement lost its full recovery manifest: %+v, %v", pended, err)
 	}
-	if err := os.Remove(obstruction); err != nil {
-		t.Fatal(err)
-	}
-	if bootUpdater(t, u) {
-		t.Fatal("previous Hub started in confirmation after recovery")
-	}
+	requireNoError(t, os.Remove(self))
+	requireThat(t, !bootUpdater(t, u), "previous Hub started in confirmation after recovery")
+	restored, err := os.ReadFile(self)
+	requireThat(t, err == nil && string(restored) == "#!/bin/sh\necho old persona-hub\n", "restored hub %q, %v", restored, err)
 	if _, err := os.Stat(update.PendingPath(u.Dir)); !os.IsNotExist(err) {
 		t.Fatalf("startup did not retire the recovered manifest: %v", err)
 	}

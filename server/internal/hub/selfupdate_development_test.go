@@ -1015,11 +1015,6 @@ func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
 			if failure == "preimage" {
 				os.Mkdir(program+".prev", 0700)
 			}
-			if failure == "partial" {
-				// A new program cannot be installed, after the hub and existing
-				// companion have already been replaced. Full restore must undo both.
-				os.Mkdir(filepath.Join(filepath.Dir(target), "persona-manager.new"), 0700)
-			}
 			var phases []string
 			u.DevRun = func(ctx context.Context, c *update.DevelopmentConfig, dir, operation string, input map[string]any, result any, _ func(), _ func(update.DevelopmentProgress)) error {
 				phases = append(phases, operation)
@@ -1079,6 +1074,11 @@ func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
 					}
 					response = map[string]any{"artifacts": artifacts, "ancestors": []string{h.build.Commit, strings.Repeat("b", 40)}}
 				case "backup":
+					if failure == "partial" {
+						// Make the verified manager unreadable during its copy, after both hub programs are replaced.
+						manager := update.PackageName("persona-manager", input["platform"].(string))
+						requireNoError(t, replaceWithDir(filepath.Join(u.StagedDir(u.Release.Manifest.Build), "programs", manager)))
+					}
 					response = update.DevelopmentBackup{ID: "snapshot-fixture", Retained: 3, Pruned: []string{"snapshot-old-fixture"}}
 				}
 				data, _ := json.Marshal(response)
@@ -1150,8 +1150,9 @@ func TestDevelopmentUsesSharedInstallAndPreservesRecovery(t *testing.T) {
 				return
 			}
 			if failure != "" && !automatic {
-				if u.View().State != "failed" {
-					t.Fatalf("state %+v", u.View())
+				requireThat(t, u.View().State == "failed", "state %+v", u.View())
+				if failure == "partial" {
+					requireThat(t, strings.Contains(u.View().Error, "persona-manager:"), "wrong failure: %s", u.View().Error)
 				}
 				data, _ := os.ReadFile(target)
 				if !strings.Contains(string(data), "echo old") {
