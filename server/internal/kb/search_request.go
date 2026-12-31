@@ -85,7 +85,12 @@ func (r *searchRequest) prepare(filter *searchFilter) {
 	r.fileStates = make([]searchFileState, len(r.order.files))
 	if r.messages && (r.kindFilter == "" || r.kindFilter == KindChat) {
 		r.dayRanks = make(map[string]time.Time)
+		last := ""
 		for _, d := range r.order.days {
+			if d.name == last { // the days come sorted by date, one run of files for each
+				continue
+			}
+			last = d.name
 			if _, seen := r.dayRanks[d.name]; !seen {
 				at, _ := time.ParseInLocation(time.DateOnly, strings.TrimSuffix(d.name, ".md"), r.engine.Store.Zone())
 				r.dayRanks[d.name] = at

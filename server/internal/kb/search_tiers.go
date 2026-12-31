@@ -378,7 +378,12 @@ func (p *searchPlan) finish(report searchReport, coverage *searchCoverage) searc
 // across a zone change, and index workers only read this table.
 func (s *tieredScan) rankDays(days []*dirEnt) {
 	s.dayRanks = make(map[string]time.Time)
+	last := ""
 	for _, d := range days {
+		if d.name == last { // the days come sorted by date, one run of files for each
+			continue
+		}
+		last = d.name
 		if _, seen := s.dayRanks[d.name]; !seen {
 			s.dayRanks[d.name] = s.calendarRank(strings.TrimSuffix(d.name, ".md"))
 		}

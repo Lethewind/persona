@@ -196,7 +196,8 @@ type findCache struct {
 	dirBytes   int64 // under walkMu: estimated bytes held by dirs
 	walked     bool
 	walk       *dirWalk
-	walkBytes  int64        // under walkMu: retained pointer arrays in walk and scratch
+	ranked     *rankedWalk  // under walkMu: the last ranked walk's order, while its listings hold
+	walkBytes  int64        // under walkMu: retained pointer arrays in walk, ranked and scratch
 	scratch    [2][]*dirEnt // the files and days a walk gathers, reused by the next one
 	// staleChecked says whether this walkGen was scanned for listings from an older walk. Once none remain,
 	// same-generation eviction can take any key without another map-wide search for a stale one.
@@ -273,13 +274,15 @@ func (c *findCache) expireDirs() {
 		return
 	}
 	c.dirTimer = nil
+	c.dropRankedLocked()
 	c.dropWalkLocked()
 	c.dirs, c.dirBytes = nil, 0
 	c.dirCharge.reserve(cacheDirs, 0)
 }
 
+// dropWalkLocked lets go of Find's walk and the scratch. A kept ranked order stays, with its share of walkBytes.
 func (c *findCache) dropWalkLocked() {
-	c.walk, c.walked, c.walkBytes = nil, false, 0
+	c.walk, c.walked, c.walkBytes = nil, false, c.ranked.held()
 	c.scratch = [2][]*dirEnt{}
 }
 
@@ -287,6 +290,9 @@ func (c *findCache) dropWalkLocked() {
 // them only if every referenced listing is still charged to the cache.
 func (c *findCache) trimToWalkBudgetLocked() {
 	limit := c.dirCharge.reserve(cacheDirs, min(c.dirsLimit(), c.dirBytes+c.walkBytes))
+	if c.dirBytes+c.walkBytes > limit {
+		c.dropRankedLocked()
+	}
 	if c.incomplete || c.dirBytes+c.walkBytes > limit {
 		c.dropWalkLocked()
 	}
@@ -300,7 +306,7 @@ func (c *findCache) accountWalkLocked() {
 	if c.walk == nil {
 		return
 	}
-	n := findWalkFixedBytes
+	n := findWalkFixedBytes + c.ranked.held()
 	adding := func(entries []*dirEnt) { n += int64(cap(entries)) * 8 }
 	if w := c.walk; w != nil {
 		adding(w.files)
@@ -367,11 +373,13 @@ type dirWalk struct {
 }
 
 type dirListing struct {
-	failed bool // an I/O failure is distinct from a valid uncached directory
-	stat   fileStat
-	ents   []dirEnt
-	gen    uint64
-	bytes  int64
+	failed  bool // an I/O failure is distinct from a valid uncached directory
+	stat    fileStat
+	ents    []dirEnt
+	gen     uint64
+	checked uint64 // the ranked walk that found stat unchanged before it went down the tree
+	bytes   int64
+	ranked  bool // the kept ranked order points into ents, so it goes when this listing does
 }
 
 // dirEnt is a directory's child with what the searches would otherwise work out for every file on every search.
@@ -489,6 +497,9 @@ func (c *findCache) removeDirLocked(dir string) bool {
 	if l.gen == c.walkGen {
 		c.incomplete = true
 	}
+	if l.ranked {
+		c.dropRankedLocked()
+	}
 	c.dropWalkLocked()
 	c.dirBytes -= l.bytes
 	if c.dirBytes < 0 {
@@ -529,7 +540,7 @@ func (c *findCache) pruneDirsLocked(gen uint64) bool {
 		}
 	}
 	if pruned {
-		c.dirCharge.reserve(cacheDirs, c.dirBytes)
+		c.dirCharge.reserve(cacheDirs, c.dirBytes+c.walkBytes)
 	}
 	return pruned
 }
@@ -540,17 +551,23 @@ func (c *findCache) keepDir(dir string, l *dirListing) bool {
 		return false
 	}
 	c.removeDirLocked(dir)
+	if l.failed {
+		c.dropRankedLocked()
+	}
 	c.dropWalkLocked()
 	limit := c.dirsLimit()
-	if l.stat.path == "" || l.bytes > limit {
+	if l.failed || l.stat.path == "" || l.bytes > limit {
 		c.incomplete = true
-		c.dirCharge.reserve(cacheDirs, c.dirBytes)
+		c.dirCharge.reserve(cacheDirs, c.dirBytes+c.walkBytes)
 		return true
 	}
-	grant := c.dirCharge.reserve(cacheDirs, min(limit, c.dirBytes+l.bytes))
+	grant := c.dirCharge.reserve(cacheDirs, min(limit, c.dirBytes+c.walkBytes+l.bytes))
+	if c.dirBytes+c.walkBytes+l.bytes > grant { // a listing is worth more than an order made from the others
+		c.dropRankedLocked()
+	}
 	if l.bytes > grant {
 		c.incomplete = true
-		c.dirCharge.reserve(cacheDirs, c.dirBytes)
+		c.dirCharge.reserve(cacheDirs, c.dirBytes+c.walkBytes)
 		return true
 	}
 	for c.dirBytes+l.bytes > grant && c.evictDirLocked(dir) {
@@ -560,7 +577,7 @@ func (c *findCache) keepDir(dir string, l *dirListing) bool {
 	}
 	c.dirs[dir] = l
 	c.dirBytes += l.bytes
-	c.dirCharge.reserve(cacheDirs, c.dirBytes)
+	c.dirCharge.reserve(cacheDirs, c.dirBytes+c.walkBytes)
 	return true
 }
 
