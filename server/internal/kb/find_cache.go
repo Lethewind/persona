@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // Cache byte limits bound findCache's live heap across file texts, known entry snapshots and directory listings.
@@ -27,6 +28,7 @@ const (
 	findDirListingFixedBytes   = int64(160)
 	findDirEntryFixedBytes     = int64(64)
 	findWalkFixedBytes         = int64(512)
+	findReadBufBytes           = 512 << 10 // a larger file's read buffer is not kept for the next one
 )
 
 // findSettle: a file changed this recently is not kept. A write within the same mtime tick and of the same size
@@ -64,23 +66,24 @@ type findText struct {
 // length changes) always take the same path as uncached searches.
 func newFindText(st fileStat, raw string) *findText {
 	t := &findText{stat: st, raw: raw}
-	var mask uint32
-	for i := 0; i < len(raw); i++ {
-		ch := raw[i]
-		if ch >= 0x80 {
-			lower := fold(raw)
-			t.same = lower == raw
-			if !t.same && len(lower) == len(raw) {
-				t.asciiChanges = asciiFoldChanges(raw, lower)
-			}
-			return t
-		}
-		if ch >= 'A' && ch <= 'Z' {
-			mask |= 1 << (ch - 'A')
+	n, upper := asciiFoldPrefix(raw)
+	if n == len(raw) {
+		t.same = upper == 0
+		t.asciiChanges = upper
+		return t
+	}
+	// Only the rest is folded in full, from the last rune before it, which it may combine with.
+	_, last := utf8.DecodeLastRuneInString(raw[:n])
+	rest := raw[n-last:]
+	lower := foldUnicode(rest)
+	if lower == rest {
+		t.same = upper == 0
+		t.asciiChanges = upper
+	} else if len(lower) == len(rest) {
+		if changes := asciiFoldChanges(rest, lower); changes != 0 {
+			t.asciiChanges = upper | changes
 		}
 	}
-	t.same = mask == 0
-	t.asciiChanges = mask
 	return t
 }
 
@@ -200,6 +203,8 @@ type findCache struct {
 	staleChecked    bool
 	staleCheckedGen uint64
 
+	// readBuf lends readText the buffer a file is read into before its text is copied out.
+	readBuf sync.Pool
 	// reads counts the files text read from disk (tests tell by it what a search did not have to read).
 	reads atomic.Int64
 	// dirReads counts os.ReadDir calls performed by probeDir (tests verify steady-state walks do not thrash).
@@ -702,12 +707,23 @@ func (c *findCache) readText(p string, gen uint64, st fileStat, stats *searchRun
 	stats.noteDiskRead()
 	// The text is read through one handle between two stats of it, so it is kept only under the stat of the file
 	// it came from: a stat by path and a read by path could be two files.
-	raw, read, kept, err := readStable(p)
+	buf, _ := c.readBuf.Get().(*[]byte)
+	if buf == nil {
+		buf = new([]byte)
+	} else if int64(cap(*buf)) < st.size+bytes.MinRead {
+		*buf = nil // too small: a new one of the file's size, where growing this one would double it
+	}
+	raw, read, kept, err := readStableInto(p, *buf)
 	if err != nil {
 		return nil, st, false
 	}
 	st = read
-	s := string(searchableReplayText(p, raw))
+	s := string(searchableReplayText(p, raw)) // a copy: nothing kept points into raw, which the next read overwrites
+	if cap(raw) <= findReadBufBytes {
+		clear(raw) // a deleted file's text does not stay behind in an idle buffer
+		*buf = raw[:0]
+		c.readBuf.Put(buf)
+	}
 	t := newFindText(st, s)
 	t.gen = gen
 	if !kept || settling(st) {

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/purge"
 	"github.com/nwverse/persona/server/internal/kbwire"
@@ -46,8 +47,74 @@ const (
 
 // fold is the form text and queries are compared in: lowercased, then composed (NFC), so "café" typed precomposed
 // finds the decomposed "cafe\u0301" macOS often writes, and the other way round. Already composed text (nearly all of
-// the archive) passes norm's quick check without being copied.
-func fold(s string) string { return norm.NFC.String(strings.ToLower(s)) }
+// the archive) passes norm's quick check without being copied. Text of ASCII and caseless scripts, which is most of a
+// Chinese or Japanese archive, needs neither mapping: only its ASCII capitals can change (asciiFoldPrefix).
+func fold(s string) string {
+	n, upper := asciiFoldPrefix(s)
+	if n < len(s) {
+		return foldUnicode(s)
+	}
+	if upper == 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	from := 0 // what is not written yet
+	for i := 0; i < len(s); i++ {
+		if ch := s[i]; 'A' <= ch && ch <= 'Z' {
+			b.WriteString(s[from:i])
+			b.WriteByte(ch + ('a' - 'A'))
+			from = i + 1
+		}
+	}
+	b.WriteString(s[from:])
+	return b.String()
+}
+
+// foldUnicode is fold for text asciiFoldPrefix stops in, for a caller that has asked it already.
+func foldUnicode(s string) string { return norm.NFC.String(strings.ToLower(s)) }
+
+// asciiFoldPrefix returns how many bytes of s, from its start, folding can change nothing in but ASCII capitals, and
+// which of those they have (bit 0 is A). It stops at the first rune it does not know and at anything that is not valid
+// UTF-8. What follows can still combine with the last rune before the stop, never with an earlier one.
+func asciiFoldPrefix(s string) (n int, upper uint32) {
+	rest := s
+	for {
+		i := 0
+		for ; i < len(rest); i++ {
+			ch := rest[i]
+			if ch >= utf8.RuneSelf {
+				break
+			}
+			if ch >= 'A' && ch <= 'Z' {
+				upper |= 1 << (ch - 'A')
+			}
+		}
+		rest = rest[i:]
+		for len(rest) >= 3 && rest[0]>>4 == 0xE && rest[1]>>6 == 2 && rest[2]>>6 == 2 &&
+			caselessStarter(rune(rest[0]&0xF)<<12|rune(rest[1]&0x3F)<<6|rune(rest[2]&0x3F)) {
+			rest = rest[3:]
+		}
+		if len(rest) == 0 || rest[0] >= utf8.RuneSelf {
+			return len(s) - len(rest), upper
+		}
+	}
+}
+
+// caselessStarter holds only runes that have no lower case, are their own composed form and never combine with the
+// rune before them, so text made of them is folded already whatever their order. It need not know every such rune.
+func caselessStarter(r rune) bool {
+	switch {
+	case r >= 0x4E00:
+		return r <= 0x9FFF || // CJK ideographs
+			r >= 0xFF01 && r <= 0xFF20 || r >= 0xFF3B && r <= 0xFF65 // fullwidth digits and punctuation, no capitals
+	case r >= 0x3000:
+		return r <= 0x3029 || // CJK punctuation, short of its tone marks
+			r >= 0x3041 && r <= 0x3096 || r >= 0x309B && r <= 0x30FF || // kana, without the combining sound marks
+			r >= 0x3400 && r <= 0x4DBF
+	}
+	return r >= 0x2010 && r <= 0x2027 || r >= 0x2030 && r <= 0x205E // dashes, quotes, ellipsis, bullets
+}
 
 // words is the query folded and split; a file without all of them is skipped whole.
 func words(query string) []string { return strings.Fields(fold(query)) }
