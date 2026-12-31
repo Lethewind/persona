@@ -66,17 +66,18 @@ func FoldWorkLatest(items []proto.Item) []proto.Item {
 // that the page or a paragraph separates stay as they are, for the reader to pair.
 func FoldWorkForward(items []proto.Item) []proto.Item {
 	var out []proto.Item
+	page := newFoldIndex(items)
 	start := 0
 	for i, item := range items {
 		if item.Kind == proto.KindText && item.Role == "assistant" {
 			if i > start {
-				out = append(out, foldWorkSlice(items, start, i, false, nil)...)
+				out = append(out, foldWorkSlice(page, start, i, false, nil)...)
 			}
 			out = append(out, item)
 			start = i + 1
 		}
 	}
-	return append(out, foldWorkSlice(items, start, len(items), false, nil)...)
+	return append(out, foldWorkSlice(page, start, len(items), false, nil)...)
 }
 
 // FoldNodeAfterPage folds an annotated after_seq page for the node when the internal session.items RPC params carry
@@ -134,57 +135,12 @@ func foldWork(items []proto.Item, latestPage bool) []proto.Item {
 }
 
 func foldWorkKeeping(items []proto.Item, latestPage bool, opening map[int]bool) []proto.Item {
-	return foldWorkSlice(items, 0, len(items), latestPage, opening)
+	return foldWorkSlice(newFoldIndex(items), 0, len(items), latestPage, opening)
 }
 
-// priorRawFailedOps returns tool operation keys that failed earlier in the same round prior to segStart
-// (outside the current fold slice) or in raw non-foldable items before index idx within the slice.
-func recoversPriorRawErrorIDs(fullItems []proto.Item, segStart, segEnd int, foldable func(int) bool) map[string]bool {
-	roundStart := 0
-	for k := segStart - 1; k >= 0; k-- {
-		if isErrorRecoveryRoundBoundary(fullItems[k]) {
-			roundStart = k + 1
-			break
-		}
-	}
-	useKey := make(map[string]string)
-	useIdx := make(map[string]int)
-	failedRaw := make(map[string]int)
-	recovers := make(map[string]bool)
-	for i := roundStart; i < segEnd; i++ {
-		it := fullItems[i]
-		if it.Kind == proto.KindToolUse && it.ToolUseID != "" {
-			useKey[it.ToolUseID] = canonicalToolOpKey(it)
-			useIdx[it.ToolUseID] = i
-			continue
-		}
-		if it.Kind != proto.KindToolResult {
-			if isErrorRecoveryRoundBoundary(it) {
-				clear(failedRaw)
-			}
-			continue
-		}
-		key := useKey[it.ToolUseID]
-		inSeg := i >= segStart && i < segEnd
-		isRaw := !inSeg || !foldable(i-segStart)
-		if it.IsError {
-			if isRaw && key != "" {
-				failedRaw[key] = i
-			}
-		} else if key != "" {
-			if errIdx, had := failedRaw[key]; had && useIdx[it.ToolUseID] > errIdx {
-				delete(failedRaw, key)
-				if inSeg && it.ToolUseID != "" {
-					recovers[it.ToolUseID] = true
-				}
-			}
-		}
-	}
-	return recovers
-}
-
-func foldWorkSlice(fullItems []proto.Item, segStart, segEnd int, latestPage bool, opening map[int]bool) []proto.Item {
-	items := fullItems[segStart:segEnd]
+// foldWorkSlice folds items segStart to segEnd of a page. The segments of one page are folded in order.
+func foldWorkSlice(page *foldIndex, segStart, segEnd int, latestPage bool, opening map[int]bool) []proto.Item {
+	items := page.items[segStart:segEnd]
 	results, agents := map[string]*proto.Item{}, map[string]bool{}
 	taskUses := map[string]proto.Item{}
 	for i := range items {
@@ -260,7 +216,7 @@ func foldWorkSlice(fullItems []proto.Item, segStart, segEnd int, latestPage bool
 		}
 		i = j
 	}
-	keepRecovery := recoversPriorRawErrorIDs(fullItems, segStart, segEnd, func(idx int) bool { return collapses[idx] })
+	keepRecovery := page.recoversPriorRawErrors(segStart, segEnd, collapses)
 	inFold := func(index int) bool {
 		if !baseFoldable(index) {
 			return false
@@ -270,7 +226,6 @@ func foldWorkSlice(fullItems []proto.Item, segStart, segEnd int, latestPage bool
 		}
 		return true
 	}
-	paired, ambiguous := PairedToolResults(fullItems)
 	out := make([]proto.Item, 0, len(items))
 	for i := 0; i < len(items); {
 		if !inFold(i) {
@@ -292,14 +247,14 @@ func foldWorkSlice(fullItems []proto.Item, segStart, segEnd int, latestPage bool
 			it.Fold.Images = ViewedImages(items[i:j], taskUses)
 			it.Fold.ToolViews = FoldToolViews(items[i:j], taskUses)
 			it.Fold.SupervisionUser = supervisionUserAction(items[i:j], taskUses)
-			if hasOwnerAlertAttemptInRange(fullItems, segStart+i, segStart+j, paired, ambiguous) {
+			if page.ownerAlertIn(segStart+i, segStart+j) {
 				it.Fold.OwnerAlert = proto.FoldOwnerAlertAttempt
 			} else {
 				it.Fold.OwnerAlert = proto.FoldOwnerAlertNone
 			}
 			if it.Fold.Errors == 0 {
 				it.Fold.UnrecoveredError = proto.FoldErrorNone
-			} else if hasUnrecoveredErrorFromRangeInTurn(fullItems, segStart+i, segStart+j) {
+			} else if page.unrecoveredErrorIn(segStart+i, segStart+j) {
 				it.Fold.UnrecoveredError = proto.FoldErrorUnrecovered
 			} else {
 				it.Fold.UnrecoveredError = proto.FoldErrorNone

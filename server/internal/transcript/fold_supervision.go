@@ -107,7 +107,7 @@ func PairedToolResults(items []proto.Item) (paired map[int]*proto.Item, ambiguou
 // with a non-error receipt proving internal handling.
 func HasOwnerAlertAttempt(items []proto.Item) bool {
 	paired, ambiguous := PairedToolResults(items)
-	return hasOwnerAlertAttemptInRange(items, 0, len(items), paired, ambiguous)
+	return hasOwnerAlertAttemptInRange(items, 0, len(items), paired, ambiguous, toolUseIndex(items))
 }
 
 func legacyFoldMayHideOwnerAlert(f *proto.Fold) bool {
@@ -247,11 +247,12 @@ func isIncompleteToolItem(it proto.Item) bool {
 	return (it.Stored != nil && !it.Stored.Complete) || it.FullSize > 0
 }
 
-func hasOwnerAlertAttemptInRange(items []proto.Item, start, end int, paired map[int]*proto.Item, ambiguous map[int]bool) bool {
-	// Index tool_use calls across the full page so a tool_result folded separately from its earlier tool_use
-	// (e.g. a notice separating task_review from its escalated receipt) preserves owner-alert evidence (B05).
+// toolUseIndex indexes tool_use calls across the full page, -1 for an ambiguous reused id, so a tool_result folded
+// separately from its earlier tool_use (e.g. a notice separating task_review from its escalated receipt) preserves
+// owner-alert evidence (B05).
+func toolUseIndex(items []proto.Item) map[string]int {
 	useIdxByID := make(map[string]int)
-	for i := 0; i < len(items); i++ {
+	for i := range items {
 		if items[i].Kind == proto.KindToolUse && items[i].ToolUseID != "" {
 			if _, dup := useIdxByID[items[i].ToolUseID]; !dup {
 				useIdxByID[items[i].ToolUseID] = i
@@ -260,6 +261,12 @@ func hasOwnerAlertAttemptInRange(items []proto.Item, start, end int, paired map[
 			}
 		}
 	}
+	return useIdxByID
+}
+
+// hasOwnerAlertAttemptInRange is HasOwnerAlertAttempt for items[start:end], with the pairing (PairedToolResults) and
+// the calls (toolUseIndex) of all of items.
+func hasOwnerAlertAttemptInRange(items []proto.Item, start, end int, paired map[int]*proto.Item, ambiguous map[int]bool, useIdxByID map[string]int) bool {
 	for idx := start; idx < end; idx++ {
 		it := items[idx]
 		if it.Fold != nil {
