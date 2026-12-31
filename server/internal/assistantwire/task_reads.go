@@ -282,12 +282,15 @@ func taskSearchKey(words string) string {
 	return hex.EncodeToString(sum[:8])
 }
 
-func taskKey(t TaskSummary) taskPageKey {
+func taskKey(t *TaskSummary) taskPageKey {
 	return taskPageKey{UpdatedAt: t.UpdatedAt, Manager: t.Manager, ID: t.ID}
 }
 
 func compareTaskKeys(a, b taskPageKey) int {
-	return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), cmp.Compare(a.Manager, b.Manager), cmp.Compare(a.ID, b.ID))
+	if newer := b.UpdatedAt.Compare(a.UpdatedAt); newer != 0 {
+		return newer
+	}
+	return cmp.Or(cmp.Compare(a.Manager, b.Manager), cmp.Compare(a.ID, b.ID))
 }
 
 var errTaskCursor = errors.New("cursor is invalid")
@@ -379,9 +382,9 @@ func (p TaskPage) Shows(phase CoreTaskPhase, title, notes string) bool {
 // Slice orders the candidates by most recent update, then by manager and task ID.
 // For merged pages, more means one or more managers have additional candidates.
 func (p TaskPage) Slice(rows []TaskSummary, more bool) ([]TaskSummary, TaskPageCursor) {
-	slices.SortFunc(rows, func(a, b TaskSummary) int { return compareTaskKeys(taskKey(a), taskKey(b)) })
+	sort.Slice(rows, func(i, j int) bool { return compareTaskKeys(taskKey(&rows[i]), taskKey(&rows[j])) < 0 })
 	if p.after != nil {
-		rows = rows[sort.Search(len(rows), func(i int) bool { return compareTaskKeys(taskKey(rows[i]), *p.after) > 0 }):]
+		rows = rows[sort.Search(len(rows), func(i int) bool { return compareTaskKeys(taskKey(&rows[i]), *p.after) > 0 }):]
 	}
 	more = more || len(rows) > p.limit
 	rows = rows[:min(len(rows), p.limit)]
@@ -392,7 +395,7 @@ func (p TaskPage) Slice(rows []TaskSummary, more bool) ([]TaskSummary, TaskPageC
 }
 
 func (p TaskPage) cursor(row TaskSummary) TaskPageCursor {
-	last := taskKey(row)
+	last := taskKey(&row)
 	last.Search = taskSearchKey(p.words)
 	last.RelatedConversation = taskSearchKey(p.conversation)
 	last.OwnerRows = p.ownerKey()
@@ -405,7 +408,7 @@ func (p TaskPage) cursor(row TaskSummary) TaskPageCursor {
 // Through limits a merge to the earliest last row of any unfinished manager.
 // The next row from that manager could sort before every later candidate.
 func (p TaskPage) Through(last TaskSummary) TaskPage {
-	key := taskKey(last)
+	key := taskKey(&last)
 	if p.through == nil || compareTaskKeys(key, *p.through) < 0 {
 		p.through = &key
 	}
@@ -424,7 +427,7 @@ func (p TaskPage) ListPage(rows []TaskSummary, more bool) ([]TaskSummary, TaskPa
 	rows, next := p.Slice(rows, more)
 	remaining := TaskPlanningPageBytes
 	for i := range rows {
-		if p.through != nil && compareTaskKeys(taskKey(rows[i]), *p.through) > 0 {
+		if p.through != nil && compareTaskKeys(taskKey(&rows[i]), *p.through) > 0 {
 			if i == 0 {
 				return nil, "", errTaskCursor
 			}

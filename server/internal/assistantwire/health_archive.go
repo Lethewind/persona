@@ -227,7 +227,9 @@ func (t HealthArchiveTime) MarshalJSON() ([]byte, error) {
 	if t.IsZero() {
 		return []byte("null"), nil
 	}
-	return json.Marshal(time.Time(t).UTC().Format(HealthArchiveTimeLayout))
+	b := append(make([]byte, 0, len(HealthArchiveTimeLayout)+2), '"')
+	b = time.Time(t).UTC().AppendFormat(b, HealthArchiveTimeLayout)
+	return append(b, '"'), nil
 }
 
 // UnmarshalJSON reads any RFC 3339 instant (null is no time) and keeps it in UTC.
