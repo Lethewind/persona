@@ -6,6 +6,7 @@ import (
 	"math"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"pgregory.net/rapid"
@@ -207,28 +208,31 @@ func TestRapidCompactionOwnershipAndExpiry(t *testing.T) {
 // TestRapidHandOverDeliversOnce verifies a handed delivery is consumed exactly
 // once by the waiting poll and the poll slot is cleared.
 func TestRapidHandOverDeliversOnce(t *testing.T) {
-	rapid.Check(t, func(t *rapid.T) {
-		r := &PluginRegistry{}
-		const sid, pid = "s", 7
-		now := time.Unix(1_700_000_000, 0)
-		poll, _, _, _, _ := r.Polled(sid, pid, "", "", PluginCaps{}, false, false, PluginEffort{}, now)
-		d := PluginDelivery{Messages: []PluginMessage{{ID: "m1"}}}
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		if !r.HandOver(ctx, sid, pid, d, time.Second) {
-			t.Fatal("HandOver rejected a waiting poll")
-		}
-		select {
-		case got := <-poll:
-			if len(got.Messages) != 1 || got.Messages[0].ID != "m1" {
-				t.Fatalf("delivery %+v", got)
+	synctest.Test(t, func(t *testing.T) {
+		type virtualTB struct{ *testing.T }
+		rapid.Check(virtualTB{t}, func(t *rapid.T) {
+			r := &PluginRegistry{}
+			const sid, pid = "s", 7
+			now := time.Unix(1_700_000_000, 0)
+			poll, _, _, _, _ := r.Polled(sid, pid, "", "", PluginCaps{}, false, false, PluginEffort{}, now)
+			d := PluginDelivery{Messages: []PluginMessage{{ID: "m1"}}}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if !r.HandOver(ctx, sid, pid, d, time.Second) {
+				t.Fatal("HandOver rejected a waiting poll")
 			}
-		case <-time.After(time.Second):
-			t.Fatal("poll did not receive the delivery")
-		}
-		if r.HandOver(ctx, sid, pid, d, 10*time.Millisecond) {
-			t.Fatal("second HandOver succeeded without a waiting poll")
-		}
+			select {
+			case got := <-poll:
+				if len(got.Messages) != 1 || got.Messages[0].ID != "m1" {
+					t.Fatalf("delivery %+v", got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("poll did not receive the delivery")
+			}
+			if r.HandOver(ctx, sid, pid, d, 10*time.Millisecond) {
+				t.Fatal("second HandOver succeeded without a waiting poll")
+			}
+		})
 	})
 }
 

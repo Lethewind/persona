@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -308,66 +309,68 @@ func TestCollectSkillFingerprintSkipsDotFilesAndGitMetadata(t *testing.T) {
 
 // T4b: Hung fake CLI degrades cleanly after the 2s per-command timeout without blocking other CLIs.
 func TestCapabilityManifestHungCLIDegradesWithinTimeout(t *testing.T) {
-	home := t.TempDir()
-	local := NewLocal(home, filepath.Join(home, ".persona"), nil)
-	local.toolchain.deps = &toolchainDeps{
-		goos:   "linux",
-		goarch: "amd64",
-		home:   home,
-		getenv: func(k string) string {
-			if k == "PATH" {
-				return "/usr/bin"
-			}
-			return ""
-		},
-		now: time.Now,
-		lookPathIn: func(name string, _ []string) string {
-			switch name {
-			case "git", "swift":
-				return "/usr/bin/" + name
-			default:
+	synctest.Test(t, func(t *testing.T) {
+		home := t.TempDir()
+		local := NewLocal(home, filepath.Join(home, ".persona"), nil)
+		local.toolchain.deps = &toolchainDeps{
+			goos:   "linux",
+			goarch: "amd64",
+			home:   home,
+			getenv: func(k string) string {
+				if k == "PATH" {
+					return "/usr/bin"
+				}
 				return ""
-			}
-		},
-		run: func(ctx context.Context, _ []string, name string, _ ...string) ([]byte, error) {
-			switch filepath.Base(name) {
-			case "git":
-				return []byte("git version 2.48.0\n"), nil
-			case "swift":
-				// Simulate a hung CLI that never exits until its 2s per-command context expires.
-				<-ctx.Done()
-				return nil, ctx.Err()
-			default:
-				return nil, os.ErrNotExist
-			}
-		},
-	}
-
-	start := time.Now()
-	manifest, err := local.CapabilityManifest(t.Context(), proto.MachineCapabilityManifestParams{Refresh: true})
-	elapsed := time.Since(start)
-	if err != nil {
-		t.Fatalf("CapabilityManifest with hung CLI failed: %v", err)
-	}
-	if elapsed > 6*time.Second {
-		t.Fatalf("CapabilityManifest took too long (%s) on hung CLI", elapsed)
-	}
-
-	var gitCLI, swiftCLI proto.CapabilityCLI
-	for _, c := range manifest.CLIs {
-		switch c.Name {
-		case "git":
-			gitCLI = c
-		case "swift":
-			swiftCLI = c
+			},
+			now: time.Now,
+			lookPathIn: func(name string, _ []string) string {
+				switch name {
+				case "git", "swift":
+					return "/usr/bin/" + name
+				default:
+					return ""
+				}
+			},
+			run: func(ctx context.Context, _ []string, name string, _ ...string) ([]byte, error) {
+				switch filepath.Base(name) {
+				case "git":
+					return []byte("git version 2.48.0\n"), nil
+				case "swift":
+					// Simulate a hung CLI that never exits until its 2s per-command context expires.
+					<-ctx.Done()
+					return nil, ctx.Err()
+				default:
+					return nil, os.ErrNotExist
+				}
+			},
 		}
-	}
-	if !gitCLI.Found || gitCLI.State != proto.CapabilityCLIReady || gitCLI.Version != "2.48.0" {
-		t.Fatalf("healthy git degraded unexpectedly: %+v", gitCLI)
-	}
-	if !swiftCLI.Found || swiftCLI.State != proto.CapabilityCLIError {
-		t.Fatalf("hung swift expected found+error, got: %+v", swiftCLI)
-	}
+
+		start := time.Now()
+		manifest, err := local.CapabilityManifest(t.Context(), proto.MachineCapabilityManifestParams{Refresh: true})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("CapabilityManifest with hung CLI failed: %v", err)
+		}
+		if elapsed > 6*time.Second {
+			t.Fatalf("CapabilityManifest took too long (%s) on hung CLI", elapsed)
+		}
+
+		var gitCLI, swiftCLI proto.CapabilityCLI
+		for _, c := range manifest.CLIs {
+			switch c.Name {
+			case "git":
+				gitCLI = c
+			case "swift":
+				swiftCLI = c
+			}
+		}
+		if !gitCLI.Found || gitCLI.State != proto.CapabilityCLIReady || gitCLI.Version != "2.48.0" {
+			t.Fatalf("healthy git degraded unexpectedly: %+v", gitCLI)
+		}
+		if !swiftCLI.Found || swiftCLI.State != proto.CapabilityCLIError {
+			t.Fatalf("hung swift expected found+error, got: %+v", swiftCLI)
+		}
+	})
 }
 
 func snapshotTree(t *testing.T, root string) string {

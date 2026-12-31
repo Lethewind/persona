@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
@@ -73,11 +74,16 @@ func TestPaneDriverInterrupt(t *testing.T) {
 	}
 }
 
+// inBubble runs a subtest on fake time, which passes the waits after the two presses.
+func inBubble(fn func(*testing.T)) func(*testing.T) {
+	return func(t *testing.T) { synctest.Test(t, fn) }
+}
+
 func TestPaneDriverCloseSequence(t *testing.T) {
 	pane := host.PaneRef{Kind: host.Herdr, ID: "w1:p1"}
 	notFound := &herdr.Error{Code: "pane_not_found", Message: "pane not found"}
 
-	t.Run("two ctrl+c then organizer close with space and slot", func(t *testing.T) {
+	t.Run("two ctrl+c then organizer close with space and slot", inBubble(func(t *testing.T) {
 		h := &paneDriverHost{}
 		beforeCalls := 0
 		d := NewPaneCloseDriver(h, h, pane, "w1", "w1:t1", func() error { beforeCalls++; return nil })
@@ -94,9 +100,9 @@ func TestPaneDriverCloseSequence(t *testing.T) {
 		if beforeCalls != 3 {
 			t.Fatalf("before calls = %d, want before each press and before close", beforeCalls)
 		}
-	})
+	}))
 
-	t.Run("ignores a non-pane-not-found key error and still closes", func(t *testing.T) {
+	t.Run("ignores a non-pane-not-found key error and still closes", inBubble(func(t *testing.T) {
 		h := &paneDriverHost{keyErrs: []error{errors.New("busy"), nil}}
 		d := NewPaneCloseDriver(h, h, pane, "w1", "w1:t1", nil)
 		if _, err := d.Close(context.Background(), agentexec.SessionBinding("sess-1"), agentexec.CloseRequest{}); err != nil {
@@ -105,7 +111,7 @@ func TestPaneDriverCloseSequence(t *testing.T) {
 		if h.closes != 1 {
 			t.Fatalf("closes = %d, want one after the ignored error", h.closes)
 		}
-	})
+	}))
 
 	t.Run("a gone pane on ctrl+c stops and returns the error without closing", func(t *testing.T) {
 		h := &paneDriverHost{keyErrs: []error{notFound}}
@@ -119,14 +125,14 @@ func TestPaneDriverCloseSequence(t *testing.T) {
 		}
 	})
 
-	t.Run("organizer pane-not-found is returned unchanged", func(t *testing.T) {
+	t.Run("organizer pane-not-found is returned unchanged", inBubble(func(t *testing.T) {
 		h := &paneDriverHost{closeErr: notFound}
 		d := NewPaneCloseDriver(h, h, pane, "w1", "w1:t1", nil)
 		_, err := d.Close(context.Background(), agentexec.SessionBinding("sess-1"), agentexec.CloseRequest{})
 		if !herdr.IsPaneNotFound(err) {
 			t.Fatalf("error = %v, want pane_not_found", err)
 		}
-	})
+	}))
 
 	t.Run("a failing recheck stops before any key", func(t *testing.T) {
 		h := &paneDriverHost{}
@@ -145,7 +151,7 @@ func TestPaneDriverCloseSequence(t *testing.T) {
 func TestPaneDriverQuit(t *testing.T) {
 	pane := host.PaneRef{Kind: host.Herdr, ID: "w1:p1"}
 
-	t.Run("two ctrl+c and no organizer close", func(t *testing.T) {
+	t.Run("two ctrl+c and no organizer close", inBubble(func(t *testing.T) {
 		h := &paneDriverHost{}
 		beforeCalls := 0
 		d := NewPaneDriver(h, pane)
@@ -159,7 +165,7 @@ func TestPaneDriverQuit(t *testing.T) {
 		if h.closes != 0 || beforeCalls != 2 {
 			t.Fatalf("closes=%d before=%d, want no close and two rechecks", h.closes, beforeCalls)
 		}
-	})
+	}))
 
 	t.Run("any key error stops and is returned", func(t *testing.T) {
 		h := &paneDriverHost{keyErrs: []error{errors.New("busy")}}

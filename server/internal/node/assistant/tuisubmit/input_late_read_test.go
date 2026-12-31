@@ -213,7 +213,7 @@ func TestTUIOwnerResendAfterCancelled(t *testing.T) {
 		f.want(f.recover(true), "replay one")
 		f.queue(line, true)
 	})
-	t.Run("the same after an unconfirmed one", func(t *testing.T) {
+	t.Run("the same after an unconfirmed one", inBubble(func(t *testing.T) {
 		f := newInputFixture(t)
 		f.queue(f.accept("one"), false)
 		f.want(f.recover(false), "unconfirmed one")
@@ -221,7 +221,7 @@ func TestTUIOwnerResendAfterCancelled(t *testing.T) {
 		line := again(f)
 		f.want(f.recover(true), "replay one")
 		f.queue(line, true)
-	})
+	}))
 	for _, typed := range []bool{true, false} {
 		t.Run("stopped as well", func(t *testing.T) {
 			f := cancelled(t, "removal", true)
@@ -265,8 +265,9 @@ func TestTUIAbandonedResendIsNotReplayed(t *testing.T) {
 			return f
 		}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name, inBubble(func(t *testing.T) {
 			f := tc.prior(t)
+			<-time.After(time.Millisecond) // the bubble's clock: what is sent now is later than the stop
 			ahead, again := f.accept("ahead"), f.resend("one", "token-again")
 			waiting := make(chan []byte, 1)
 			waiting <- withContent(again)
@@ -299,7 +300,7 @@ func TestTUIAbandonedResendIsNotReplayed(t *testing.T) {
 			if files, _ := os.ReadDir(acceptedDir(f.journal)); len(files) != 0 {
 				t.Fatalf("still accepted: %v", files)
 			}
-		})
+		}))
 	}
 }
 

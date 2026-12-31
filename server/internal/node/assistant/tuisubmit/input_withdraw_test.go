@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 )
@@ -213,48 +214,52 @@ func TestWithdrawalRefusedWhenItsFileStays(t *testing.T) {
 
 // Without a journal nothing could report the cancellation, and the hub would keep the message unconfirmed.
 func TestWithdrawalRefusedWithoutAJournal(t *testing.T) {
-	f := newInputFixture(t)
-	held := f.open() // a predecessor that does not let go
-	j, _, _, err := PrepareInputJournal(t.Context(), f.journal)
-	if err == nil || j != nil {
-		t.Fatalf("the journal opened twice: %v", err)
-	}
-	line := f.accept("a")
-	var last []string
-	w := NewWaiting(j, func(tokens []string, _ string) { last = tokens })
-	w.Add(line)
-	reports, ok, err := w.Withdraw("token-a")
-	_ = held.Close()
-	if err != nil || ok || len(last) != 0 {
-		t.Fatalf("withdrawn %v, %v, reports %v, offered %q; want it neither offered nor withdrawn", ok, err, reports, last)
-	}
-	if _, kept := readAccepted(f.journal, "a"); !kept || !w.take(line) {
-		t.Fatal("the message no longer goes in")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := newInputFixture(t)
+		held := f.open() // a predecessor that does not let go
+		j, _, _, err := PrepareInputJournal(t.Context(), f.journal)
+		if err == nil || j != nil {
+			t.Fatalf("the journal opened twice: %v", err)
+		}
+		line := f.accept("a")
+		var last []string
+		w := NewWaiting(j, func(tokens []string, _ string) { last = tokens })
+		w.Add(line)
+		reports, ok, err := w.Withdraw("token-a")
+		_ = held.Close()
+		if err != nil || ok || len(last) != 0 {
+			t.Fatalf("withdrawn %v, %v, reports %v, offered %q; want it neither offered nor withdrawn", ok, err, reports, last)
+		}
+		if _, kept := readAccepted(f.journal, "a"); !kept || !w.take(line) {
+			t.Fatal("the message no longer goes in")
+		}
+	})
 }
 
 // A message can reach a starting bridge while its predecessor's pane is still closing: recovery settles its accepted
 // copy as unconfirmed, and then the same line comes on stdin and waits. Taking it back has to correct that.
 func TestWithdrawalCorrectsARecoveredCopy(t *testing.T) {
-	f := newInputFixture(t)
-	old := f.open()
-	if _, send, err := old.StageLine(f.accept("old"), f.session, CaptureInputPane(os.Getpid()), false); err != nil || !send {
-		t.Fatalf("stage: %v, %v", send, err)
-	}
-	_ = old.Close()
-	line := f.accept("new")
-	j, replay, _, err := PrepareInputJournal(t.Context(), f.journal)
-	if err != nil || len(replay) != 0 {
-		t.Fatalf("replay %q, %v", replay, err)
-	}
-	defer j.Close()
-	f.reports("unconfirmed old", "unconfirmed new")
-	w := NewWaiting(j, func([]string, string) {})
-	w.Add(line)
-	if _, ok, err := w.Withdraw("token-new"); !ok || err != nil {
-		t.Fatalf("withdraw = %v, %v", ok, err)
-	}
-	f.reports("cancelled new")
+	synctest.Test(t, func(t *testing.T) {
+		f := newInputFixture(t)
+		old := f.open()
+		if _, send, err := old.StageLine(f.accept("old"), f.session, CaptureInputPane(os.Getpid()), false); err != nil || !send {
+			t.Fatalf("stage: %v, %v", send, err)
+		}
+		_ = old.Close()
+		line := f.accept("new")
+		j, replay, _, err := PrepareInputJournal(t.Context(), f.journal)
+		if err != nil || len(replay) != 0 {
+			t.Fatalf("replay %q, %v", replay, err)
+		}
+		defer j.Close()
+		f.reports("unconfirmed old", "unconfirmed new")
+		w := NewWaiting(j, func([]string, string) {})
+		w.Add(line)
+		if _, ok, err := w.Withdraw("token-new"); !ok || err != nil {
+			t.Fatalf("withdraw = %v, %v", ok, err)
+		}
+		f.reports("cancelled new")
+	})
 }
 
 // Once Claude Code read an earlier send of the message, or this one was typed, taking back a copy claims nothing.

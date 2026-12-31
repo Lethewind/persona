@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -17,79 +18,81 @@ import (
 )
 
 func TestTUIInputRecoveryFences(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "transcript.jsonl")
-	journal := filepath.Join(dir, "inputs.json")
-	if err := os.WriteFile(path, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	open := func() *InputJournal {
-		t.Helper()
-		j, err := OpenInputJournal(journal)
-		if err != nil {
+	synctest.Test(t, func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "transcript.jsonl")
+		journal := filepath.Join(dir, "inputs.json")
+		if err := os.WriteFile(path, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		t.Cleanup(func() { _ = j.lock.Close() })
-		return j
-	}
-	appendRows := func(rows ...map[string]any) {
-		t.Helper()
-		f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		enc := json.NewEncoder(f)
-		for _, row := range rows {
-			if err := enc.Encode(row); err != nil {
+		open := func() *InputJournal {
+			t.Helper()
+			j, err := OpenInputJournal(journal)
+			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() { _ = j.lock.Close() })
+			return j
 		}
-	}
-	queue := func(in tuiPendingInput) map[string]any {
-		return map[string]any{"type": "queue-operation", "operation": "enqueue", "content": tuiDeliveryMarker(in.Token)}
-	}
-	j := open()
-	inputs := []tuiPendingInput{
-		{ID: "first", Token: "token-first", Line: json.RawMessage(`{}`), Sent: time.Now()},
-		{ID: "second", Token: "token-second", Line: json.RawMessage(`{}`), Sent: time.Now()},
-	}
-	for _, in := range inputs {
-		if staged, err := j.stage(in, path, CaptureInputPane(41)); !staged || err != nil {
-			t.Fatalf("stage %s: %v, %v", in.ID, staged, err)
+		appendRows := func(rows ...map[string]any) {
+			t.Helper()
+			f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer f.Close()
+			enc := json.NewEncoder(f)
+			for _, row := range rows {
+				if err := enc.Encode(row); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
-		appendRows(queue(in))
-	}
-	if _, err := OpenInputJournal(journal); err == nil {
-		t.Fatal("a replacement bridge opened a journal still locked by its predecessor")
-	}
-	if err := j.lock.Close(); err != nil {
-		t.Fatal(err)
-	}
-	j = open()
-	// The old process reads and combines both inputs just before it dies.
-	// The parent never received that event or persisted the consumption.
-	checks := 0
-	retry, outcomes, err := j.recover(t.Context(), func(InputPane) bool {
-		checks++
-		if checks == 1 {
-			return false
+		queue := func(in tuiPendingInput) map[string]any {
+			return map[string]any{"type": "queue-operation", "operation": "enqueue", "content": tuiDeliveryMarker(in.Token)}
 		}
-		appendRows(map[string]any{"type": "queue-operation", "operation": "dequeue"},
-			map[string]any{"type": "user", "uuid": "merged", "message": map[string]any{"content": []map[string]string{
-				{"type": "text", "text": tuiDeliveryMarker(inputs[0].Token)},
-				{"type": "text", "text": tuiDeliveryMarker(inputs[1].Token)},
-			}}})
-		return true
+		j := open()
+		inputs := []tuiPendingInput{
+			{ID: "first", Token: "token-first", Line: json.RawMessage(`{}`), Sent: time.Now()},
+			{ID: "second", Token: "token-second", Line: json.RawMessage(`{}`), Sent: time.Now()},
+		}
+		for _, in := range inputs {
+			if staged, err := j.stage(in, path, CaptureInputPane(41)); !staged || err != nil {
+				t.Fatalf("stage %s: %v, %v", in.ID, staged, err)
+			}
+			appendRows(queue(in))
+		}
+		if _, err := OpenInputJournal(journal); err == nil {
+			t.Fatal("a replacement bridge opened a journal still locked by its predecessor")
+		}
+		if err := j.lock.Close(); err != nil {
+			t.Fatal(err)
+		}
+		j = open()
+		// The old process reads and combines both inputs just before it dies.
+		// The parent never received that event or persisted the consumption.
+		checks := 0
+		retry, outcomes, err := j.recover(t.Context(), func(InputPane) bool {
+			checks++
+			if checks == 1 {
+				return false
+			}
+			appendRows(map[string]any{"type": "queue-operation", "operation": "dequeue"},
+				map[string]any{"type": "user", "uuid": "merged", "message": map[string]any{"content": []map[string]string{
+					{"type": "text", "text": tuiDeliveryMarker(inputs[0].Token)},
+					{"type": "text", "text": tuiDeliveryMarker(inputs[1].Token)},
+				}}})
+			return true
+		})
+		if err != nil || len(retry) != 0 || len(outcomes) != 2 {
+			t.Fatalf("merged read: retry %v, outcomes %v, error %v", retry, outcomes, err)
+		}
+		for i, outcome := range outcomes {
+			if outcome.ID != inputs[i].ID || outcome.ModelLine != "merged" || outcome.Status != tuiInputRead {
+				t.Fatalf("outcome for input %d = %+v", i, outcome)
+			}
+		}
 	})
-	if err != nil || len(retry) != 0 || len(outcomes) != 2 {
-		t.Fatalf("merged read: retry %v, outcomes %v, error %v", retry, outcomes, err)
-	}
-	for i, outcome := range outcomes {
-		if outcome.ID != inputs[i].ID || outcome.ModelLine != "merged" || outcome.Status != tuiInputRead {
-			t.Fatalf("outcome for input %d = %+v", i, outcome)
-		}
-	}
 }
 
 func TestTUIInputRecoveryDoesNotSpendATryTwice(t *testing.T) {

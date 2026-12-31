@@ -500,9 +500,10 @@ func TestDiscoverModelsRedactsAuthSummaryAndRejectsExitZeroTimeout(t *testing.T)
 		t.Fatalf("exit-0 signin_timeout got err=%v (signOut=%v noFallback=%v)", err, IsModelsSignOutError(err), IsModelsNoFallbackError(err))
 	}
 	// Genuine 401 printed before context deadline exceeded preserves sign-out classification.
+	// exec: a sleep of its own would outlive the killed sh and hold stderr open.
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
-	cmdHang := exec.CommandContext(ctx, "sh", "-c", "printf '401 UNAUTHENTICATED bearer=secret-token-xyz\\n' >&2; sleep 5")
+	cmdHang := exec.CommandContext(ctx, "sh", "-c", "printf '401 UNAUTHENTICATED bearer=secret-token-xyz\\n' >&2; exec sleep 5")
 	_, _, err = DiscoverModels(ctx, cmdHang, "agy", false, func(s string) string { return s }, redact, nil)
 	if err == nil || !IsModelsSignOutError(err) || strings.Contains(err.Error(), "secret-token-xyz") {
 		t.Fatalf("401-before-timeout got err=%v (signOut=%v)", err, IsModelsSignOutError(err))
