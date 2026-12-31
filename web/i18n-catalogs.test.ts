@@ -1,11 +1,12 @@
-// The build inlines each catalog as one module and Vitest reads the same JSON from a file (i18n-catalogs.ts); the dev server imports each namespace
+// The build inlines each catalog as one module and Vitest reads the same strings from a file (i18n-catalogs.ts); the dev server imports each namespace
 // file. These tests pin that the inlined catalog holds exactly the strings the import form builds, so the page and
 // the tests see the same keys whichever form loaded them, and that the client catalog's tiers make up the whole.
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { catalogFallbacks, catalogFiles, catalogModule, i18nCatalogs, i18nTestCatalogs } from "./i18n-catalogs";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { catalogColumns, catalogFallbacks, catalogFiles, catalogModule, i18nCatalogs, i18nTestCatalogs } from "./i18n-catalogs";
 import { flatten } from "./src/i18n/locales/flatten";
 import startupNamespaces from "./src/i18n/startup-namespaces.json";
 import earlyNamespaces from "./src/i18n/early-namespaces.json";
@@ -253,5 +254,89 @@ describe("catalogModule", () => {
     expect(catalogFiles(meta, "admin").every((file) => name(file).startsWith("admin-"))).toBe(true);
     expect(catalogFiles(meta, "client").some((file) => name(file).startsWith("admin-"))).toBe(false);
     expect(catalogFiles(meta, "client").some((file) => name(file).startsWith("_"))).toBe(false);
+  });
+});
+
+// The build sends the first two parts of the client catalog as columns (catalogColumns); the page must still get the flat catalog.
+describe("catalog columns", () => {
+  const PARTS = ["client-startup", "client-early"] as const;
+  const localeMeta = (lang: string) => fileURLToPath(new URL(`./src/i18n/locales/${lang}/_meta.json`, import.meta.url));
+  /** The module's two exports, evaluated as a bundle would. */
+  const evaluate = (code: string): Catalog =>
+    new Function(code.replace(/^export default /m, "const d = ").replace(/^export const fallbacks = /m, "const f = ") + "\nreturn { default: d, fallbacks: f };")();
+  /** The file form, which stays flat: the catalog's JSON, and the module's `fallbacks` line. */
+  const fileForm = (metaPath: string, kind: Parameters<typeof catalogModule>[1]) => {
+    const code = catalogModule(metaPath, kind, "file");
+    const file = JSON.parse(/readFileSync\(("[^"]+"), "utf8"\)/.exec(code)![1]) as string;
+    return { json: readFileSync(file, "utf8"), fallbacks: code.split("\n").at(-1)! };
+  };
+  const flatModule = ({ json, fallbacks }: ReturnType<typeof fileForm>) => `export default JSON.parse(${JSON.stringify(json)});\n${fallbacks}`;
+
+  describe.each(langs)("%s", (lang) => {
+    it.each(PARTS)("%s gives the flat catalog's entries in its order, with the same fallbacks", (kind) => {
+      const form = fileForm(localeMeta(lang), kind);
+      const flat = JSON.parse(form.json) as Record<string, string>;
+      const code = catalogModule(localeMeta(lang), kind, true);
+      const module = evaluate(code);
+      expect(Object.keys(flat).length).toBeGreaterThan(0);
+      // place by place, since the order counts too; only the first few that differ, as a diff of a whole catalog takes long
+      const entries = Object.entries(module.default);
+      expect(entries).toHaveLength(Object.keys(flat).length);
+      expect(Object.entries(flat).filter(([key, text], i) => entries[i][0] !== key || entries[i][1] !== text).slice(0, 5)).toEqual([]);
+      expect(`export const fallbacks = ${JSON.stringify(module.fallbacks)};`).toBe(form.fallbacks);
+      // and it is the columns that gave them: no key we ship needs the flat form
+      expect(code.includes(JSON.stringify(JSON.stringify(catalogColumns(flat))))).toBe(true);
+      expect(code.length).toBeLessThan(flatModule(form).length);
+    });
+  });
+
+  it.each(["client", "client-rest", "admin", "modules", "module-voice"] as const)("leaves %s flat", (kind) => {
+    expect(catalogModule(localeMeta("en"), kind, true) === flatModule(fileForm(localeMeta("en"), kind))).toBe(true);
+  });
+
+  it("lists the names by namespace and the texts in key order", () => {
+    expect(catalogColumns({ "a.x": "1", "a.y.z": "2", "b-c.x": "3 4" })).toEqual([{ a: "x y.z", "b-c": "x" }, ["1", "2", "3 4"]]);
+    expect(JSON.stringify(catalogColumns({ "__proto__.x": "1", "a.x": "2" }))).toBe('[{"__proto__":"x","a":"x"},["1","2"]]');
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["a space in a name", { "a.x y": "1" }],
+    ["interleaved namespaces", { "a.x": "1", "b.x": "2", "a.y": "3" }],
+    ["a key without a dot", { "a.x": "1", nodot: "2" }],
+    ["a namespace object key order moves first", { "b.x": "1", "7.x": "2" }],
+    ["a key that is __proto__", JSON.parse('{"a.x":"1","__proto__":"2"}') as Record<string, string>],
+  ])("has no columns for %s", (_, catalog) => {
+    expect(catalogColumns(catalog)).toBeUndefined();
+  });
+
+  describe("in a module built from other namespace files", () => {
+    let root = "";
+    beforeEach(() => { root = mkdtempSync(join(tmpdir(), "i18n-columns-")); });
+    afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+    /** client-early's module for a language with these namespace files, all of them early. */
+    function earlyModule(files: Record<string, string>) {
+      writeFileSync(join(root, "startup-namespaces.json"), "[]");
+      writeFileSync(join(root, "early-namespaces.json"), JSON.stringify(Object.keys(files)));
+      for (const lang of ["en", "zh-Hans"]) mkdirSync(join(root, "locales", lang), { recursive: true });
+      for (const [ns, json] of Object.entries(files)) writeFileSync(join(root, "locales/en", `${ns}.json`), json);
+      const metaPath = join(root, "locales/en/_meta.json");
+      const code = catalogModule(metaPath, "client-early", true);
+      return { isFlat: code === flatModule(fileForm(metaPath, "client-early")), entries: Object.entries(evaluate(code).default) };
+    }
+
+    it.each<[string, Record<string, string>, [string, string][]]>([
+      ["a space in a name", { a: '{"x y":"1","z":"2"}' }, [["a.x y", "1"], ["a.z", "2"]]],
+      ["namespaces that object key order moves", { 10: '{"x":"1"}', 9: '{"x":"2"}' }, [["10.x", "1"], ["9.x", "2"]]],
+    ])("keeps the flat form for %s", (_, files, entries) => {
+      expect(earlyModule(files)).toMatchObject({ isFlat: true, entries });
+    });
+
+    it.each<[string, Record<string, string>, [string, string][]]>([
+      ["__proto__ as a name", { a: '{"__proto__":"1","constructor":"2"}' }, [["a.__proto__", "1"], ["a.constructor", "2"]]],
+      ["names with dots, digits and nothing in them", { a: '{"b.c":"1","2":"2","":"3"}' }, [["a.2", "2"], ["a.b.c", "1"], ["a.", "3"]]],
+      ["quotes, line ends and spaces in a text", { a: '{"x":"\\"\\\\ \\n\\u2028","y":""}' }, [["a.x", "\"\\ \n\u2028"], ["a.y", ""]]],
+    ])("takes %s in columns", (_, files, entries) => {
+      expect(earlyModule(files)).toMatchObject({ isFlat: false, entries });
+    });
   });
 });
