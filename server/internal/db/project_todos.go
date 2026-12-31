@@ -1734,15 +1734,30 @@ func scopeMembersTx(ctx context.Context, tx pgx.Tx, scopeID string) ([]ScopeMemb
 	if err != nil {
 		return nil, err
 	}
+	var live []string
+	for _, m := range members {
+		if !m.Closed {
+			live = append(live, m.TodoID)
+		}
+	}
+	rows, err = tx.Query(ctx, `SELECT `+todoColumns+` FROM `+todosTable+` WHERE id = ANY($1)`, live)
+	if err != nil {
+		return nil, err
+	}
+	todos, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*TodoRow, error) {
+		var t TodoRow
+		err := r.Scan(todoDest(&t)...)
+		return &t, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*TodoRow, len(todos))
+	for _, t := range todos {
+		byID[t.ID] = t
+	}
 	for i := range members {
-		if members[i].Closed {
-			continue
-		}
-		r, err := getTodo(ctx, tx, members[i].TodoID, false)
-		if err != nil && !errors.Is(err, ErrTodoNotFound) {
-			return nil, err
-		}
-		members[i].Row = r
+		members[i].Row = byID[members[i].TodoID]
 	}
 	return members, nil
 }

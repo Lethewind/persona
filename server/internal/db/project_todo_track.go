@@ -63,11 +63,14 @@ func syncTrackedTx(ctx context.Context, tx pgx.Tx, ids []string) ([]string, erro
 }
 
 // lockTodosTx locks the to-do rows ids FOR SHARE in the given (id) order and syncs their instances.
+// The locks go out in one batch, a statement a row: that keeps their order.
 func lockTodosTx(ctx context.Context, tx pgx.Tx, ids []string) error {
+	b := &pgx.Batch{}
 	for _, id := range ids {
-		if _, err := lockTodoShare(ctx, tx, id); err != nil {
-			return err
-		}
+		b.Queue(`SELECT 1 FROM `+todosTable+` WHERE id = $1 FOR SHARE`, id)
+	}
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return err
 	}
 	_, err := syncTrackedTx(ctx, tx, ids)
 	return err
