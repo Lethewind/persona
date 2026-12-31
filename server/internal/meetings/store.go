@@ -139,6 +139,9 @@ type instance struct {
 type mark struct {
 	Event meetingwire.MeetingEventID `json:"event"`
 	Start time.Time                  `json:"start"`
+	// Owner: the owner skipped or cancelled it (kept for the meetings the rules passed, which are passed for other
+	// reasons too).
+	Owner bool `json:"owner,omitempty"`
 }
 
 // behind is a booking's meeting (For) whose turn came while another (Other) held the assistant.
@@ -193,6 +196,17 @@ func (b *booking) skipped(id meetingwire.MeetingEventID) bool {
 }
 
 func (b *booking) told(key string) bool { return slices.Contains(b.Told, key) }
+
+// follow brings the start of m, a meeting the owner said no to, up to date with byEvent, the calendar as last read: a
+// mark is dropped long after its start, and a meeting put off has not been yet. Whether it changed.
+func (m *mark) follow(byEvent map[meetingwire.MeetingEventID]meetingwire.Occurrence) bool {
+	o, ok := byEvent[m.Event]
+	if !ok || o.Start.IsZero() || m.Start.Equal(o.Start) {
+		return false
+	}
+	m.Start = o.Start.UTC()
+	return true
+}
 
 // prune drops the handed-over and skipped occurrences long past, and the notices of those.
 func (b *booking) prune(now time.Time) {

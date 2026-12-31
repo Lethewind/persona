@@ -682,6 +682,9 @@ func (sw *sweep) reconcile() {
 				if b.Provider != k.provider || b.Owner != k.account || !b.acts() {
 					continue
 				}
+				for i := range b.Skipped {
+					b.Skipped[i].follow(byEvent)
+				}
 				b.prune(now)
 				switch {
 				case b.series():

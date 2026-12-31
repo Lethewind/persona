@@ -326,12 +326,14 @@ func (s *Service) Skip(ctx context.Context, id meetingwire.MeetingBookingID, eve
 		if skip.Event == "" {
 			return errUnchanged
 		}
-		b.prune(now)
+		if len(b.Skipped) >= maxSkipped { // else the sweep does, once it knows which were put off
+			b.prune(now)
+		}
 		if !b.skipped(skip.Event) {
 			if len(b.Skipped) >= maxSkipped {
 				return meetingwire.ErrLimit
 			}
-			b.Skipped = append(b.Skipped, skip) // a start not known: kept until the booking ends
+			b.Skipped = append(b.Skipped, skip) // a start not known: kept until the calendar says it
 		}
 		if h := next.holder; h != nil && h.Booking == id && h.Inst.Event == skip.Event && h.State != holdJoined {
 			next.addStop(h.Provider, h.Account, h.Join, h.givesUp(), now)
@@ -480,7 +482,7 @@ func passed(next *state, b *booking, now time.Time) {
 		if !m.known() {
 			m = b.First
 		}
-		next.rulesFor(b.Provider, b.Owner).pass(mark{Event: b.Event, Start: m.Start}, now)
+		next.rulesFor(b.Provider, b.Owner).pass(mark{Event: b.Event, Start: m.Start, Owner: true}, now)
 	}
 }
 

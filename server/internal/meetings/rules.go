@@ -157,12 +157,21 @@ func (rs *ruleSet) passed(o meetingwire.Occurrence) bool {
 		(o.Series != "" && slices.Contains(rs.PassedSeries, o.Series))
 }
 
-// pass keeps m as passed: no rule books that meeting (again).
+// pass keeps m as passed: no rule books that meeting (again). What the owner said no to is kept as that, whatever it was
+// passed for before.
 func (rs *ruleSet) pass(m mark, now time.Time) {
-	if m.Event == "" || slices.ContainsFunc(rs.Passed, func(x mark) bool { return x.Event == m.Event }) {
+	if m.Event == "" {
 		return
 	}
-	rs.prune(now)
+	if i := slices.IndexFunc(rs.Passed, func(x mark) bool { return x.Event == m.Event }); i >= 0 {
+		if m.Owner && !rs.Passed[i].Owner {
+			rs.Passed[i] = m
+		}
+		return
+	}
+	if len(rs.Passed) >= maxPassed { // else applyRules does, once it knows which were put off
+		rs.prune(now)
+	}
 	rs.Passed = append(rs.Passed, m)
 	if len(rs.Passed) > maxPassed {
 		rs.Passed = rs.Passed[len(rs.Passed)-maxPassed:]
@@ -315,7 +324,6 @@ func (s *Service) applyRules(next *state, provider meetingwire.MeetingProviderID
 	if rs == nil {
 		return 0, 0, false
 	}
-	changed = rs.prune(now)
 	byEvent := map[meetingwire.MeetingEventID]meetingwire.Occurrence{}
 	matched := map[meetingwire.MeetingEventID]meetingwire.MeetingRuleKind{}
 	var ahead []meetingwire.Occurrence
@@ -330,6 +338,12 @@ func (s *Service) applyRules(next *state, provider meetingwire.MeetingProviderID
 			ahead = append(ahead, o)
 		}
 	}
+	for i := range rs.Passed {
+		if m := &rs.Passed[i]; m.Owner && m.follow(byEvent) {
+			changed = true
+		}
+	}
+	changed = rs.prune(now) || changed
 	kept := 0
 	for id, b := range next.bookings {
 		if b.Provider != provider || b.Owner != account || !b.byRule() {
