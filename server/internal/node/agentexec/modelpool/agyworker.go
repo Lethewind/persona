@@ -739,10 +739,9 @@ func (w *AgyWorker) handleSessionUpdate(raw json.RawMessage) {
 			AvailableCommands []struct {
 				Name string `json:"name"`
 			} `json:"availableCommands"`
-			Content *struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
+			// One block in a message chunk, an array of them in a tool call.
+			Content       json.RawMessage      `json:"content"`
+			ToolCallID    string               `json:"toolCallId"`
 			ConfigOptions []agyACPConfigOption `json:"configOptions"`
 			Name          string               `json:"name"`
 			Title         string               `json:"title"`
@@ -753,6 +752,10 @@ func (w *AgyWorker) handleSessionUpdate(raw json.RawMessage) {
 		} `json:"update"`
 	}
 	if err := json.Unmarshal(raw, &env); err != nil {
+		// A field of another type leaves the rest decoded: a tool call is refused in a shape not known here too.
+		if kind := env.Update.SessionUpdate; kind == "tool_call" || kind == "tool_call_update" {
+			w.failActiveSecurity(errors.New("agy sent an unreadable tool call during zero-tool model.run"))
+		}
 		return
 	}
 
@@ -771,12 +774,15 @@ func (w *AgyWorker) handleSessionUpdate(raw json.RawMessage) {
 		// Explicitly ignored: never surfaced in ModelRunAnswer.Text.
 
 	case "agent_message_chunk":
-		if env.Update.Content != nil && env.Update.Content.Text != "" {
+		var block struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(env.Update.Content, &block) == nil && block.Text != "" {
 			w.mu.Lock()
 			turn := w.turn
 			w.mu.Unlock()
 			if turn != nil {
-				turn.appendTextFor(env.SessionID, env.Update.Content.Text)
+				turn.appendTextFor(env.SessionID, block.Text)
 			}
 		}
 
@@ -800,8 +806,20 @@ func (w *AgyWorker) handleSessionUpdate(raw json.RawMessage) {
 		} else if strings.TrimSpace(env.Update.Title) != "" {
 			toolName = strings.TrimSpace(env.Update.Title)
 		}
-		if !strings.EqualFold(toolName, "manage_task") {
-			w.failActiveSecurity(fmt.Errorf("agy attempted unexpected tool call %q during zero-tool model.run", cmp.Or(toolName, "unknown")))
+		w.mu.Lock()
+		turn := w.turn
+		w.mu.Unlock()
+		if turn == nil {
+			return
+		}
+		key := toolCallKey{session: env.SessionID, call: env.Update.ToolCallID}
+		switch {
+		case strings.EqualFold(toolName, "manage_task"):
+			turn.admitTool(key)
+		case toolName == "" && env.Update.SessionUpdate == "tool_call_update" && turn.toolAdmitted(key):
+			// Progress of a tolerated call.
+		default:
+			turn.failSecurity(fmt.Errorf("agy attempted unexpected tool call %q during zero-tool model.run", cmp.Or(toolName, "unknown")))
 		}
 	}
 }

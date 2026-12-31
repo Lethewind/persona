@@ -28,10 +28,14 @@ type turnCollector struct {
 	configPresent bool
 	hasThoughtOpt bool
 	thoughtValues []string
+	admitted      map[toolCallKey]struct{}
 	violation     error
 	violationCh   chan struct{}
 	violatedOnce  sync.Once
 }
+
+// toolCallKey is one tool call of one ACP session.
+type toolCallKey struct{ session, call string }
 
 func newTurnCollector() *turnCollector {
 	return &turnCollector{violationCh: make(chan struct{})}
@@ -117,6 +121,26 @@ func (c *turnCollector) getConfig() (model, effort string, configPresent, hasTho
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.activeModel, c.thoughtLevel, c.configPresent, c.hasThoughtOpt, slices.Clone(c.thoughtValues)
+}
+
+// admitTool remembers a tolerated tool call: its later updates may name nothing but its id.
+func (c *turnCollector) admitTool(key toolCallKey) {
+	if key.call == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.admitted == nil {
+		c.admitted = map[toolCallKey]struct{}{}
+	}
+	c.admitted[key] = struct{}{}
+}
+
+func (c *turnCollector) toolAdmitted(key toolCallKey) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.admitted[key]
+	return ok
 }
 
 func (c *turnCollector) failSecurity(err error) {
