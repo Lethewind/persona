@@ -230,12 +230,18 @@ func ModelEffort(model string) string {
 // composer box. The caller has already rejected start notices and chooser
 // screens; see PermissionModeInBox for the line-only rule.
 func PanePermissionMode(text string) string {
+	return PermissionModeInBox(composerPromptLine(text))
+}
+
+// composerPromptLine is the only line inside the composer box, or "" without a
+// box or with more lines in it.
+func composerPromptLine(text string) string {
 	lines := strings.Split(text, "\n")
 	top, bottom := InputBoxBounds(lines)
 	if top < 0 || bottom != top+2 {
 		return ""
 	}
-	return PermissionModeInBox(lines[top+1])
+	return strings.TrimSpace(lines[top+1])
 }
 
 // PermissionModeInBox classifies the single prompt line of a two-line composer

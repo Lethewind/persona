@@ -514,10 +514,21 @@ func SwitchOrchSetPaneModes(d SwitchOrchDeps, ctx context.Context, id, model, mo
 	return nil
 }
 
+const (
+	// switchOrchModeKeys is how many shift+tab presses one change of mode takes at most.
+	switchOrchModeKeys = 5
+	// switchOrchModeUnseen is how many looks one change of mode spends on a prompt line its last key has not
+	// changed yet: 16 s at the node's 200 ms, as long as Claude Code's terminal gets (modelpool's tuiModeUnseen).
+	switchOrchModeUnseen = 80
+)
+
 // SwitchOrchSetPermissionMode cycles the composer's permission mode until the
-// screen shows the wanted mode or the six attempts run out.
+// screen shows the wanted mode or the keys run out. A key goes in only once the
+// effect of the one before it was seen: a screen that did not change is no
+// reason to press again.
 func SwitchOrchSetPermissionMode(d SwitchOrchDeps, ctx context.Context, pane, want string) error {
-	for step := range 6 {
+	before, unseen := "", switchOrchModeUnseen
+	for keys := 0; ; {
 		text, err := d.ReadPane(ctx, pane, "visible", 60)
 		if err != nil {
 			return err
@@ -526,11 +537,21 @@ func SwitchOrchSetPermissionMode(d SwitchOrchDeps, ctx context.Context, pane, wa
 		if current == want {
 			return nil
 		}
-		if current == "" || step == 5 {
+		if current == "" {
 			break
 		}
-		if err := d.SendKeys(ctx, pane, "shift+tab"); err != nil {
-			return err
+		// The prompt line and not the mode: several modes read as "other".
+		if prompt := composerPromptLine(text); keys == 0 || prompt != before {
+			if keys == switchOrchModeKeys {
+				break
+			}
+			if err := d.SendKeys(ctx, pane, "shift+tab"); err != nil {
+				return err
+			}
+			before = prompt
+			keys++
+		} else if unseen--; unseen < 0 {
+			break
 		}
 		if !d.Sleep(ctx) {
 			return ctx.Err()
