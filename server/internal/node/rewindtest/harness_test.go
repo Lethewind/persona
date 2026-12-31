@@ -250,9 +250,11 @@ type computer struct {
 	old    bool          // the manager is one from before it stored rewinds
 	// noLauncher: what the manager says the conversation runs cannot be it, so a held message fails for now.
 	noLauncher bool
-	refusals   int           // how often it was asked to keep a message and did not
-	loadAsked  chan struct{} // closed when it was asked with loadGate set
-	loadGate   chan struct{} // when set, the hub answers state.load once it is closed, and has not configured the node yet
+	// backOnGiveUp: noLauncher ends when the node asks whether a message it gave up is stored, before it tries the one behind it.
+	backOnGiveUp bool
+	refusals     int           // how often it was asked to keep a message and did not
+	loadAsked    chan struct{} // closed when it was asked with loadGate set
+	loadGate     chan struct{} // when set, the hub answers state.load once it is closed, and has not configured the node yet
 
 	// manager answers a request in place of the harness when it says so (a computer with a store).
 	manager func(ctx context.Context, method string, params json.RawMessage) (out any, handled bool, err error)
@@ -316,6 +318,12 @@ func (c *computer) answer(ctx context.Context, method string, params json.RawMes
 			c.mu.Lock()
 		}
 		defer c.mu.Unlock()
+		var q struct {
+			ID string `json:"stop_session_id"`
+		}
+		if c.backOnGiveUp && json.Unmarshal(params, &q) == nil && q.ID == conversation && strings.Contains(string(c.stored[conversation]), `"refused":`) {
+			c.noLauncher = false
+		}
 		sessions := map[string]json.RawMessage{}
 		for id, st := range c.stored {
 			sessions[id] = st

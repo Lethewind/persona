@@ -186,7 +186,8 @@ func (s *multiPaneHerdr) serveConn(c net.Conn) {
 			if s.panes[paneID] {
 				result = map[string]any{"read": map[string]any{"text": readyClaudeScreen}}
 			} else {
-				result = map[string]any{"read": map[string]any{"text": "$ "}}
+				// After any error here a start types into the tab at once, instead of watching its shell come to rest.
+				failCode, failMsg = "pane_unreadable", "the pane cannot be read"
 			}
 		case "agent.get":
 			if s.panes[paneID] {

@@ -403,6 +403,10 @@ func TestVariantC1SoftInterceptAndPermissionFrictionlessEndToEnd(t *testing.T) {
 	}
 
 	// 8. Redline #2: Hub offline strictly fails open!
+	// No node comes back here, so the hook need not look for one for as long as it otherwise would.
+	resumeWait := nodeclient.ResumeWait
+	nodeclient.ResumeWait = 500 * time.Millisecond
+	t.Cleanup(func() { nodeclient.ResumeWait = resumeWait })
 	_ = h.hubConn.Close()
 	// Wait briefly for the node's peer transport epoch to observe disconnect via a deterministic loop.
 	deadline := time.Now().Add(3 * time.Second)
