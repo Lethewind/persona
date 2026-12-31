@@ -102,10 +102,21 @@ func searchEntity(rel string) (kind, entity string) {
 
 // Strict hits use Score. Nearby and any-word hits leave Score zero and
 // preserve the fallback order. Equal lines within a file retain source order.
-func compareHits(a, b tieredHit) int {
-	return cmp.Or(cmp.Compare(b.Score, a.Score), cmp.Compare(b.WordHits, a.WordHits),
-		b.Recency.Compare(a.Recency), cmp.Compare(b.WindowHits, a.WindowHits),
-		cmp.Compare(a.Layer, b.Layer), cmp.Compare(a.Path, b.Path))
+func compareHits(a, b tieredHit) int { return orderHits(&a, &b) }
+
+// orderHits is compareHits without copying either hit. It stops at the first
+// field that differs, so most calls never compare the paths.
+func orderHits(a, b *tieredHit) int {
+	if c := cmp.Compare(b.Score, a.Score); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(b.WordHits, a.WordHits); c != 0 {
+		return c
+	}
+	if c := b.Recency.Compare(a.Recency); c != 0 {
+		return c
+	}
+	return cmp.Or(cmp.Compare(b.WindowHits, a.WindowHits), cmp.Compare(a.Layer, b.Layer), cmp.Compare(a.Path, b.Path))
 }
 
 type searchBucket struct {
@@ -117,7 +128,7 @@ type searchBucket struct {
 // even when the page or the entity is full. Only retained snippets own bytes.
 func (b *searchBucket) replacement(h tieredHit, limit, entityCap int) int {
 	n := len(b.hits)
-	if n >= limit && compareHits(h, b.hits[limit-1]) >= 0 {
+	if n >= limit && orderHits(&h, &b.hits[limit-1]) >= 0 {
 		return -1
 	}
 	drop := n
@@ -126,7 +137,7 @@ func (b *searchBucket) replacement(h tieredHit, limit, entityCap int) int {
 		for b.hits[drop].entity != h.entity {
 			drop--
 		}
-		if compareHits(h, b.hits[drop]) >= 0 {
+		if orderHits(&h, &b.hits[drop]) >= 0 {
 			return -1
 		}
 	} else if n == limit {
@@ -146,11 +157,19 @@ func (b *searchBucket) offer(h tieredHit, limit, entityCap int) {
 		if b.counts[id] == 0 {
 			delete(b.counts, id)
 		}
-		b.hits = slices.Delete(b.hits, drop, drop+1)
+	} else {
+		// One or two hits reserve nothing extra. Past that, grow quickly
+		// toward the page, which is the most this bucket can hold.
+		if n := len(b.hits); n > 1 && n == cap(b.hits) {
+			b.hits = append(make([]tieredHit, 0, min(4*n, limit)), b.hits...)
+		}
+		b.hits = append(b.hits, tieredHit{})
 	}
 	h.Line = strings.Clone(clip(h.Line, 300))
-	pos := sort.Search(len(b.hits), func(i int) bool { return compareHits(h, b.hits[i]) < 0 })
-	b.hits = slices.Insert(b.hits, pos, h)
+	// The slot at drop is free. Shift the weaker hits before it down by one.
+	pos := sort.Search(drop, func(i int) bool { return orderHits(&h, &b.hits[i]) < 0 })
+	copy(b.hits[pos+1:drop+1], b.hits[pos:drop])
+	b.hits[pos] = h
 	b.counts[h.entity]++
 }
 
@@ -161,15 +180,28 @@ func reservedKind(kind string) bool {
 // Apply the entity cap across files and layers before allocating slots.
 // Reserve the best hit of each requested source family in score order,
 // then honor the original/derived split and backfill unused slots.
-func selectTiered(hits []tieredHit, limit int, mixed bool) []tieredHit {
-	slices.SortStableFunc(hits, compareHits)
+// Each kind and layer offers up to a page of candidates but only one page is
+// kept, so sort pointers and copy just the winners. found is left unchanged.
+func selectTiered(found []tieredHit, limit int, mixed bool) []tieredHit {
+	if len(found) == 0 {
+		return found
+	}
+	hits := make([]*tieredHit, len(found))
+	for i := range found {
+		hits[i] = &found[i]
+	}
+	slices.SortStableFunc(hits, orderHits)
 	counts := make(map[string]int)
-	hits = slices.DeleteFunc(hits, func(h tieredHit) bool {
+	hits = slices.DeleteFunc(hits, func(h *tieredHit) bool {
 		counts[h.entity]++
 		return counts[h.entity] > max(3, limit/8)
 	})
+	out := make([]tieredHit, 0, min(limit, len(hits)))
 	if !mixed || len(hits) <= limit {
-		return hits[:min(limit, len(hits))]
+		for _, h := range hits[:min(limit, len(hits))] {
+			out = append(out, *h)
+		}
+		return out
 	}
 
 	selected := make([]bool, len(hits))
@@ -206,10 +238,9 @@ func selectTiered(hits []tieredHit, limit int, mixed bool) []tieredHit {
 			}
 		}
 	}
-	out := make([]tieredHit, 0, limit)
 	for i, h := range hits {
 		if selected[i] {
-			out = append(out, h)
+			out = append(out, *h)
 		}
 	}
 	return out

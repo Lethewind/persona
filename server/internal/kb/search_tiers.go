@@ -108,14 +108,13 @@ func (q *aliasQuery) hasAll(lowered string) bool {
 // original or derived layer. Only the curation's distilled project/topic pages are derived; every other searched
 // file is a primary record or a per-source profile.
 func searchLayerOf(rel string) int {
-	if isProjectLogShardRel(rel) {
-		return layerDerived
+	kind, rest, _ := strings.Cut(filepath.ToSlash(rel), "/")
+	if kind != KindProject && kind != KindTopic {
+		return layerOriginal
 	}
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	if len(parts) == 3 && (parts[0] == KindProject || parts[0] == KindTopic) {
-		if parts[2] == "summary.md" || parts[2] == "log.md" {
-			return layerDerived
-		}
+	_, page, _ := strings.Cut(rest, "/")
+	if page == "summary.md" || page == "log.md" || strings.HasPrefix(page, projectLogArchiveDir+"/") && isProjectLogShardRel(rel) {
+		return layerDerived
 	}
 	return layerOriginal
 }
@@ -346,7 +345,11 @@ func (p *searchPlan) consume(rel string, t *findText, rank bool) {
 }
 
 func (s *tieredScan) hits(report *searchReport, coverage *searchCoverage) []tieredHit {
-	var hits []tieredHit
+	n := 0
+	for _, b := range s.buckets {
+		n += len(b.hits)
+	}
+	hits := slices.Grow([]tieredHit(nil), n)
 	for _, b := range s.buckets {
 		hits = append(hits, b.hits...)
 	}
@@ -405,13 +408,16 @@ func (d *scanDocument) prepare(s *tieredScan) bool {
 	}
 	d.checked = true
 	rel, t := d.rel, d.text
-	d.decoded = &hitJSON{}
+	// Stub checks, source dates and bodyless IDs only decode item records.
+	if sourceItem(rel) {
+		d.decoded = &hitJSON{}
+	}
 	if !s.linkedTextVisible(rel, t.raw) || strings.HasPrefix(rel, KindDoc+"/") && isUntitledDocStubContentDecoded(rel, t.raw, d.decoded) {
 		return false
 	}
 	d.metadata = visibleSearchMetadata(rel, t.raw, s.skips)
-	if d.metadata == "" {
-		d.decoded = &hitJSON{done: true}
+	if d.metadata == "" && d.decoded != nil {
+		*d.decoded = hitJSON{done: true}
 	}
 	kind, entity := searchEntity(rel)
 	at := s.visibleRecency(rel, t.stat, d.metadata, d.decoded)
