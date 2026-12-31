@@ -97,7 +97,9 @@ func (b *listBase) take(list []proto.Session, raws []string, patched bool) {
 	for i := range list {
 		b.ids = append(b.ids, list[i].SessionID)
 	}
-	b.raws, b.sessions, b.known = raws, slices.Clone(list), true
+	// A copy, as list's keeper changes its rows in place. It reuses the base's array, which apply never hands out.
+	clear(b.sessions) // lets go of the rows no longer listed
+	b.raws, b.sessions, b.known = raws, append(b.sessions[:0], list...), true
 	if patched {
 		b.patches++
 		return

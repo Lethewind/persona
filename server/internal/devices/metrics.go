@@ -803,10 +803,11 @@ func (u *usageBook) applyWithSessionDeltas(machine string, params json.RawMessag
 		m = &machineUsage{buckets: map[usageKey]proto.UsageBucket{}}
 		u.machines[machine] = m
 	}
-	var prev map[usageKey]proto.UsageBucket
-	if !p.Add && len(p.Buckets) > 0 && len(m.buckets) > 0 {
-		prev = make(map[usageKey]proto.UsageBucket, len(m.buckets))
-		maps.Copy(prev, m.buckets)
+	// prev[i] is what was kept for p.Buckets[i]: read first, as a full report deletes it below, and a bucket listed
+	// twice compares with it both times.
+	prev := make([]proto.UsageBucket, len(p.Buckets))
+	for i := range p.Buckets {
+		prev[i] = m.buckets[keyOf(p.Buckets[i].UsageBucket)]
 	}
 	if p.Full {
 		for k := range m.buckets {
@@ -839,7 +840,7 @@ func (u *usageBook) applyWithSessionDeltas(machine string, params json.RawMessag
 	var touched map[string]string
 	var deltas []proto.UsageBucket
 	var sessionUsages []sessionUsage
-	for _, rb := range p.Buckets {
+	for i, rb := range p.Buckets {
 		b := rb.UsageBucket
 		k := keyOf(b)
 		if b.Minute < cutoff && !p.Add {
@@ -875,7 +876,7 @@ func (u *usageBook) applyWithSessionDeltas(machine string, params json.RawMessag
 			b.CacheWrite += old.CacheWrite
 			b.Requests += old.Requests
 		} else {
-			old := prev[k]
+			old := prev[i]
 			delta := proto.UsageBucket{
 				Minute:     b.Minute,
 				Model:      b.Model,
