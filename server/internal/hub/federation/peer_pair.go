@@ -70,7 +70,7 @@ func (h *peer) selfPeerInfo() peerInfo {
 	}
 	g := h.groupState()
 	info := peerInfo{HubID: h.hubID(), Name: h.hubName(), Version: h.version(), FP: fp, FPNext: fpNext, TLSPort: port, Center: g.Center, Term: g.Term,
-		Instance: h.DRCenterInstance(), PlainEndpoints: h.PlainEndpoints()}
+		Instance: h.centerInstance(g, h.DRCenterInstance()), PlainEndpoints: h.PlainEndpoints()}
 	for _, e := range h.endpointList() {
 		if e.Scheme == "https" {
 			info.Endpoints = append(info.Endpoints, e.URL)

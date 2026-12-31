@@ -254,6 +254,7 @@ func (h *peer) meshPublishRecord(force bool, build func() *Record) {
 		h.mu.Unlock()
 
 		rec := build()
+		rec.CenterInstance = h.centerInstance(meshGroup{Center: rec.Center, Term: rec.Term}, rec.CenterInstance)
 		body, _ := json.Marshal(rec)
 
 		h.mu.Lock()

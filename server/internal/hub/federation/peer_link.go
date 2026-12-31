@@ -119,7 +119,7 @@ func (h *peer) peerHello() peerHello {
 		Epoch:    epoch,
 		Center:   wireids.HubID(g.Center),
 		Term:     g.Term,
-		Instance: h.DRCenterInstance(),
+		Instance: h.centerInstance(g, h.DRCenterInstance()),
 	}
 }
 

@@ -113,6 +113,26 @@ func (h *peer) adoptPeerGroupInstance(from *peerLink, proposal meshGroup, propos
 	return changed
 }
 
+// centerInstance is the instance of g's center as this hub names it to others beside g's term: the one on the center's
+// record held here, or known when there is none. A DR promotion keeps the hub ID, gives the hub another instance and
+// raises the term by DRPromoteEpochBump, so a record that far behind the term is of the hub that was replaced, and
+// naming its instance would make the promoted one fence itself. None is named then, as by a hub that knows none, until
+// the promoted hub's own record comes. An election raises the term by one and the promoted hub may start from a backup
+// that misses a few, so half the bump tells the two apart.
+func (h *peer) centerInstance(g meshGroup, known string) string {
+	if g.Center == h.hubID() {
+		return known
+	}
+	held := h.recordOf(g.Center)
+	if held == nil || held.Instance == "" {
+		return known
+	}
+	if g.Term-held.Term > db.DRPromoteEpochBump/2 {
+		return ""
+	}
+	return held.Instance
+}
+
 // prunePendingGroupLocked drops a queued remote election whose sender was unpaired or re-paired.
 // Caller holds h.groupMu.
 func (h *peer) prunePendingGroupLocked() {
