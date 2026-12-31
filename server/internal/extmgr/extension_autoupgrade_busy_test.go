@@ -13,6 +13,9 @@ import (
 // call in flight, until it reports none, its report expires, or its process ends. The owner's own upgrade and restart
 // do not wait.
 func TestExtensionAutoUpgradeWaitsWhileBusy(t *testing.T) {
+	restart, expiry := host.RestartFirst, host.BusyExpiry
+	host.RestartFirst = 50 * time.Millisecond // the program that exits below starts again soon
+	t.Cleanup(func() { host.RestartFirst, host.BusyExpiry = restart, expiry })
 	h, mux, phone, mk, dir, mid := upgradeHub(t)
 	ctx := context.Background()
 	u := h.extensionUpgrades()
@@ -66,15 +69,16 @@ func TestExtensionAutoUpgradeWaitsWhileBusy(t *testing.T) {
 	report(0)
 	upgrades("1.1.0")
 
-	// A report that is not renewed expires.
+	// A report that is not renewed expires; check the wait before shortening expiry for the final report.
 	release("1.2.0")
-	expiry := host.BusyExpiry
-	host.BusyExpiry = 3 * time.Second // read when a report comes in
-	t.Cleanup(func() { host.BusyExpiry = expiry })
 	report(1)
 	waits("1.1.0")
 	if proc().Busy() == 0 {
 		t.Fatal("expired before the check: the check ran too late to show the wait")
+	}
+	host.BusyExpiry = 50 * time.Millisecond // read when a report comes in
+	if err := proc().Call(ctx, "test.busy", map[string]any{"sessions": 1}, nil); err != nil {
+		t.Fatal(err)
 	}
 	waitLong(t, "the report to expire", func() bool { return proc().Idle() })
 	upgrades("1.2.0")

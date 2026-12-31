@@ -10,7 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 )
 
-// slowOfficialMarket is a new hub whose official market answers after delay, as GitHub does on a first read.
+// slowOfficialMarket is a hub whose official market answers after delay (or on test end so cleanup does not wait).
 func slowOfficialMarket(t *testing.T, delay time.Duration) (h *Manager, phone string) {
 	t.Helper()
 	h, phone, _ = marketHub(t)
@@ -24,6 +24,7 @@ func slowOfficialMarket(t *testing.T, delay time.Duration) (h *Manager, phone st
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-time.After(delay):
+		case <-t.Context().Done():
 		case <-r.Context().Done():
 			return
 		}

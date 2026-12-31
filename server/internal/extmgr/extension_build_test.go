@@ -625,21 +625,8 @@ func TestTestExtensionHTTPHealthFailures(t *testing.T) {
 	}
 	t.Setenv("PERSONA_LANG", "en")
 
-	// Short enough to keep the subtests quick, long enough for the freshly built extension to start and write its
-	// socket.txt first: a new binary can take more than a few hundred milliseconds to start (macOS scans it).
-	withShortHealthTimeout := func(t *testing.T) {
-		t.Helper()
-		origTimeout, origPoll := testHealthTimeout, testHealthPoll
-		testHealthTimeout = 3 * time.Second
-		testHealthPoll = 20 * time.Millisecond
-		t.Cleanup(func() {
-			testHealthTimeout = origTimeout
-			testHealthPoll = origPoll
-		})
-	}
-
 	t.Run("not_listening", func(t *testing.T) {
-		withShortHealthTimeout(t)
+		t.Parallel() // it waits out the timeout
 		dir := writeHTTPOnlyExtension(t, "http-silent", `
 	time.Sleep(time.Minute)
 `)
@@ -655,7 +642,7 @@ func TestTestExtensionHTTPHealthFailures(t *testing.T) {
 	})
 
 	t.Run("non_200_status", func(t *testing.T) {
-		withShortHealthTimeout(t)
+		t.Parallel() // it waits out the timeout
 		dir := writeHTTPOnlyExtension(t, "http-503", `
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
@@ -696,6 +683,11 @@ func TestTestExtensionHTTPHealthFailures(t *testing.T) {
 		}
 		assertSocketCleanedUp(t, readRecordedSocket(t, dir))
 	})
+
+	// Short timeout for the two parallel subtests above (long enough for a fresh binary to write socket.txt).
+	origTimeout, origPoll := testHealthTimeout, testHealthPoll
+	testHealthTimeout, testHealthPoll = 3*time.Second, 20*time.Millisecond
+	t.Cleanup(func() { testHealthTimeout, testHealthPoll = origTimeout, origPoll })
 }
 
 func TestTestExtensionNonHTTPPreservesBehavior(t *testing.T) {
