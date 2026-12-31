@@ -125,6 +125,15 @@ func manualBackground(result string) []string {
 	return bgManualRe.FindStringSubmatch(result)
 }
 
+// movedBackground is bgMovedRe's match in a tool result, nil without one. Like manualBackground, it looks for the words
+// first: the regexp walks the whole text.
+func movedBackground(result string) []string {
+	if !strings.Contains(result, "moved to the background (ID: ") {
+		return nil
+	}
+	return bgMovedRe.FindStringSubmatch(result)
+}
+
 // LaunchedBackgroundID is the id of the background task a tool result says its call started (a backgrounded command,
 // an async agent, a workflow, a Monitor, a command moved or sent to the background), "" for any other result. The id is
 // read whole, so "bash_1" is not the id of a result that started "bash_12".
@@ -135,7 +144,7 @@ func LaunchedBackgroundID(result string) string {
 	if mm := bgIDRe.FindStringSubmatch(result); mm != nil {
 		return mm[1]
 	}
-	if mm := bgMovedRe.FindStringSubmatch(result); mm != nil {
+	if mm := movedBackground(result); mm != nil {
 		return mm[1]
 	}
 	return ""
@@ -274,7 +283,7 @@ func (m *Meta) backgroundStarted(toolUseID, result string, isError bool, ts time
 		t, ok = proto.BackgroundTask{Kind: proto.BackgroundTaskKindWorkflow}, true
 	}
 	if !ok {
-		if mv := bgMovedRe.FindStringSubmatch(result); mv != nil && !isError {
+		if mv := movedBackground(result); mv != nil && !isError {
 			id := proto.BackgroundTaskID(mv[1])
 			m.removeBackground(id)
 			// Only the timeout's move: a command the turn waited for and could not is the likeliest to hang (#16418).
