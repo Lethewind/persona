@@ -3,6 +3,7 @@ package claude
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
@@ -122,9 +123,10 @@ func hostSaysBlocked(err error) bool {
 // again every Poll, up to Window after typing, and Enter is pressed once when it shows the prompt. A prompt still
 // there at the end, Enter pressed, is ErrStuckInBox. One look, as before, without a transcript to watch (no file, a
 // slash command or `!` line, which the transcript never takes as a prompt) or a screen to look at (botmux, a read that
-// failed); a window that ends with the box showing anything else is logged and counts as sent, as before. It returns
-// the screen it read last ("" when none), for the caller to look for a guide. A finished pane is reported so that the
-// caller can check for a transcript echo.
+// failed); a window that ends with the box showing anything else is logged and counts as sent, as before. An Enter the
+// host failed to send was not pressed: it is tried again while the box shows the prompt, and is ErrStuckInBox when no
+// look is left. It returns the screen it read last ("" when none), for the caller to look for a guide. A finished pane
+// is reported so that the caller can check for a transcript echo.
 func Confirm(ctx context.Context, pane, text string, typedAt time.Time, p PaneSendPorts, t PaneTiming) (string, error) {
 	if !waitGrace(ctx, p, t, t.Grace) {
 		return "", nil
@@ -157,11 +159,19 @@ func Confirm(ctx context.Context, pane, text string, typedAt time.Time, p PaneSe
 		switch {
 		case stuck && !entered:
 			p.Logf("prompt still in the input box of %s %s after typing, pressing enter", pane, time.Since(typedAt).Round(100*time.Millisecond))
-			if err := p.SendKeys(ctx, pane, "enter"); errors.Is(err, herdr.ErrTerminalFinished) {
+			err := p.SendKeys(ctx, pane, "enter")
+			if errors.Is(err, herdr.ErrTerminalFinished) {
 				return last, err
 			}
-			entered = true
-			end = later(end, time.Now().Add(t.Grace)) // the Enter gets its time too
+			if err == nil {
+				entered = true
+				end = later(end, time.Now().Add(t.Grace)) // the Enter gets its time too
+				break
+			}
+			p.Logf("cannot press enter in %s: %v", pane, err)
+			if !confirm || ctx.Err() != nil || !time.Now().Before(end) {
+				return last, fmt.Errorf("%w: %w", ErrStuckInBox, err)
+			}
 		case stuck && !time.Now().Before(end):
 			p.Logf("prompt still in the input box of %s after Enter, %s after typing", pane, time.Since(typedAt).Round(time.Second))
 			return last, ErrStuckInBox

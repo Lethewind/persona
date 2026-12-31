@@ -152,3 +152,62 @@ func TestConfirmReportsAPromptStuckInTheBox(t *testing.T) {
 		}
 	})
 }
+
+// An Enter the host failed to send was not pressed: it is pressed again while the box shows the prompt, and only one
+// that went in counts.
+func TestConfirmPressesAFailedEnterAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := &scriptedPane{screen: paneTyped, watched: true}
+		p, tries := s.ports(), 0
+		p.SendKeys = func(context.Context, string, ...string) error {
+			if tries++; tries < 3 {
+				return errors.New("socket closed")
+			}
+			s.screen = paneEmpty
+			return nil
+		}
+		if _, err := Confirm(t.Context(), "w1:p1", "run the tests", time.Now(), p, DefaultPaneTiming()); err != nil || tries != 3 {
+			t.Fatalf("Confirm = %v after %d tries at Enter, want nil after 3; log %q", err, tries, s.log)
+		}
+		if want := "cannot press enter in w1:p1: socket closed"; !slices.Contains(s.log, want) {
+			t.Fatalf("log %q, want %q", s.log, want)
+		}
+	})
+}
+
+// A prompt whose Enter never went in is stuck in the box, not sent: at the end of the window, and at once where there
+// is one look only (no transcript to watch) or the send was cancelled.
+func TestConfirmReportsAnEnterThatNeverWentIn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		watched, cancel bool
+		took            time.Duration
+	}{
+		"the window ends": {watched: true, took: 15 * time.Second},
+		"one look":        {took: DefaultPaneTiming().Grace},
+		"cancelled":       {watched: true, cancel: true, took: DefaultPaneTiming().Grace},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				failed := errors.New("socket closed")
+				s := &scriptedPane{screen: paneTyped, watched: tc.watched}
+				p := s.ports()
+				p.SendKeys = func(context.Context, string, ...string) error {
+					if tc.cancel {
+						cancel()
+					}
+					return failed
+				}
+				start := time.Now()
+				last, err := Confirm(ctx, "w1:p1", "run the tests", start, p, DefaultPaneTiming())
+				if !errors.Is(err, ErrStuckInBox) || !errors.Is(err, failed) || last != paneTyped {
+					t.Fatalf("Confirm = %q, %v, want the prompt stuck because %v", last, err, failed)
+				}
+				if took := time.Since(start); took != tc.took {
+					t.Fatalf("gave up after %s, want %s", took, tc.took)
+				}
+			})
+		})
+	}
+}
