@@ -150,6 +150,7 @@ type transport struct {
 	pending bool // must attach with the token first
 	dead    bool
 	ctl     [][]byte                      // control messages waiting to go out
+	out     []byte                        // the last data message; writeLoop is done with it when it asks for the next
 	acks    map[byte]uint64               // acknowledgements waiting to go out, the newest per channel
 	counter func() (retrans, sent uint32) // TCP counters for pongs; nil on a relay
 	tls     *tls.Conn                     // a direct route's connection: UDP flows take their keys from it
@@ -504,11 +505,17 @@ func (s *Session) readLocal(ch *channel) {
 		} else {
 			var n int
 			n, err = ch.local.Read(chunk)
-			b = append([]byte(nil), chunk[:n]...)
+			b = chunk[:n] // the backlog takes its own copy
 		}
 		s.mu.Lock()
 		if len(b) > 0 && !ch.finished && s.keepLocked(ch, b) {
 			ch.marks = append(ch.marks, mark{off: ch.base + uint64(len(ch.buf)), at: s.now()})
+			// Acknowledged bytes leave from the front, so even a steady backlog keeps reaching the end of its array. append
+			// alone makes room for a quarter more, which copies each byte about four times; room for as much again, once.
+			// Clip keeps Grow to that size: from a larger capacity it rounds up further.
+			if cap(ch.buf)-len(ch.buf) < len(b) {
+				ch.buf = slices.Grow(slices.Clip(ch.buf), len(ch.buf)+len(b))
+			}
 			ch.buf = append(ch.buf, b...)
 			s.cond.Broadcast()
 		}
@@ -615,7 +622,12 @@ func (s *Session) nextLocked(t *transport) []byte {
 			from := ch.sent - ch.base
 			to := min(from+dataChunk, uint64(len(ch.buf)))
 			off := ch.sent
-			out := frame(TypeData, chanOffset(id, off), ch.buf[from:to])
+			head := chanOffset(id, off)
+			out := binary.BigEndian.AppendUint32(t.out[:0], uint32(1+len(head)+int(to-from)))
+			out = append(out, TypeData)
+			out = append(out, head...)
+			out = append(out, ch.buf[from:to]...)
+			t.out = out
 			ch.sent = ch.base + to
 			s.noteJumpDataLocked(ch, off)
 			return out
