@@ -203,11 +203,18 @@ type Item struct {
 // it with the installation row and persists the changed state atomically. A
 // failed validation/CAS/quota operation leaves even this snapshot unchanged.
 func Execute(state *State, scope Scope, method string, params json.RawMessage, now time.Time) (any, bool, error) {
+	return execute(state, false, scope, method, params, now)
+}
+
+// execute is Execute, told whether its caller has already validated state.
+func execute(state *State, validated bool, scope Scope, method string, params json.RawMessage, now time.Time) (any, bool, error) {
 	if scope.Granted == nil || scope.Plugin == "" || scope.Run == "" || scope.InstalledAt.IsZero() {
 		return nil, false, ErrDenied
 	}
-	if err := state.Validate(); err != nil {
-		return nil, false, err
+	if !validated {
+		if err := state.Validate(); err != nil {
+			return nil, false, err
+		}
 	}
 	switch method {
 	case "storage.request":

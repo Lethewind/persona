@@ -98,11 +98,19 @@ func NewState() State {
 }
 
 func decodeData(value string, most int) ([]byte, error) {
+	// Not nil, so that an empty value stays an empty slice.
+	return decodeOver([]byte{}, value, most)
+}
+
+// decodeOver is decodeData writing over buf, for a caller that reads only the length.
+func decodeOver(buf []byte, value string, most int) ([]byte, error) {
 	if len(value) > base64.StdEncoding.EncodedLen(most) {
 		return nil, ErrQuota
 	}
-	data, err := base64.StdEncoding.Strict().DecodeString(value)
-	if err != nil || base64.StdEncoding.EncodeToString(data) != value {
+	// Strict decoding stops at anything but the canonical text, except that it
+	// skips line breaks. Either way value is longer than the encoding of data.
+	data, _ := base64.StdEncoding.Strict().AppendDecode(buf[:0], []byte(value))
+	if base64.StdEncoding.EncodedLen(len(data)) != len(value) {
 		return nil, ErrInvalid
 	}
 	if len(data) > most {
@@ -121,12 +129,13 @@ func (s *State) Validate() error {
 		return ErrQuota
 	}
 	total, jobs, jsonUpperBound := 0, 0, 128
+	var data []byte // one buffer for every value: only the lengths are used
+	var err error
 	for key, value := range s.Entries {
 		if !extension.ValidStorageKey(key) || value.Revision == "" {
 			return ErrCorrupt
 		}
-		data, err := decodeData(value.Data, ValueMost)
-		if err != nil {
+		if data, err = decodeOver(data, value.Data, ValueMost); err != nil {
 			return err
 		}
 		total += len(data) + len(key) + len(value.Revision)
@@ -148,8 +157,7 @@ func (s *State) Validate() error {
 			default:
 				return ErrCorrupt
 			}
-			data, err := decodeData(job.Data, ValueMost)
-			if err != nil {
+			if data, err = decodeOver(data, job.Data, ValueMost); err != nil {
 				return err
 			}
 			total += len(data) + len(id) + len(job.Dedup) + len(job.Lease) + len(job.Run)
@@ -166,8 +174,7 @@ func (s *State) Validate() error {
 		bytes := 0
 		jsonUpperBound += 6*(len(handle)+len(blob.Key)) + 80
 		for _, chunk := range blob.Chunks {
-			data, err := decodeData(chunk, ChunkMost)
-			if err != nil {
+			if data, err = decodeOver(data, chunk, ChunkMost); err != nil {
 				return err
 			}
 			bytes += len(data)

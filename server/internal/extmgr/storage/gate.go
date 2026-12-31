@@ -245,7 +245,8 @@ func CallUpdate(scope Scope, method string, params json.RawMessage) func(json.Ra
 		if previousRun != scope.Run {
 			return nil, nil, false, ErrStale
 		}
-		value, changed, err := Execute(&state, scope, method, params, time.Now())
+		// Load has just validated state.
+		value, changed, err := execute(&state, true, scope, method, params, time.Now())
 		if err != nil {
 			return nil, nil, false, err
 		}
