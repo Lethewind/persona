@@ -2380,26 +2380,58 @@ func resolveMentions(text string, explicit []collabwire.ParticipantID, members [
 			out = append(out, id)
 		}
 	}
-	for _, tok := range strings.Fields(text) {
-		if !strings.HasPrefix(tok, "@") || len(tok) <= 1 {
-			continue
+	// add takes in whom tok mentions, and reports whether it mentions anyone.
+	add := func(tok string) bool {
+		raw, ok := strings.CutPrefix(tok, "@")
+		if !ok || raw == "" {
+			return false
 		}
-		raw := strings.TrimRight(tok[1:], ",.:;!?)]}")
-		if raw == "" {
-			continue
+		id := collabwire.ParticipantID(raw)
+		if byID[id] && !slices.Contains(out, id) {
+			out = append(out, id)
+			return true
 		}
-		candidate := collabwire.ParticipantID(raw)
-		if byID[candidate] && !slices.Contains(out, candidate) {
-			out = append(out, candidate)
-			continue
-		}
+		found := byID[id]
 		for _, m := range members {
-			if strings.EqualFold(m.DisplayName, raw) && !slices.Contains(out, m.ParticipantID) {
-				out = append(out, m.ParticipantID)
+			if strings.EqualFold(m.DisplayName, raw) {
+				found = true
+				if !slices.Contains(out, m.ParticipantID) {
+					out = append(out, m.ParticipantID)
+				}
 			}
+		}
+		return found
+	}
+	for _, tok := range strings.Fields(text) {
+		if add(strings.TrimRight(tok, asciiMentionEnd)) {
+			continue
+		}
+		// Chinese and Japanese put no space around their punctuation, and an answer may emphasize the mention.
+		for _, part := range strings.FieldsFunc(tok, isFullWidthStop) {
+			part = strings.TrimRight(strings.TrimLeft(part, "*"), asciiMentionEnd+"*")
+			if i := strings.IndexAny(part, fullWidthMentionEnd); i > 0 && !add(part) {
+				part = strings.TrimRight(part[:i], asciiMentionEnd+"*")
+			}
+			add(part)
 		}
 	}
 	return out
+}
+
+// What may stand right after a mention, besides the full-width stops. A mention right after an opening bracket or quote,
+// or right before a closing quote, names nobody in either width.
+const (
+	asciiMentionEnd     = ",.:;!?)]}"
+	fullWidthMentionEnd = "\uff08\uff09\u3010\u3011\u300c\u300e\u300a" // brackets, and quotes that open
+)
+
+// isFullWidthStop reports whether r is the punctuation that ends a clause in Chinese or Japanese text.
+func isFullWidthStop(r rune) bool {
+	switch r {
+	case '\uff0c', '\u3002', '\uff1a', '\uff1b', '\uff01', '\uff1f', '\u3001':
+		return true
+	}
+	return false
 }
 
 func countRoundEvidence(runMsgs []collabwire.GroupMessage, round int) int {
