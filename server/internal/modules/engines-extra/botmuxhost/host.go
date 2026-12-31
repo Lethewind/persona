@@ -241,22 +241,22 @@ func (h *Host) observe(parent context.Context) ([]row, error) {
 	h.rows, h.err, h.down = nil, nil, nil
 	out, err := h.run(ctx, "observe", "--include-raw")
 	var doc snapshot
-	parsed := json.Valid(out) && json.Unmarshal(out, &doc) == nil && doc.SchemaVersion == 1
+	parsed := json.Unmarshal(out, &doc) == nil && doc.SchemaVersion == 1
 	switch {
 	case errors.Is(err, exec.ErrNotFound):
 		h.err = host.Mark(fmt.Errorf("botmux observe: %w", err), host.ErrNotRunning)
 	case err != nil && (!parsed || len(doc.Daemons) == 0):
 		h.err = fmt.Errorf("botmux observe: %w%s", err, stderr(err))
-	case !json.Valid(out):
+	case parsed:
+		h.daemons(doc.Daemons, err)
+	case !json.Valid(out): // after parsed: a good answer is not scanned again
 		// A botmux from before `observe` prints its usage instead (and exits 0): it cannot list sessions here, which is
 		// botmux not running for the node, with what to do about it.
 		h.err = host.Mark(errors.New("botmux is too old to list its sessions (no `botmux observe`): run `botmux upgrade`"),
 			host.ErrNotRunning)
 		h.tooOld = st
-	case !parsed:
-		h.err = fmt.Errorf("botmux observe: unexpected output (schema %d)", doc.SchemaVersion)
 	default:
-		h.daemons(doc.Daemons, err)
+		h.err = fmt.Errorf("botmux observe: unexpected output (schema %d)", doc.SchemaVersion)
 	}
 	h.at = time.Now()
 	if parent.Err() != nil {
@@ -487,7 +487,8 @@ func (r row) agent() (host.Agent, bool) {
 }
 
 // card is how botmux records a card it posted: "[card: <title>]" (the Chinese word for card) on the first line, then the card's text.
-var card = lazyre.New(`^\[卡片: ([^\]\n]*)\]`)
+// Gated: a reply without the label is given back uncopied (Agents runs every second or so).
+var card = lazyre.NewGated(`^\[卡片: ([^\]\n]*)\]`)
 
 // reply is a reply as botmux recorded it, a card's title without botmux's label (the first words are the summary).
 func reply(s string) string { return card.ReplaceAllString(s, "$1") }
