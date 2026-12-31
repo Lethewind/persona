@@ -683,13 +683,18 @@ func reconcilePendingHandoff(ctx context.Context, h RecoveryHost, p *assistantwi
 
 // Outstanding snapshots only unresolved deliveries while the manager holds its cache lock.
 func Outstanding(byTodo map[string]*assistantwire.RolePipeline) map[string]*assistantwire.RolePipeline {
+	return outstanding(byTodo, Clone)
+}
+
+// outstanding is Outstanding with the copy function that suits the documents of byTodo.
+func outstanding(byTodo map[string]*assistantwire.RolePipeline, copyDoc func(*assistantwire.RolePipeline) *assistantwire.RolePipeline) map[string]*assistantwire.RolePipeline {
 	var out map[string]*assistantwire.RolePipeline
 	for id, p := range byTodo {
 		if p != nil && (p.Delivery != nil || needsStageHandoff(p) || NeedsReceiptWatch(p) || automaticNudgeNeedsProbe(p) || hasPendingRecovery(p) || PendingParallelStarts(p) || mayHandOver(p)) {
 			if out == nil {
 				out = map[string]*assistantwire.RolePipeline{}
 			}
-			out[id] = Clone(p)
+			out[id] = copyDoc(p)
 		}
 	}
 	return out

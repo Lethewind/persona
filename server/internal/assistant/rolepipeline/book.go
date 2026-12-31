@@ -19,7 +19,8 @@ type parallelStart struct {
 
 // Book is the manager's in-memory collaboration pipeline cache and parallel-dispatch start fence.
 type Book struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// byTodo holds only documents returned by Clone; copyCached depends on it.
 	byTodo   map[string]*assistantwire.RolePipeline
 	starting map[parallelStart]bool
 	// polling holds the pipeline/run keys whose periodic reconciliation is in flight, across ticks.
@@ -31,7 +32,7 @@ func (b *Book) Cached(todoID string) *assistantwire.RolePipeline {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if p := b.byTodo[todoID]; p != nil {
-		return Clone(p)
+		return copyCached(p)
 	}
 	return nil
 }
@@ -116,7 +117,7 @@ func (b *Book) CachedMany(ids []string) (map[string]*assistantwire.RolePipeline,
 			continue
 		}
 		if p := b.byTodo[id]; p != nil {
-			loaded[id] = Clone(p)
+			loaded[id] = copyCached(p)
 		} else {
 			missing = append(missing, id)
 		}
@@ -140,7 +141,7 @@ func (b *Book) StartingFor(todoID string) bool {
 func (b *Book) Outstanding() map[string]*assistantwire.RolePipeline {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return Outstanding(b.byTodo)
+	return outstanding(b.byTodo, copyCached)
 }
 
 // PersonalTurnIDs lists cached pipelines with a live personal Agent turn.
