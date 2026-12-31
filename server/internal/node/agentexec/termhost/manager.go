@@ -141,7 +141,11 @@ func (m *Manager) control(ctx context.Context, id string, ctlr host.Controller, 
 		if emitter.replay > replayLimit {
 			// A resize to the same size: herdr sends a whole frame, the programs see no change (no SIGWINCH).
 			if c := s.Driver(); c != nil {
-				if gate.requestRefresh(func() { _ = c.Resize(f.Width, f.Height) }) {
+				refresh := func() { _ = c.Resize(f.Width, f.Height) }
+				if r, ok := c.(host.Redrawer); ok { // at the size it has: f can be from before a resize
+					refresh = func() { _ = r.Redraw() }
+				}
+				if gate.requestRefresh(refresh) {
 					emitter.replay = 0
 				}
 			}
