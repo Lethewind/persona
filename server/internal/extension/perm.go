@@ -221,6 +221,9 @@ func digestWithWebBundles(m *Manifest, pages []webBundleCapability) string {
 		// Uploads: the files each page takes from the user (contributes.ui[].upload, #29546) are agreed to like a
 		// permission (nil when no page takes any, so every other digest stays byte-identical).
 		Uploads []string `json:"uploads,omitempty"`
+		// ConversationPanels: the side panels told which conversation is shown (contributes.ui[].conversation) are
+		// agreed to like a permission (nil when there are none, so every other digest stays byte-identical).
+		ConversationPanels []string `json:"conversation_panels,omitempty"`
 		// LarkTokenKinds: supplying the access tokens of the user's Feishu / Lark apps (contributes.lark_token_providers)
 		// is agreed to like a permission (nil for any other extension, so every other digest stays byte-identical).
 		LarkTokenKinds []string `json:"lark_token_kinds,omitempty"`
@@ -232,7 +235,7 @@ func digestWithWebBundles(m *Manifest, pages []webBundleCapability) string {
 		// surface alone never grants these.
 		QuickActions []quickActionConsent `json:"quick_actions,omitempty"`
 	}{m.Runtime != nil, m.Permissions.normalized(), m.Topics(), m.Surfaces(), m.NodeProgram().consent(), m.ToolsConsent(), sendsAsUserIDs(m), outboundSenderIDs(m),
-		sortedSchemes(m), sortedRepositoryHosts(m), sortedWebShellIDs(m), agentSkillIDs(m), mcpToolConsent(m), scheduleIDs(m), pages, uploadConsent(m),
+		sortedSchemes(m), sortedRepositoryHosts(m), sortedWebShellIDs(m), agentSkillIDs(m), mcpToolConsent(m), scheduleIDs(m), pages, uploadConsent(m), conversationPanels(m),
 		m.LarkTokenKinds(), m.DeploymentVerifierScopes(), quickActionConsents(m)})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
@@ -861,6 +864,9 @@ func explainWith(l i18n.Lang, m *Manifest, config json.RawMessage, ts Translatio
 	if shells := m.WebShells(); len(shells) > 0 {
 		out = append(out, webShellsLine(l, permissionText(l, "web_shells_title"), shells))
 	}
+	if len(conversationPanels(m)) > 0 {
+		out = append(out, conversationLine(l))
+	}
 	if ups := uploadItems(m, nil); len(ups) > 0 {
 		out = append(out, uploadsLine(l, permissionText(l, "uploads_title"), ups))
 	}
@@ -1065,6 +1071,9 @@ func addedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage, ts Transla
 	if shells := newWebShells(old, m); len(shells) > 0 {
 		out = append(out, webShellsLine(l, permissionText(l, "web_shells_more_title"), shells))
 	}
+	if len(conversationPanels(m)) > 0 && len(conversationPanels(old)) == 0 {
+		out = append(out, conversationLine(l))
+	}
 	if ups := uploadItems(m, old); len(ups) > 0 {
 		out = append(out, uploadsLine(l, permissionText(l, "uploads_more_title"), ups))
 	}
@@ -1255,6 +1264,23 @@ func configuredLines(l i18n.Lang, m *Manifest, cs []ConfiguredNetwork, config js
 			Detail: permissionText(l, key, args)})
 	}
 	return out
+}
+
+// conversationPanels are the ids of m's side panels that are told which conversation is shown (UIItem.Conversation),
+// sorted.
+func conversationPanels(m *Manifest) []string {
+	var out []string
+	for _, u := range m.UIs() {
+		if u.Conversation {
+			out = append(out, u.ID)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func conversationLine(l i18n.Lang) PermissionLine {
+	return PermissionLine{Key: "conversation_panel", Title: permissionText(l, "conversation_panel_title"), Detail: permissionText(l, "conversation_panel_detail")}
 }
 
 // uploadConsent is what the digest holds of the files m's pages take: each page's id, extensions, size limit and file

@@ -27,7 +27,8 @@ func TestExtensionSidePanel(t *testing.T) {
 	if !strings.Contains(string(raw), card) {
 		t.Fatal("uiPackage changed: no card to turn into a side panel")
 	}
-	raw = []byte(strings.Replace(string(raw), card, `{"id": "card", "title": "边栏", "placement": "side_panel"}`, 1))
+	raw = []byte(strings.NewReplacer(card, `{"id": "card", "title": "边栏", "placement": "side_panel", "icon": "doc", "conversation": true}`,
+		`"agents.attention"`, `"agents.read"`).Replace(string(raw)))
 	if err := os.WriteFile(file, raw, 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +47,8 @@ func TestExtensionSidePanel(t *testing.T) {
 	})
 	_, listed := call(t, mux, "GET", "/api/v1/extensions/-/ui?placement=side_panel&platform=web", master, "")
 	places, _ := listed["ui"].([]any)
-	if len(places) != 1 || !strings.Contains(fmt.Sprint(places), "placement:side_panel") || !strings.Contains(fmt.Sprint(places), "size:full") {
+	if len(places) != 1 || !strings.Contains(fmt.Sprint(places), "placement:side_panel") || !strings.Contains(fmt.Sprint(places), "size:full") ||
+		!strings.Contains(fmt.Sprint(places), "conversations:[agent]") || !strings.Contains(fmt.Sprint(places), "icon:doc") {
 		t.Fatalf("side panel places: %v", listed)
 	}
 	_, all := call(t, mux, "GET", "/api/v1/extensions/-/ui?platform=web", master, "")
@@ -61,6 +63,13 @@ func TestExtensionSidePanel(t *testing.T) {
 	code, acted := call(t, mux, "POST", "/api/v1/extensions/example-ui/-/ui/card", master, `{"action":"where","state":"book=1",`+ctx+`}`)
 	if code != 200 || acted["toast"] != "card/web book=1" {
 		t.Fatalf("action: %d %v", code, acted)
+	}
+	// it is told the conversation it is beside, of the kinds it may read only
+	for kind, told := range map[string]string{"agent": `{"kind":"agent","id":"s1","machine_id":"m1"}`, "assistant": "null"} {
+		beside := `{"action":"beside","context":{"platform":"web","ui_version":18,"conversation":{"kind":"` + kind + `","id":"s1","machine_id":"m1"}}}`
+		if code, acted := call(t, mux, "POST", "/api/v1/extensions/example-ui/-/ui/card", master, beside); code != 200 || acted["toast"] != told {
+			t.Fatalf("beside %s: %d %v", kind, code, acted)
+		}
 	}
 	// the side panel pushes a page of its own
 	if code, pushed := call(t, mux, "POST", "/api/v1/extensions/example-ui/-/ui/card", master, `{"action":"push-card",`+ctx+`}`); code != 200 {

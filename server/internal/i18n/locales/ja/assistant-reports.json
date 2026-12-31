@@ -235,6 +235,7 @@
   "finding_drop_for_supervisor": "タスクの監督役向けに記録しました。ワーカーには送っていません",
   "execution_owner_required": "task_decided では実行権限を付与できません。オーナー本人に決定カードで実行を承認するか、書き込み可能な引き継ぎ計画のカードで「開始」を押すよう依頼してください。拒否する場合は、権限を付与しない選択肢をそのまま指定してください。",
   "finding_drop_owner_required": "この経路では選択を確認できません。Persona で決定を開いて選択してください。カードは引き続き回答できます。",
+  "finding_drop_text_cannot_drop": "調査結果を破棄するには、対象範囲を確認のうえカード上の選択肢ボタンを押してください。自由記述の回答では破棄を許可できません。",
   "finding_drop_option": "選択肢 {n}（{label}）で破棄する調査結果：{ids}",
   "finding_drop_to_supervisor": "オーナーが調査結果 {finding} の破棄判断 {decision} に回答しました：{option}。監督役向けに記録し、ワーカーには送っていません。task_review の verdict=findings で処理を記録してください。",
   "finding_keep_to_supervisor": "オーナーは調査結果 {finding} に関するカードで破棄以外の選択肢「{option}」を選びました。決定 {decision} は破棄を許可するものではなく、owner_drop_decision_id として使用できません。監督役向けに記録し、ワーカーには送っていません。task_review verdict=findings で処理を記録してください。",

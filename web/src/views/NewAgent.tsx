@@ -1159,7 +1159,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
     setCwdAuto(mid, "home");
   }, [open, mid, workspace, pickedMachine?.home]);
   useEffect(() => {
-    if (!open || !mid || workspace || drivesView) return;
+    if (!open || !mid || cwdFor !== mid || workspace || drivesView) return;
     const controller = new AbortController();
     const read = (path: string) => api<Dirs>(`/machines/${enc(mid)}/dirs?path=${enc(path)}`, { signal: controller.signal });
     setLoadingDirs(true);
@@ -1202,7 +1202,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
         setDirsSettledFor(mid);
       });
     return () => controller.abort();
-  }, [open, mid, listing, nearPath, nearPrefix, workspace, manager, credential, drivesView]);
+  }, [open, mid, cwdFor, listing, nearPath, nearPrefix, workspace, manager, credential, drivesView]);
   useEffect(() => { if (!desktopStart) setNaming(false); }, [desktopStart]);
   const recentFolders = useMemo(() => orderRecentFolders(dirs?.recent), [dirs?.recent]);
   const showRecent = !drivesView && folderView === "recent" && recentFolders.length > 0;

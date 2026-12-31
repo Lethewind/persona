@@ -756,11 +756,14 @@ type Funnel struct {
 }
 
 // Store is the state in a directory.
+var nextStoreInstanceSeq atomic.Uint64
+
 type Store struct {
-	Dir string
-	mu  sync.Mutex
-	S   *State
-	Now func() time.Time
+	Dir        string
+	instanceID string
+	mu         sync.Mutex
+	S          *State
+	Now        func() time.Time
 	// NoEvents: a dry run's copy of the store; AppendEvents writes nothing.
 	NoEvents bool
 
@@ -1034,7 +1037,13 @@ func OpenWithOptions(dir string, opts OpenOptions) (*Store, error) {
 		return nil, err
 	}
 	cleanupOrphanTemps(dir)
-	st := &Store{Dir: dir, Now: time.Now, openOpts: opts, privacyExplicit: maps.Clone(opts.PrivacyExplicit)}
+	st := &Store{
+		Dir:             dir,
+		instanceID:      fmt.Sprintf("%d-%d-%d", os.Getpid(), time.Now().UnixNano(), nextStoreInstanceSeq.Add(1)),
+		Now:             time.Now,
+		openOpts:        opts,
+		privacyExplicit: maps.Clone(opts.PrivacyExplicit),
+	}
 	if err := st.loadStateLocked(); err != nil {
 		return nil, err
 	}

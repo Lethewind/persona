@@ -48,6 +48,9 @@ func serveUIExtensionForTest() {
 			return map[string]any{"toast": fmt.Sprint(c.ConversationPresentations), "conversation": json.RawMessage(c.State)}, nil
 		case method == "action" && p.Action == "navigate":
 			return json.RawMessage(c.State), nil
+		case method == "action" && p.Action == "beside":
+			beside, _ := json.Marshal(c.Conversation)
+			return map[string]any{"toast": string(beside)}, nil
 		case method == "action" && p.Action == "where":
 			return map[string]any{"toast": fmt.Sprintf("%s/%s %s", c.Contribution, c.Platform, c.State)}, nil
 		case method == "action" && p.Action == "import":

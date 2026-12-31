@@ -330,10 +330,23 @@ func ownerFindingDropRequested(ctx context.Context) bool {
 	return allowed
 }
 
-var errFindingDropOwnerRequired = i18n.ErrEnglish("assistant-reports.finding_drop_owner_required")
+var (
+	errFindingDropOwnerRequired  = i18n.ErrEnglish("assistant-reports.finding_drop_owner_required")
+	errFindingDropTextCannotDrop = i18n.ErrEnglish("assistant-reports.finding_drop_text_cannot_drop")
+)
 
-// settleFindingDrop answers a current finding card under its action lock. Verify the entry point before touching the dismissal, the ledger or the card. Keep and other answers are also reserved for a verified owner.
-func (s *Service) settleFindingDrop(ctx context.Context, t Todo, a *acceptance.Ask, choice, leadsTo string) (acceptResult, error) {
+func findingDropTextMatchesDropOption(a *acceptance.Ask, text string) bool {
+	answer := taskapp.OptionAnswerText(text)
+	if answer == "" {
+		return false
+	}
+	return slices.ContainsFunc(a.Options, func(o DecisionOption) bool {
+		return len(o.DropsFindings) > 0 && strings.EqualFold(answer, taskapp.OptionAnswerText(o.Label))
+	})
+}
+
+// settleFindingDrop answers a current finding card under its action lock. Verify the entry point before touching the dismissal, the ledger or the card. Keep and other answers are also reserved for a verified owner. When freeText is true on a structured finding-drop card, the owner's custom reply is recorded for the supervisor and never authorizes dropping findings.
+func (s *Service) settleFindingDrop(ctx context.Context, t Todo, a *acceptance.Ask, choice, leadsTo string, freeText bool) (acceptResult, error) {
 	if !ownerFindingDropRequested(ctx) || a.ByDefault {
 		return acceptResult{}, errFindingDropOwnerRequired
 	}
@@ -343,11 +356,13 @@ func (s *Service) settleFindingDrop(ctx context.Context, t Todo, a *acceptance.A
 		if err := validateFindingDropOptions(t, a.Options, a.AskedAt); err != nil {
 			return acceptResult{}, err
 		}
-		index := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == choice })
-		if index < 0 {
-			return acceptResult{}, errDecisionOption
+		if !freeText {
+			index := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == choice })
+			if index < 0 {
+				return acceptResult{}, errDecisionOption
+			}
+			drops = a.Options[index].DropsFindings
 		}
-		drops = a.Options[index].DropsFindings
 	}
 	completeDismissal, err := s.dismissals.Answering(ctx, t.ID, currentDecisionReview(t))
 	if err != nil {
@@ -490,7 +505,7 @@ func (s *Service) chooseOptionLocked(ctx context.Context, id, asked, label strin
 		if i < 0 {
 			return acceptResult{}, errDecisionOption
 		}
-		return s.settleFindingDrop(ctx, t, a, label, fullOptionLeadsTo(a, i))
+		return s.settleFindingDrop(ctx, t, a, label, fullOptionLeadsTo(a, i), false)
 	}
 	settlement, relay := ctx.Value(supervisorDecisionSettlementKey{}).(supervisorSettle)
 	switch {
@@ -657,19 +672,22 @@ func (s *Service) answerDecisionTextLocked(ctx context.Context, st todoStore, t 
 	if manualTerminalAnswer(a, text, t.Agents) {
 		return assistantwire.FeedItem{}, acceptResult{}, i18n.Err("assistant-reports.manual_terminal_resume")
 	}
-	if hasFindingDropOption(a.Options) {
-		return assistantwire.FeedItem{}, acceptResult{}, errFindingDropOwnerRequired
-	}
 	if a.IsFindingDrop() {
+		if !ownerFindingDropRequested(ctx) || a.ByDefault {
+			return assistantwire.FeedItem{}, acceptResult{}, errFindingDropOwnerRequired
+		}
 		if len(storedImgs) > 0 {
 			return assistantwire.FeedItem{}, acceptResult{}, errDecisionOption
+		}
+		if hasFindingDropOption(a.Options) && findingDropTextMatchesDropOption(a, text) {
+			return assistantwire.FeedItem{}, acceptResult{}, errFindingDropTextCannotDrop
 		}
 		choice := decisionText(text)
 		leadsTo := ""
 		if option := slices.IndexFunc(a.Options, func(option DecisionOption) bool { return option.Label == choice }); option >= 0 {
 			leadsTo = fullOptionLeadsTo(a, option)
 		}
-		result, err := s.settleFindingDrop(ctx, t, a, choice, leadsTo)
+		result, err := s.settleFindingDrop(ctx, t, a, choice, leadsTo, true)
 		return assistantwire.FeedItem{}, result, err
 	}
 	completeDismissal, err := s.dismissals.Answering(ctx, t.ID, currentDecisionReview(t))

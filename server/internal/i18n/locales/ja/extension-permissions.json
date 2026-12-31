@@ -152,6 +152,8 @@
   "slot_widget": "ホーム画面ウィジェットとウォッチのコンプリケーション（アプリ外）",
   "slot_side_panel": "Web 版のどのページの横にも開ける右側パネル（ページを移動しても開いたまま）",
   "slot_meetings_section": "会議ページのセクション",
+  "conversation_panel_title": "開いている会話を知る",
+  "conversation_panel_detail": "会話の横でパネルを開いている間、どの会話かが伝わります。もともと読み取れる会話のヘッダーにだけ表示されます。",
   "uploads_title": "選択したファイルを受け取る",
   "uploads_more_title": "選択したファイルをさらに受け取る",
   "uploads_item": "{page}：{types}、1 ファイル {size} まで",

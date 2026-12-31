@@ -98,7 +98,8 @@ export function DecisionReply({
   const ime = useComposition();
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const canAttachImages = useStore((s) => hubHas(s.features, DECISION_REPLY_IMAGES_FEATURE));
+  const hasFindingDrop = Boolean(ask.options?.some((o) => o.drops_findings?.length));
+  const canAttachImages = useStore((s) => hubHas(s.features, DECISION_REPLY_IMAGES_FEATURE)) && !hasFindingDrop;
   const phone = useMedia(PHONE);
   const publicPlacements = usePublicUIPlacements();
   const taskTrayPlacements = useMemo(() => projectConversationTaskTray(publicPlacements, phone ? "compact" : "regular"), [publicPlacements, phone]);
@@ -528,6 +529,11 @@ export function DecisionReply({
       <p role="status" className={busy ? "mt-1 text-label text-ink-2" : "sr-only"}>
         {busy ? t("assistant-decisionrow.reply_sending") : ""}
       </p>
+      {hasFindingDrop && !error && (
+        <p data-finding-drop-reply-note className="mt-1 text-label text-ink-2">
+          {t("assistant-decisionrow.finding_drop_reply_note")}
+        </p>
+      )}
       {error && <p role="alert" className="mt-1 text-label text-red [overflow-wrap:anywhere]">{error}</p>}
     </form>
   );

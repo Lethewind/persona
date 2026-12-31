@@ -91,6 +91,26 @@ describe("NewAgent directory requests", () => {
     await act(async () => pending.at(-1)!.answer(dirs("current-folder")));
     expect(spinner()).toBeNull();
   });
+
+  it("does not request the previous machine's saved folder on the newly selected machine", async () => {
+    localStorage.setItem("new.machine", "first");
+    localStorage.setItem("new.cwd.first", "/Users/dev/Chats");
+    localStorage.setItem("new.cwd.second", "/srv/work");
+    pending = [];
+    act(() => root.render(<NewAgent open onClose={() => {}} key="cross-machine-dirs" />));
+    await flush();
+
+    const firstRequests = pending.filter((p) => p.path.includes("/machines/first/dirs?"));
+    expect(firstRequests.length).toBeGreaterThan(0);
+    expect(firstRequests.map((p) => new URL(p.path, "http://hub.invalid").searchParams.get("path"))).toEqual(["/Users/dev/Chats"]);
+
+    clickMachine("Second computer");
+    await flush();
+
+    const secondRequests = pending.filter((p) => p.path.includes("/machines/second/dirs?"));
+    expect(secondRequests.length).toBeGreaterThan(0);
+    expect(secondRequests.map((p) => new URL(p.path, "http://hub.invalid").searchParams.get("path"))).toEqual(["/srv/work"]);
+  });
 });
 
 describe("NewAgent with no computer", () => {

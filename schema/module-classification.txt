@@ -1399,6 +1399,7 @@ apple apple/Persona/Views/Mail mail
 apple apple/Packages/BeautifulUI appearance-styles
 apple apple/Packages/PersonaAgentSwitch core
 apple apple/Packages/PersonaAppCore core
+apple apple/Packages/PersonaAssistant core
 apple apple/Packages/PersonaChat core
 apple apple/Packages/PersonaClientInfo core
 apple apple/Packages/PersonaCore core

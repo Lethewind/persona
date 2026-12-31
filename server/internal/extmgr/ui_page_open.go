@@ -41,6 +41,7 @@ func uiRequestFromParams(p extension.UIParams) uiRequest {
 	if p.Item != nil {
 		in.Context.Item = p.Item.ID
 	}
+	in.Context.Conversation = p.Conversation
 	if p.Machine != nil {
 		in.Context.Machine = p.Machine.ID
 	}
@@ -96,7 +97,7 @@ func (h *Manager) pageOpen(ctx context.Context, who extwire.UIPrincipal, req wir
 		ps.mu.Lock()
 		s.manifest = p.Manifest
 		s.item = item
-		s.unsupported = sanitizeUnsupported(in.Context.Unsupported)
+		s.unsupported = extension.KnownComponents(in.Context.Unsupported)
 		s.components = components
 		ps.mu.Unlock()
 		native, err := h.pageMount(ctx, s)

@@ -76,6 +76,9 @@ packages:
   # Only the iOS and Vision apps compile the chat composer host (#49348).
   PersonaChat:
     path: Packages/PersonaChat
+  # First-message completion decisions for the iOS and Vision apps and the iOS integration tests (#49349).
+  PersonaAssistant:
+    path: Packages/PersonaAssistant
   # The shared Rust core: the iOS app and its tests only. No Shared/ source imports it, so watch, widgets, Vision and
   # Persona Link never link the XCFramework.
   PersonaCore:
@@ -168,6 +171,7 @@ targets:
       - package: PersonaAppCore
       - package: PersonaSettings
       - package: PersonaChat
+      - package: PersonaAssistant
       # The watch app and the share extension are in watch-and-share.yml, which a development build can leave out.
       - target: PersonaWidgets
       - target: PersonaNotify
@@ -370,6 +374,7 @@ targets:
       - package: PersonaAppCore
       - package: PersonaSettings
       - package: PersonaChat
+      - package: PersonaAssistant
       - target: PersonaVisionShare
       - target: PersonaVisionNotify
       - target: PersonaVisionWidgets
@@ -818,6 +823,7 @@ targets:
         product: PersonaExtensionWire
       - package: PersonaClientInfo
       - package: PersonaAppCore
+      - package: PersonaAssistant
       - package: PersonaModuleAPI
       - package: PersonaNavigationSchedules
       - package: PersonaIntegrations

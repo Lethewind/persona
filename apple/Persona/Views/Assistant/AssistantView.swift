@@ -1,4 +1,5 @@
 import BeautifulUI
+import PersonaAssistant
 #if os(iOS)
 import PersonaModuleAPI
 import PersonaWire

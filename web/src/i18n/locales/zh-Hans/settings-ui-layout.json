@@ -477,6 +477,8 @@
   "item_header_direction_handoff": "新建方向对话",
   "item_header_direction_handoff_desc": "将当前方向交接到全新的对话中，自动延续摘要与进行中的任务。",
   "item_header_rewind": "回退…",
+  "item_header_extension_panels": "扩展面板",
+  "item_header_extension_panels_desc": "在会话旁打开已安装扩展的面板，例如这个会话做出的文件",
   "item_header_rewind_desc": "选任意一轮（不论由谁触发），回到它之前。",
   "item_header_export": "导出对话",
   "item_header_export_desc": "将完整会话导出为 Markdown 文档。",

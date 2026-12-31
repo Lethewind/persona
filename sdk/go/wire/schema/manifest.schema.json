@@ -1615,7 +1615,7 @@
           "description": "Full pages only. Another declarative full page in this extension to open when this page is unsupported."
         },
         "hosts": {"type": "array", "items": {"$ref": "#/$defs/Host"}, "description": "launcher_section only."},
-        "icon": {"$ref": "view.schema.json#/$defs/NavIcon", "description": "nav_page only."},
+        "icon": {"$ref": "view.schema.json#/$defs/NavIcon", "description": "A nav_page, or a side_panel opened from a conversation (conversation)."},
         "icon_color": {"$ref": "view.schema.json#/$defs/Color", "description": "nav_page only: the icon's named color in the sidebar, the same colors as a row's icon_color, drawn only while the owner chose Colored sidebar icons (#10822); without it the icon stays the sidebar's neutral ink."},
         "opens": {"type": "string", "description": "overview_card, capsule_card and widget only: a nav_page or extension_page of the same extension."},
         "connector": {"type": "string", "description": "inbox_item only: one of the extension's own connectors."},
@@ -1623,7 +1623,8 @@
         "refresh_minutes": {"type": "integer", "minimum": 15, "maximum": 1440, "description": "widget only: how often the widget is drawn again on its own (30 when not said)."},
         "group": {"$ref": "#/$defs/UIGroup", "description": "nav_page only: the sidebar group the page goes in unless the user put it elsewhere (#9071). Title translated in l10n's groups."},
         "web_bundle": {"$ref": "#/$defs/WebBundle", "description": "An optional custom Web page for a full-page placement. A static-only page needs no RPC runtime."},
-        "upload": {"$ref": "#/$defs/UIUpload", "description": "Full pages and side panels only: the files a button of this page (action.upload) may take from the user."}
+        "upload": {"$ref": "#/$defs/UIUpload", "description": "Full pages and side panels only: the files a button of this page (action.upload) may take from the user."},
+        "conversation": {"type": "boolean", "description": "Experimental. side_panel only: the app offers the panel in a conversation's header and tells it which conversation is shown (UIParams.conversation). Needs assistant.read for Persona conversations, agents.read for Agent sessions."}
       },
       "required": ["id", "title", "placement"],
       "anyOf": [

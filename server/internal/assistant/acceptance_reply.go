@@ -563,7 +563,7 @@ func (s *Service) applyAcceptanceLocked(ctx context.Context, id, card string, as
 		if option := slices.IndexFunc(a.Options, func(o DecisionOption) bool { return o.Label == a.Recommend }); option >= 0 {
 			leadsTo = fullOptionLeadsTo(&a, option)
 		}
-		return s.settleFindingDrop(ctx, t, &a, a.Recommend, leadsTo)
+		return s.settleFindingDrop(ctx, t, &a, a.Recommend, leadsTo, false)
 	}
 	if a.PassPending(taskFacts(t)) {
 		// The accepted ask already records the owner's approval. Recovery may

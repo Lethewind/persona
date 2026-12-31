@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Code that moved out of the Apple host into a Swift package does not flow back (#7891, #7895, #49263, #49264, #50042, #49348).
+"""Code that moved out of the Apple host into a Swift package does not flow back (#7891, #7895, #49263, #49264, #50042, #49348, #49349).
 
 Each group of files that moves adds its names here: the file may not reappear in its original directory,
 and no Swift file in the app or extensions may define the moved types again.
@@ -24,6 +24,12 @@ MOVED = {
         ["CoalescedRefresh.swift", "HintWindow.swift"],
         [],
         ["CoalescedRefresh", "HintWindow"],
+    ),
+    ("PersonaAssistant", "PersonaAssistant"): (
+        "Persona/Views/Assistant",
+        ["AssistantStartDecision.swift"],
+        [],
+        ["AssistantStartDecision"],
     ),
     ("PersonaChat", "PersonaChat"): (
         "Persona/Views/Chat",
@@ -126,6 +132,25 @@ class MovedCodeStaysMoved(unittest.TestCase):
         host = blank((APPLE / 'Persona/Views/Chat/ChatComposerHost.swift').read_text())
         self.assertRegex(host, r'(?m)^\s*import\s+PersonaChat\s*$')
         self.assertIn('ComposerBannerCoordinator.advisory', host)
+
+    def test_assistant_decisions_need_only_foundation(self):
+        package = APPLE / 'Packages/PersonaAssistant'
+        self.assertNotRegex(blank((package / 'Package.swift').read_text()), r'\.package\s*\(')
+        for source in (package / 'Sources').rglob('*.swift'):
+            code = blank(source.read_text())
+            imports = set(re.findall(r'\bimport\s+(\w+)', code))
+            self.assertFalse(imports - {'Foundation', 'Swift'}, f'{source.name} imports {imports}')
+            self.assertNotRegex(code, r'\b(?:AppModel|PendingStart|Haptics)\b')
+
+    def test_assistant_callers_import_the_owner_directly(self):
+        for f in swift_files():
+            text = f.read_text(encoding='utf-8')
+            if 'PersonaAssistant' not in text and 'AssistantStartDecision' not in text:
+                continue
+            code = blank(text)
+            self.assertNotRegex(code, r'@_exported\s+import\s+PersonaAssistant\b', str(f))
+            if re.search(r'\bAssistantStartDecision\b', code):
+                self.assertRegex(code, r'(?m)^import PersonaAssistant$', str(f))
 
     def test_types_are_not_defined_again(self):
         owners = {t: target for (_, target), (_, _, _, types) in MOVED.items() for t in types}

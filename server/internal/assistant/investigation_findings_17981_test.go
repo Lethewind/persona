@@ -1117,3 +1117,133 @@ func TestStructuredFindingDropRejectsMixedCard(t *testing.T) {
 		})
 	}
 }
+
+func postRouteFindingDrop(s *Service, todo Todo, a *acceptance.Ask, text string, owner bool) *httptest.ResponseRecorder {
+	body, _ := json.Marshal(map[string]string{
+		"todo_id":  todo.ID,
+		"asked_at": a.AskedAt.UTC().Format(timeKeyLayout),
+		"text":     text,
+	})
+	r := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/conversations/"+url.PathEscape(todo.Origin)+"/route", strings.NewReader(string(body)))
+	if owner {
+		ownerAppHeaders(r)
+	} else {
+		r.Header.Set(RoleHeader, roleFull)
+	}
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, r)
+	return rec
+}
+
+func TestStructuredFindingDropCustomReplyForSupervisor(t *testing.T) {
+	const customReply = "先只修第 1 项配置，其余暂不改文档"
+
+	for _, tc := range []struct {
+		name   string
+		submit func(*Service, Todo, *acceptance.Ask, string, bool) *httptest.ResponseRecorder
+	}{
+		{
+			name: "ask_route",
+			submit: func(s *Service, todo Todo, a *acceptance.Ask, text string, owner bool) *httptest.ResponseRecorder {
+				body, _ := json.Marshal(map[string]string{"text": text})
+				return postAskFindingDrop(s, todo, a, string(body), owner)
+			},
+		},
+		{
+			name:   "conversation_route",
+			submit: postRouteFindingDrop,
+		},
+	} {
+		t.Run(tc.name+"/verified_custom_reply_recorded_for_supervisor", func(t *testing.T) {
+			s, f, todo := findingTaskWithHub(t, todoTestDB(t))
+			s.supervise.mu.Lock()
+			s.supervise.stopped = true
+			s.supervise.mu.Unlock()
+			opts := findingDropReview([]string{investigateLogs.ID})["options"].([]DecisionOption)
+			report, a := seedFindingDropAsk(t, s, todo, "保留", opts)
+			before := len(sentToAgent(f))
+
+			rec := tc.submit(s, todo, a, customReply, true)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("custom reply = %d %s", rec.Code, rec.Body.String())
+			}
+			var body map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body["delivered"] != "none" {
+				t.Fatalf("expected delivered=none, got %s", rec.Body.String())
+			}
+			if len(sentToAgent(f)) != before {
+				t.Fatalf("custom reply reached the worker: %d sends", len(sentToAgent(f))-before)
+			}
+			rows := issueDecisionRows(t, s, todo.ID)
+			if len(rows) != 1 {
+				t.Fatalf("decisions = %+v", rows)
+			}
+			row := rows[0]
+			if row.Source != db.DecisionManual || row.Choice != customReply || len(row.DropsFindings) != 0 || row.SourceMessage != "" {
+				t.Fatalf("unexpected non-drop custom decision = %+v", row)
+			}
+			if taskapp.OwnerFindingDrop(row, row.ID, investigateLogs.ID, report.ReportedAt) {
+				t.Fatalf("custom text unexpectedly satisfied OwnerFindingDrop: %+v", row)
+			}
+			if _, err := confirmTestFindings(s, todo.ID, report.Version, findingDisposition{ID: investigateLogs.ID, Drop: row.ID}); err == nil {
+				t.Fatal("custom text decision unlocked finding drop")
+			}
+			if got := askOf(s, todo.ID); got == nil || got.AcceptedAt.IsZero() || got.TextDelivery != acceptance.TextRecorded {
+				t.Fatalf("card was not settled for supervisor follow-up: %+v", got)
+			}
+			waitFor(t, "the non-drop custom reply supervisor handoff", func() bool {
+				s.supervise.mu.Lock()
+				defer s.supervise.mu.Unlock()
+				for _, g := range s.supervise.pending {
+					if g.Todo == todo.ID && g.Kind == sigIdle && g.Handoff && strings.Contains(g.Detail, row.ID) && strings.Contains(g.Detail, customReply) {
+						return true
+					}
+				}
+				for _, list := range s.supervise.queued {
+					if slices.ContainsFunc(list, func(g superviseSignal) bool {
+						return g.Todo == todo.ID && g.Kind == sigIdle && g.Handoff && strings.Contains(g.Detail, row.ID) && strings.Contains(g.Detail, customReply)
+					}) {
+						return true
+					}
+				}
+				return false
+			})
+		})
+
+		t.Run(tc.name+"/rejects_unverified_caller", func(t *testing.T) {
+			s, _, todo := findingTaskWithHub(t, todoTestDB(t))
+			opts := findingDropReview([]string{investigateLogs.ID})["options"].([]DecisionOption)
+			_, a := seedFindingDropAsk(t, s, todo, "保留", opts)
+
+			rec := tc.submit(s, todo, a, customReply, false)
+			if rec.Code < 400 {
+				t.Fatalf("unverified custom reply = %d %s", rec.Code, rec.Body.String())
+			}
+			if !strings.Contains(rec.Body.String(), i18n.T(i18n.En, "assistant-reports.finding_drop_owner_required")) {
+				t.Fatalf("expected finding_drop_owner_required, got %d %s", rec.Code, rec.Body.String())
+			}
+			assertFindingDropStillPending(t, s, todo)
+		})
+
+		t.Run(tc.name+"/rejects_drop_option_text", func(t *testing.T) {
+			s, _, todo := findingTaskWithHub(t, todoTestDB(t))
+			opts := findingDropReview([]string{investigateLogs.ID})["options"].([]DecisionOption)
+			_, a := seedFindingDropAsk(t, s, todo, "保留", opts)
+
+			for _, text := range []string{"放弃", "「放弃」", "放弃。"} {
+				rec := tc.submit(s, todo, a, text, true)
+				wantCode := http.StatusBadRequest
+				if tc.name == "conversation_route" {
+					wantCode = http.StatusConflict
+				}
+				if rec.Code != wantCode {
+					t.Fatalf("drop label text %q = %d %s, want %d", text, rec.Code, rec.Body.String(), wantCode)
+				}
+				if !strings.Contains(rec.Body.String(), i18n.T(i18n.En, "assistant-reports.finding_drop_text_cannot_drop")) {
+					t.Fatalf("drop label text %q missing finding_drop_text_cannot_drop: %s", text, rec.Body.String())
+				}
+				assertFindingDropStillPending(t, s, todo)
+			}
+		})
+	}
+}

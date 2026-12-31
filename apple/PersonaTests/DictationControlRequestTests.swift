@@ -1,4 +1,5 @@
 import Foundation
+import PersonaAssistant
 import SwiftUI
 import Testing
 @testable import Persona
@@ -256,71 +257,28 @@ import Testing
         #expect(!bar.on)
     }
 
-    @Test func theNewestNewChatCompletionAdoptsNavigatesAndClearsAsBefore() {
+    @Test func dictatingANewChatProtectsItsPendingStartFromAnEarlierSend() throws {
+        let model = try Self.model()
+        defer { Self.close(model) }
+        let api = try #require(model.api)
+        let earlier = UUID(), generation = model.assistantNewChat
+
+        OpenPersonaDictationIntent.open(model)
         let op = UUID()
-        let decision = AssistantStartDecision(startGeneration: 4, currentGeneration: 4, pendingOp: op, op: op,
-                                              succeeded: true, space: nil, showsPage: true)
+        let pending = PendingStart(text: "Next message", imageCount: 0, op: op)
+        let current = model.assistantNewChat
+        let showsPage = model.showsPage(of: api)
+        let late = AssistantStartDecision(startGeneration: generation, currentGeneration: current,
+                                          pendingOp: pending.op, op: earlier, succeeded: true, space: nil, showsPage: showsPage)
+        #expect(late.began)
+        #expect(!late.open)
+        #expect(late.haptic == nil)
+        #expect(!late.clearPending)
 
-        #expect(decision.began)
-        #expect(decision.open)
-        #expect(decision.haptic == .success)
-        #expect(decision.clearPending)
-        #expect(decision.failure == .clear)
-    }
-
-    @Test func aCompletionOvertakenByNewerNewChatHasNoVisibleFeedback() {
-        let op = UUID()
-        let accepted = AssistantStartDecision(startGeneration: 4, currentGeneration: 5, pendingOp: op, op: op,
-                                              succeeded: true, space: nil, showsPage: true)
-        #expect(accepted.began)
-        #expect(!accepted.open)
-        #expect(accepted.haptic == nil)
-        #expect(accepted.clearPending)
-        #expect(accepted.failure == .none)
-
-        let failed = AssistantStartDecision(startGeneration: 4, currentGeneration: 5, pendingOp: op, op: op,
-                                            succeeded: false, space: nil, showsPage: true)
-        #expect(!failed.began)
-        #expect(!failed.open)
-        #expect(failed.haptic == nil)
-        #expect(failed.clearPending)
-        #expect(failed.failure == .none)
-    }
-
-    @Test func aLateCompletionNeverClearsANewerSendsBubble() {
-        let op = UUID(), newer = UUID()
-        for succeeded in [true, false] {
-            let decision = AssistantStartDecision(startGeneration: 4, currentGeneration: 4, pendingOp: newer, op: op,
-                                                  succeeded: succeeded, space: nil, showsPage: true)
-            #expect(!decision.clearPending)
-        }
-    }
-
-    @Test func noInterveningNewChatMatchesEveryOriginalCompletionOutcome() {
-        struct Case {
-            let succeeded: Bool, space: String?, showsPage: Bool, open: Bool
-            let haptic: AssistantStartDecision.Haptic, failure: AssistantStartDecision.FailureAction
-        }
-        let cases = [
-            Case(succeeded: true, space: nil, showsPage: true, open: true, haptic: .success, failure: .clear),
-            Case(succeeded: true, space: nil, showsPage: false, open: false, haptic: .success, failure: .clear),
-            Case(succeeded: true, space: Session.healthSpace, showsPage: true, open: true, haptic: .success, failure: .clear),
-            Case(succeeded: true, space: Session.healthSpace, showsPage: false, open: true, haptic: .success, failure: .clear),
-            Case(succeeded: false, space: nil, showsPage: true, open: false, haptic: .error, failure: .show),
-            Case(succeeded: false, space: nil, showsPage: false, open: false, haptic: .error, failure: .record),
-            Case(succeeded: false, space: Session.healthSpace, showsPage: true, open: false, haptic: .error, failure: .show),
-            Case(succeeded: false, space: Session.healthSpace, showsPage: false, open: false, haptic: .error, failure: .show),
-        ]
-        let op = UUID()
-        for c in cases {
-            let decision = AssistantStartDecision(startGeneration: 7, currentGeneration: 7, pendingOp: op, op: op,
-                                                  succeeded: c.succeeded, space: c.space, showsPage: c.showsPage)
-            #expect(decision.began == c.succeeded)
-            #expect(decision.open == c.open)
-            #expect(decision.haptic == c.haptic)
-            #expect(decision.clearPending)
-            #expect(decision.failure == c.failure)
-        }
+        let next = AssistantStartDecision(startGeneration: current, currentGeneration: current,
+                                          pendingOp: pending.op, op: op, succeeded: true, space: nil, showsPage: showsPage)
+        #expect(next.open)
+        #expect(next.clearPending)
     }
 
     private static func model(_ hub: FakeHub = FakeHub()) throws -> AppModel {

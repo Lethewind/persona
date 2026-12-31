@@ -121,7 +121,7 @@ export function NewAgentModel(props: NewAgentModelProps) {
     <>
       <ModelPill
         buttonRef={button}
-        current={onRetry ? { ...pill, model: undefined } : pill}
+        current={onRetry ? { ...pill, model: undefined } : { ...pill, speed: props.speed?.value }}
         loading={!onRetry && (pill.loading || !ready)}
         failed={Boolean(onRetry) || pill.failed && !quiet}
         open={Boolean(anchor)}

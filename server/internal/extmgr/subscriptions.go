@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr/sourcesubs"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -154,7 +155,7 @@ func (s subscriptionHost) Caller(ctx context.Context) (by subscriptions.Actor, d
 func (s subscriptionHost) ReadPage(w http.ResponseWriter, r *http.Request, v any) bool {
 	return readExtensionJSON(w, r, v)
 }
-func (s subscriptionHost) Unsupported(raw []string) []string { return sanitizeUnsupported(raw) }
+func (s subscriptionHost) Unsupported(raw []string) []string { return extension.KnownComponents(raw) }
 
 func (s subscriptionHost) Confirm(ctx context.Context, ix proto.Interaction, op approval.Operation) (approval.Outcome, error) {
 	return s.h.waitPrepared(ctx, ix, op)

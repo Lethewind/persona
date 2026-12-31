@@ -477,6 +477,8 @@
   "item_header_direction_handoff": "新しい方向チャット",
   "item_header_direction_handoff_desc": "要約と進行中のタスクを引き継ぎながら、現在の方向を新しい会話へ切り替えます。",
   "item_header_rewind": "巻き戻す…",
+  "item_header_extension_panels": "拡張機能のパネル",
+  "item_header_extension_panels_desc": "この会話で作られたファイルなど、インストール済み拡張機能のパネルを開きます",
   "item_header_rewind_desc": "誰が始めたターンでも選んで、その前まで戻ります。",
   "item_header_export": "会話を書き出し",
   "item_header_export_desc": "会話全体を Markdown として保存。",

@@ -3,6 +3,7 @@ import { api, CLIENT_PLATFORM } from "./api";
 import { extRoot } from "./extension-api";
 import { stampedHeaders } from "./manager-choice";
 import type { WebBundleTier } from "./extension-web-bundle";
+import type { UIConversationKind } from "./extension-wire";
 
 export type UITone = "neutral" | "positive" | "caution" | "danger";
 
@@ -34,6 +35,9 @@ export interface UIPlace {
   fallback_ui?: string;
   /** The files a button of the page (action.upload) may take from the user (docs/extensions/extensions.md "Files from the user"). */
   upload?: { accept: string[]; max_bytes: number; max_files?: number };
+  /** The kinds of conversation whose header offers this side panel (docs/extensions/extensions.md "Opened from a
+   *  conversation"); the hub leaves out those the extension may not read. */
+  conversations?: UIConversationKind[];
 }
 
 export interface UIBadge {

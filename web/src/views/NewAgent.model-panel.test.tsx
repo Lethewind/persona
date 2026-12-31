@@ -883,14 +883,20 @@ describe("Codex start speed", () => {
       await act(async () => vi.dynamicImportSettled());
       await flush();
       expect(speedButton("standard").getAttribute("aria-pressed")).toBe("true");
+      expect(pill().querySelector("[data-pill-speed]")).toBeNull();
       act(() => speedButton(speed).click());
       expect(speedButton(speed).getAttribute("aria-pressed")).toBe("true");
       if (!wide) {
         act(() => button("恢复推荐").click());
         expect(speedButton("standard").getAttribute("aria-pressed")).toBe("true");
+        expect(pill().querySelector("[data-pill-speed]")).toBeNull();
         act(() => speedButton(speed).click());
       }
       act(() => pill().click());
+      expect(pill().querySelector(`[data-pill-speed="${speed}"] svg`)).not.toBeNull();
+      const label = t(speed === "fast" ? "chat-sessiondialogs.speed_fast" : "ui-modelpanel.speed_ultrafast");
+      expect(pill().title).toContain(label);
+      expect(pill().getAttribute("aria-label")).toContain(label);
       await act(async () => { await vi.dynamicImportSettled(); }); for (let i = 0; i < 8; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); act(() => document.body.querySelector<HTMLButtonElement>('[data-panel-view="models"] [data-panel-view-toggle]')?.click()); // four-dimension picker: New Agent opens on model + effort; these checks are of the engine & channel view
       start();
       expect(launched[0]).toMatchObject({ launcher: "codex", serviceTier: tier });
@@ -958,6 +964,7 @@ describe("Codex start speed", () => {
     act(() => speedButton("ultrafast").click());
     act(() => row("model:codex\ngpt-5.5-mini").click());
     await flush();
+    expect(pill().querySelector("[data-pill-speed]")).toBeNull();
     start();
     expect(launched[0]).toMatchObject({ launcher: "codex", model: "gpt-5.5-mini" });
     expect(launched[0].serviceTier).toBeUndefined();

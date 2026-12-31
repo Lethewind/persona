@@ -1621,6 +1621,9 @@ func (s *Service) taskRoutes() {
 			writeTypedNothing(w, http.StatusForbidden, "", errors.New("read-only role cannot send"))
 			return
 		}
+		if ownerFindingDropRequest(r) {
+			r = r.WithContext(withOwnerFindingDrop(r.Context()))
+		}
 		taskapp.RouteConversation(w, r, s.startEventWrite, s.routeVerificationFeedback, s.routeDecisionAnswer, s.routeToTask,
 			writeTypedNothing, func(err error, answer bool) {
 				keys := routeInDoubtKeys

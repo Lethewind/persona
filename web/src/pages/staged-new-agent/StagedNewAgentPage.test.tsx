@@ -705,6 +705,38 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
     await flush();
     expect(q('[data-testid="new-agent-machine-recommendation"]')).toBeNull();
   });
+
+  it("does not request the previous machine's saved folder on the newly selected machine", async () => {
+    const dirRequests: { machine: string; path: string }[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (creates(url, init)) posts.push(url);
+      if (url.includes("/model-config/purposes/")) return json({ error: "not found" }, 404);
+      if (url.includes("/launchers/") && url.includes("/models")) return json({ agent: "claude", models: [] });
+      if (url.includes("/launchers")) return json({ launchers });
+      const match = /\/machines\/([^/]+)\/dirs\?/.exec(url);
+      if (match) {
+        const parsed = new URL(url, "http://hub.invalid");
+        const p = parsed.searchParams.get("path") ?? "";
+        dirRequests.push({ machine: match[1], path: p });
+        if (match[1] === "server" && p.startsWith("/Users/")) {
+          return json({ error: "open " + p + ": no such file or directory", code: "internal" }, 502);
+        }
+        return json({ path: p || (match[1] === "mac" ? "/Users/me" : "/srv/home"), parent: "/", entries: [] });
+      }
+      return json({});
+    }));
+
+    act(() => root.render(<StagedNewAgentPage open onClose={() => {}} />));
+    await flush();
+    expect(dirRequests.filter((r) => r.machine === "mac").map((r) => r.path)).toEqual(["/Users/me/code/remembered"]);
+
+    act(() => q<HTMLButtonElement>('[data-testid="new-agent-machine-trigger"]')!.click());
+    act(() => q<HTMLButtonElement>('[data-machine-chip="server"]')!.click());
+    await flush();
+
+    expect(dirRequests.filter((r) => r.machine === "server").map((r) => r.path)).toEqual([""]);
+  });
 });
 
 describe("a bot's own folder on the page (#50538)", () => {

@@ -462,6 +462,9 @@ func openDailyCheckpoint(dataDir, day string, forced bool, now func() time.Time,
 	cp := &dailyCheckpoint{dir: DailyCheckpointDir(dataDir, day), day: day, now: now, logf: logf,
 		replies: map[string]dailyReply{}, occ: map[string]int{},
 		priorStepReplies: map[string]int{}, priorStepMatched: map[string]int{}, priorCompleted: map[string]bool{}}
+	if err := verifyCheckpointDirSafe(cp.dir); err != nil {
+		return nil, err
+	}
 	meta, err := readDailyMeta(cp.dir)
 	switch {
 	case err == nil && meta.Version == DailyCheckpointVersion && meta.Day == day && meta.PromptVer == schema.DailyPrompt &&
@@ -494,11 +497,14 @@ func openDailyCheckpoint(dataDir, day string, forced bool, now func() time.Time,
 	default:
 		cp.reset(forced)
 	}
-	if err := os.MkdirAll(cp.dir, 0o700); err != nil {
+	if err := ensureRealPrivateDir(cp.dir); err != nil {
 		return nil, err
 	}
-	_ = os.Chmod(cp.dir, 0o700)
 	ensureDailyCheckpointCacheTag(filepath.Dir(cp.dir))
+	if !cp.resumed {
+		// A fresh or reset checkpoint must never inherit an orphan refusal-retry snapshot.
+		cp.removeStage1RefusalRetrySnapshot()
+	}
 	if cp.resumed {
 		cp.meta.Resumes++
 		cp.meta.GracefulStop = false
@@ -1126,11 +1132,18 @@ func (cp *dailyCheckpoint) finish() {
 		return
 	}
 	cp.mu.Lock()
+	if err := verifyCheckpointDirSafe(cp.dir); err != nil {
+		cp.closed = true
+		cp.logf("daily %s checkpoint skipped removal: directory is not safe", cp.day)
+		cp.mu.Unlock()
+		return
+	}
 	cp.meta.Finished = true
 	_ = cp.writeMetaLocked()
 	// The frozen read material is removed before the directory itself so a
 	// failure to remove the directory still does not retain it.
 	cp.removeStage1Snapshot()
+	cp.removeStage1RefusalRetrySnapshot()
 	cp.closed = true
 	if err := os.RemoveAll(cp.dir); err != nil {
 		// Do not log the directory path or filesystem error here.
@@ -1140,6 +1153,16 @@ func (cp *dailyCheckpoint) finish() {
 	pruneDailyCheckpoints(root, cp.now(), cp.logf)
 	_ = os.Remove(root) // only when no other day's checkpoint is left
 	cp.mu.Unlock()
+}
+
+func (cp *dailyCheckpoint) removeStage1Sources() {
+	if cp == nil {
+		return
+	}
+	if err := verifyCheckpointDirSafe(cp.dir); err != nil {
+		return
+	}
+	_ = os.Remove(filepath.Join(cp.dir, dailyStage1Sources))
 }
 
 // signalsSideFile is the signals package's side ledger in the data directory.
@@ -1736,12 +1759,40 @@ func forgetInDailyCheckpoints(dataDir string, needles [][]byte, from func(ref st
 	return errors.Join(errs...)
 }
 
+// isCompressedStage1File identifies every gzip-compressed Stage-1 snapshot file
+// (both the frozen S1 snapshot and the refusal-retry snapshot, plus any orphan
+// atomic-write temp files left behind by a crash).
+func isCompressedStage1File(name string) bool {
+	return name == dailyStage1SnapshotFile ||
+		name == dailyStage1RefusalRetryFile ||
+		strings.HasPrefix(name, dailyStage1SnapshotTempPrefix) ||
+		strings.HasPrefix(name, dailyStage1RefusalRetryTempPrefix)
+}
+
 // forgetInCommittedCheckpoint drops the stance units from or about a forgotten source from a committed day's
 // stage1-triage.json, and Stage 6's replies; whatever else still names the source goes with them.
 func forgetInCommittedCheckpoint(dir string, from func(ref string) bool) error {
+	if err := verifyCheckpointDirSafe(dir); err != nil {
+		return errors.New("checkpoint directory is not a real directory")
+	}
 	// A committed day no longer needs its frozen read material, whatever it held.
 	if err := os.Remove(filepath.Join(dir, dailyStage1SnapshotFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return errors.New("frozen stage-1 snapshot removal failed")
+	}
+	if err := os.Remove(filepath.Join(dir, dailyStage1RefusalRetryFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return errors.New("stage-1 refusal-retry snapshot removal failed")
+	}
+	ents, rerr := os.ReadDir(dir)
+	if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
+		return errors.New("stage-1 snapshot directory scan failed")
+	}
+	for _, ent := range ents {
+		if strings.HasPrefix(ent.Name(), dailyStage1SnapshotTempPrefix) ||
+			strings.HasPrefix(ent.Name(), dailyStage1RefusalRetryTempPrefix) {
+			if err := os.Remove(filepath.Join(dir, ent.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return errors.New("stage-1 snapshot temp removal failed")
+			}
+		}
 	}
 	path := filepath.Join(dir, dailyStage1File)
 	b, err := os.ReadFile(path)
@@ -1780,7 +1831,7 @@ func dirContainsAny(dir string, needles [][]byte) (bool, error) {
 		if err != nil || hit || d.IsDir() {
 			return err
 		}
-		if d.Name() == dailyStage1SnapshotFile && !d.Type().IsRegular() {
+		if isCompressedStage1File(d.Name()) && !d.Type().IsRegular() {
 			// Never follow a symlink or another non-regular snapshot entry. An
 			// unauthentic snapshot is treated as containing the forgotten source so
 			// the whole uncommitted checkpoint is removed.
@@ -1790,7 +1841,7 @@ func dirContainsAny(dir string, needles [][]byte) (bool, error) {
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		if d.Name() == dailyStage1SnapshotFile {
+		if isCompressedStage1File(d.Name()) {
 			f, oerr := os.Open(path)
 			if oerr != nil {
 				hit = true // fail closed: an unreadable snapshot must not preserve the source

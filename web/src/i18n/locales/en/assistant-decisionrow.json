@@ -88,6 +88,7 @@
   "menu_another": "Answer another way",
   "ask_in_main_detail": "Talk it over with Persona in the main chat first",
   "write_another": "Write another answer",
+  "finding_drop_reply_note": "Custom replies go to the supervisor and do not drop findings. To drop findings, click an option above.",
   "follow_up_head": "If you choose this, it sends",
   "source_head": "Where it came from",
   "source_outside_script": "From the script “{name}”",

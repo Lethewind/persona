@@ -235,6 +235,7 @@
   "finding_drop_for_supervisor": "已记下并交给这个任务的督办，没有发给 worker",
   "execution_owner_required": "task_decided 无法授予执行权限。请所有者亲自在决策卡上点选授权选项，或在可写续做计划卡上点“启动”。如要拒绝，请明确填写不授予执行权限的选项原文。",
   "finding_drop_owner_required": "当前渠道无法验证你的选择。请在 Persona 中打开这项决策并选择。卡片仍可作答。",
+  "finding_drop_text_cannot_drop": "如需放弃调查项，请直接点击卡片上对应的选项按钮以确认放弃范围，不能通过自定义文案授权放弃。",
   "finding_drop_option": "选项 {n}「{label}」将放弃这些调查项：{ids}",
   "finding_drop_to_supervisor": "用户已回答调查发现 {finding} 的丢弃决定 {decision}：{option}。已记下供你处理，没有发给 worker；请用 task_review 的 verdict=findings 记录处置。",
   "finding_keep_to_supervisor": "用户在涉及调查发现 {finding} 的卡片上选择了非丢弃选项「{option}」。决定 {decision} 不含丢弃授权，不可用作 owner_drop_decision_id。已记下供你处理，没有发给 worker；请用 task_review verdict=findings 记录处置。",

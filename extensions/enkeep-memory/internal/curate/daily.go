@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -18,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/convsrc"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/graph"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/kbsrc"
@@ -35,6 +35,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/triage"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/verify"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/voice"
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 // ErrDailyReadRefusedRetry is returned by RunDailyWithPriorRefusals on the first DailyReadRefusalRetries
@@ -210,8 +211,12 @@ func (c *Curator) RunDailyWithPriorRefusals(ctx context.Context, day string, dry
 		case suspended, paused:
 			// A pause keeps the checkpoint: the next pass replays what was asked and goes on from there.
 			cp.stop(true, err.Error())
+		case errors.Is(err, ErrDailyReadRefusedRetry):
+			// Preserve the checkpoint and Stage-1 refusal-retry snapshot so the retry re-reads only refused units.
+			cp.stop(true, "read_refused_retry")
 		case err != nil:
-			cp.stop(false, err.Error())
+			cp.removeStage1RefusalRetrySnapshot()
+			cp.stop(false, sanitizeCheckpointError(err))
 		}
 	}
 	if suspended {
@@ -285,9 +290,13 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	// lock released for every call to the knowledge base: ioCtx is this goroutine's own and never a worker's.
 	ioCtx := withStoreIO(ctx, sio)
 	s1Ctx := withStage1ReadBudget(ioCtx, day, c.stage1ReadTimeout())
-	if !dry && cp != nil {
-		if ds, perr := time.ParseInLocation("2006-01-02", day, c.loc()); perr == nil {
-			s1Ctx = withStage1SourceCache(s1Ctx, cp.openStage1Sources(ds, ds.AddDate(0, 0, 1), schema.DailyPrompt, schema.Ruleset))
+	var daySince, dayUntil string
+	if ds, perr := time.ParseInLocation("2006-01-02", day, c.loc()); perr == nil {
+		de := ds.AddDate(0, 0, 1)
+		daySince = ds.UTC().Format(time.RFC3339)
+		dayUntil = de.UTC().Format(time.RFC3339)
+		if !dry && cp != nil {
+			s1Ctx = withStage1SourceCache(s1Ctx, cp.openStage1Sources(ds, de, schema.DailyPrompt, schema.Ruleset))
 		}
 	}
 	clearProbe := func() {
@@ -343,9 +352,30 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			c.logf("daily %s frozen S1 snapshot unavailable; reading the day again", day)
 		}
 	}
+	forcedRun := slices.Contains(c.St.S.ForceReruns, day)
+	srcCfgHash := stage1SourceConfigHash(c.St.S, c.Config(), c.recordingsEnabled())
+	retryExp := stage1RefusalRetryExpectation{
+		PromptVersion:    schema.DailyPrompt,
+		Ruleset:          schema.Ruleset,
+		Forced:           forcedRun,
+		Since:            daySince,
+		Until:            dayUntil,
+		SourceConfigHash: srcCfgHash,
+	}
+	var refusalRetry *dailyStage1RefusalRetrySnapshot
+	if !dry && !resumedS1 && cp != nil && cp.resumed {
+		if r, rerr := cp.readStage1RefusalRetrySnapshot(retryExp); rerr == nil {
+			refusalRetry = r
+		} else if !errors.Is(rerr, os.ErrNotExist) {
+			cp.removeStage1RefusalRetrySnapshot()
+			c.logf("daily %s stage-1 refusal-retry snapshot unavailable; reading the day again", day)
+		}
+	}
 	var owner []string
 	if frozen != nil {
 		owner = append([]string(nil), frozen.Owner...)
+	} else if refusalRetry != nil && refusalRetry.Owner != nil {
+		owner = append([]string(nil), refusalRetry.Owner...)
 	} else {
 		var oerr error
 		owner, oerr = c.ownerNamesWithBudget(s1Ctx)
@@ -356,20 +386,173 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	if !dry {
 		c.collectBegin(day)
 	}
-	_ = c.drainBodyStateSkipCounts()
+	_ = c.drainBodyStateSkipRunRefs()
+	triageCfg := c.Config().triage()
 	var (
-		units             []Unit
-		refusedSkipped    int
-		recResolutions    []recordingDirtyResolution
-		err               error
-		restoredDecisions []triage.Decision
+		units                  []Unit
+		refusedSkipped         int
+		refusedEntries         []dailyRefusedEntry
+		stage1Pickups          int
+		recResolutions         []recordingDirtyResolution
+		err                    error
+		restoredDecisions      []triage.Decision
+		preservedBodySkips     map[string]int
+		preservedBodySkipByRef map[string]string
+		collectorSaved         json.RawMessage
+		rereadRecIDs           map[string]bool
+		commitDirtyBaseline    *store.DirtyRecordingsBaseline
 	)
 	if frozen != nil {
 		units = frozen.admittedUnits()
 		c.importCollectorCheckpoint(frozen.Collector)
 		refusedSkipped = frozen.RefusedSkipped
-		recResolutions = restoreRecordingResolutions(frozen.RecordingRes)
+		frozenDirtyBase := frozen.DirtyBaseline
+		commitDirtyBaseline = &frozenDirtyBase
+		rawFrozenRes := restoreRecordingResolutions(frozen.RecordingRes)
+		recResolutions = make([]recordingDirtyResolution, 0, len(rawFrozenRes))
+		for _, r := range rawFrozenRes {
+			recID := strings.TrimSpace(r.id)
+			if recID != "" && c.St.RecordingDirtyChangedSinceBaselineLocked(recID, frozenDirtyBase) {
+				if run != nil && run.Counts != nil {
+					run.Counts["recording_dirty_preserved_concurrent"]++
+				}
+				continue
+			}
+			recResolutions = append(recResolutions, r)
+		}
 		restoredDecisions = append([]triage.Decision(nil), frozen.Decisions...)
+	} else if refusalRetry != nil {
+		forgotten := c.effectiveForgottenSourcesLocked()
+		recOn := c.recordingsEnabled()
+		rawUnits := refusalRetry.units()
+		units = make([]Unit, 0, len(rawUnits))
+		changedRecIDs := map[string]bool{}
+		for _, u := range rawUnits {
+			if frozenUnitForgotten(u.Ref, u.Meta.Source, forgotten) {
+				continue
+			}
+			if u.Entity == "recordings" {
+				if !recOn {
+					continue
+				}
+				if recID := recordingIDOfUnit(&u); recID != "" && c.St.RecordingDirtyChangedSinceBaselineLocked(recID, refusalRetry.DirtyBaseline) {
+					changedRecIDs[recID] = true
+					continue
+				}
+			}
+			units = append(units, u)
+		}
+		// Apply current BlockChats, BlockSenders, and Private rules before retry, snapshot re-save, or verifyRelays.
+		units = filterUnitsForCurrentPrivacy(units, triageCfg)
+		preservedCount := len(units)
+
+		rawRes := filterRecordingResolutionsForgotten(restoreRecordingResolutions(refusalRetry.RecordingRes), forgotten)
+		recResolutions = make([]recordingDirtyResolution, 0, len(rawRes))
+		for _, r := range rawRes {
+			if !recOn {
+				continue
+			}
+			recID := strings.TrimSpace(r.id)
+			if recID != "" && c.St.RecordingDirtyChangedSinceBaselineLocked(recID, refusalRetry.DirtyBaseline) {
+				changedRecIDs[recID] = true
+				continue
+			}
+			recResolutions = append(recResolutions, r)
+		}
+		if recOn && c.St != nil && c.St.S != nil {
+			for id, reason := range c.St.S.DirtyRecordings {
+				recID := strings.TrimSpace(id)
+				if recID == "" || strings.TrimSpace(reason) == "" {
+					continue
+				}
+				if frozenUnitForgotten("recordings/"+recID, entry.SrcRecording, forgotten) {
+					continue
+				}
+				if c.St.RecordingDirtyChangedSinceBaselineLocked(recID, refusalRetry.DirtyBaseline) {
+					changedRecIDs[recID] = true
+				}
+			}
+		}
+
+		retryList := make([]dailyRefusedEntry, 0, len(refusalRetry.RefusedEntries)+len(changedRecIDs))
+		inRetry := map[string]bool{}
+		rereadRecIDs = map[string]bool{}
+		for _, item := range refusalRetry.RefusedEntries {
+			ref := item.Entry.Kind + "/" + item.Entry.ID
+			if frozenUnitForgotten(ref, item.Entry.Source, forgotten) {
+				continue
+			}
+			if entryBlockedByChat(item.Entry, item.ConvMeta, triageCfg) {
+				continue
+			}
+			if item.Entry.Kind == "recordings" {
+				if !recOn {
+					continue
+				}
+				rereadRecIDs[strings.TrimSpace(item.Entry.ID)] = true
+			}
+			if inRetry[ref] {
+				continue
+			}
+			inRetry[ref] = true
+			retryList = append(retryList, item)
+		}
+		if recOn && len(changedRecIDs) > 0 {
+			sortedChanged := make([]string, 0, len(changedRecIDs))
+			for id := range changedRecIDs {
+				sortedChanged = append(sortedChanged, id)
+			}
+			sort.Strings(sortedChanged)
+			for _, id := range sortedChanged {
+				ref := "recordings/" + id
+				rereadRecIDs[id] = true
+				if inRetry[ref] {
+					continue
+				}
+				inRetry[ref] = true
+				retryList = append(retryList, dailyRefusedEntry{
+					Entry:      wire.KBEntry{Kind: "recordings", ID: id},
+					IsExtraRec: true,
+				})
+			}
+		}
+
+		collectorSaved = append(json.RawMessage(nil), refusalRetry.Collector...)
+		c.importCollectorCheckpoint(collectorSaved)
+		if len(refusalRetry.BodyStateSkipByRef) > 0 {
+			preservedBodySkipByRef = make(map[string]string, len(refusalRetry.BodyStateSkipByRef))
+			for ref, st := range refusalRetry.BodyStateSkipByRef {
+				if frozenUnitForgotten(ref, "", forgotten) {
+					continue
+				}
+				if !recOn && strings.HasPrefix(ref, "recordings/") {
+					continue
+				}
+				_, id, _ := strings.Cut(ref, "/")
+				if triage.BlockedChat(triageCfg.BlockChats, id, "") {
+					continue
+				}
+				if inRetry[ref] {
+					// Re-read entry replaces its old body_state_skipped contribution.
+					continue
+				}
+				preservedBodySkipByRef[ref] = st
+			}
+		} else if len(refusalRetry.BodyStateSkips) > 0 {
+			preservedBodySkips = cloneIntMap(refusalRetry.BodyStateSkips)
+		}
+		var recovered []Unit
+		var stillRefused []dailyRefusedEntry
+		recovered, stillRefused, stage1Pickups, err = c.retryRefusedUnits(s1Ctx, day, retryList, refusalRetry.Pickups, &recResolutions)
+		if err == nil {
+			recovered = filterUnitsForCurrentPrivacy(recovered, triageCfg)
+			units = mergeDailyUnitsByRef(units, recovered)
+			refusedEntries = dedupeRefusedEntries(stillRefused, units)
+			recResolutions = dedupeRecordingResolutions(recResolutions)
+			refusedSkipped = len(refusedEntries)
+			c.logf("daily %s stage S1 refusal retry: preserved=%d retried=%d recovered=%d still_refused=%d",
+				day, preservedCount, len(retryList), len(recovered), refusedSkipped)
+		}
 	} else {
 		var frameRefs map[string]int
 		if cp != nil {
@@ -384,7 +567,12 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			_, ok := frameRefs[kind+"/"+id]
 			return ok
 		}
-		units, refusedSkipped, recResolutions, err = c.unitsWithStatsAndRecordingResolutionsAllowingPastEnd(s1Ctx, day, allowPastEnd)
+		units, refusedSkipped, refusedEntries, stage1Pickups, recResolutions, err = c.unitsWithStatsAndRecordingResolutionsAndRefusals(s1Ctx, day, allowPastEnd, true)
+		if err == nil {
+			refusedEntries = dedupeRefusedEntries(refusedEntries, units)
+			recResolutions = dedupeRecordingResolutions(recResolutions)
+			refusedSkipped = len(refusedEntries)
+		}
 	}
 	if errors.Is(err, convsrc.ErrAway) {
 		// The assistant's computer is not connected: the day cannot be read whole now. Not done; tried again after
@@ -397,6 +585,58 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	if err != nil {
 		return nil, err
 	}
+	var bodySkips map[string]int
+	var bodySkipByRef map[string]string
+	if frozen != nil {
+		bodySkips = cloneIntMap(frozen.BodyStateSkips)
+	} else {
+		curSkipRefs := c.drainBodyStateSkipRunRefs()
+		if len(preservedBodySkipByRef) > 0 || len(curSkipRefs) > 0 {
+			bodySkipByRef = make(map[string]string, len(preservedBodySkipByRef)+len(curSkipRefs))
+			for ref, st := range preservedBodySkipByRef {
+				bodySkipByRef[ref] = st
+			}
+			for ref, st := range curSkipRefs {
+				bodySkipByRef[ref] = st
+			}
+			for _, u := range units {
+				delete(bodySkipByRef, u.Ref)
+			}
+			bodySkips = bodySkipCountsFromRefs(bodySkipByRef)
+		} else if len(preservedBodySkips) > 0 {
+			bodySkips = cloneIntMap(preservedBodySkips)
+		}
+	}
+	// Compute the effective recording dirty baseline for both refusal-retry and formal S1 snapshots:
+	// preserve the earlier attempt's baseline for recordings NOT re-read in this attempt, and advance
+	// only recordings freshly re-read under dirtySnap.
+	curBase := c.St.ExportDirtyBaselineLocked(dirtySnap)
+	effectiveDirtyBase := curBase
+	if refusalRetry != nil && refusalRetry.DirtyBaseline.StoreInstance != "" && refusalRetry.DirtyBaseline.StoreInstance == curBase.StoreInstance {
+		effectiveDirtyBase = store.DirtyRecordingsBaseline{
+			StoreInstance: curBase.StoreInstance,
+			Reasons:       cloneStringMap(refusalRetry.DirtyBaseline.Reasons),
+			MarkSeq:       make(map[string]uint64, len(refusalRetry.DirtyBaseline.MarkSeq)+len(rereadRecIDs)),
+		}
+		for k, v := range refusalRetry.DirtyBaseline.MarkSeq {
+			effectiveDirtyBase.MarkSeq[k] = v
+		}
+		for id := range rereadRecIDs {
+			if r, ok := curBase.Reasons[id]; ok {
+				if effectiveDirtyBase.Reasons == nil {
+					effectiveDirtyBase.Reasons = map[string]string{}
+				}
+				effectiveDirtyBase.Reasons[id] = r
+			} else {
+				delete(effectiveDirtyBase.Reasons, id)
+			}
+			if seq, ok := curBase.MarkSeq[id]; ok {
+				effectiveDirtyBase.MarkSeq[id] = seq
+			} else {
+				delete(effectiveDirtyBase.MarkSeq, id)
+			}
+		}
+	}
 	// Proportional refusal guard: if too many units were refused compared to what was read, leave the day open
 	// and fail before acquiring Done/Items so a widespread refusal never silently drops a day.
 	if !resumedS1 && refusedSkipped >= 3 && refusedSkipped > len(units) {
@@ -405,8 +645,53 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	// Retry-before-skip guard: platform transient refusals share Code "bad_request" with permanent
 	// segment refusals; retry the first DailyReadRefusalRetries attempts under backoff before accepting skips.
 	if !resumedS1 && !dry && refusedSkipped > 0 && priorRefusalRetries >= 0 && priorRefusalRetries < DailyReadRefusalRetries {
+		if cp != nil && len(refusedEntries) > 0 {
+			frozenUnits := make([]dailyFrozenUnit, len(units))
+			for i := range units {
+				frozenUnits[i] = freezeDailyUnit(units[i])
+			}
+			collRaw := c.exportCollectorCheckpoint()
+			if len(collRaw) == 0 {
+				collRaw = collectorSaved
+			}
+			savedOwner := make([]string, len(owner))
+			copy(savedOwner, owner)
+			snap := dailyStage1RefusalRetrySnapshot{
+				PromptVersion:      schema.DailyPrompt,
+				Ruleset:            schema.Ruleset,
+				Forced:             forcedRun,
+				Since:              daySince,
+				Until:              dayUntil,
+				SourceConfigHash:   srcCfgHash,
+				Owner:              savedOwner,
+				Units:              frozenUnits,
+				RefusedEntries:     refusedEntries,
+				Pickups:            stage1Pickups,
+				RecordingRes:       snapshotRecordingResolutions(recResolutions),
+				DirtyBaseline:      effectiveDirtyBase,
+				Collector:          collRaw,
+				BodyStateSkips:     cloneIntMap(bodySkips),
+				BodyStateSkipByRef: cloneStringMap(bodySkipByRef),
+			}
+			if serr := cp.writeStage1RefusalRetrySnapshot(snap); serr != nil {
+				cp.removeStage1RefusalRetrySnapshot()
+				c.logf("daily %s stage-1 refusal-retry snapshot skipped (too_large=%t); retry will read the day again", day, errors.Is(serr, errStage1SnapshotTooLarge))
+			}
+		}
 		return nil, fmt.Errorf("%w: daily %s had %d refused unit(s) (retry %d/%d before accepting skips)",
 			ErrDailyReadRefusedRetry, day, refusedSkipped, priorRefusalRetries+1, DailyReadRefusalRetries)
+	}
+	if cp != nil && !resumedS1 {
+		cp.removeStage1RefusalRetrySnapshot()
+	}
+	if !resumedS1 {
+		c.verifyRelays(s1Ctx, units)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if err := stage1TrackerErr(s1Ctx); err != nil {
+			return nil, err
+		}
 	}
 	if !resumedS1 && cp != nil {
 		// A resumed pass keeps exactly the units (and lines) the first read had, so its requests are the first ones;
@@ -428,7 +713,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		run.Counts["read_refused_skipped"] = refusedSkipped
 		run.Notes = append(run.Notes, fmt.Sprintf("读取阶段跳过 %d 个被平台拒绝访问的会话（这些会话当天的内容不会自动补读；平台分段的内容已包含在所属对话里不丢；其他拒读需要时用 enkeep_rerun 重跑这一天）", refusedSkipped))
 	}
-	for st, cnt := range c.drainBodyStateSkipCounts() {
+	for st, cnt := range bodySkips {
 		run.Counts["body_state_skipped:"+st] += cnt
 	}
 	// Acquire Done/Items sidecars only after the read stage succeeds so a read-stage failure never loads
@@ -815,10 +1100,12 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 			Known:           snapshotKnownFrom(known),
 			Funnel:          funnel,
 			TriageCounts:    snapshotTriageCounts(run.Counts),
+			BodyStateSkips:  cloneIntMap(bodySkips),
 			Collector:       c.exportCollectorCheckpoint(),
 			RecordingByKind: store.CloneRecordingByKind(run.RecordingByKind),
 			DroppedRefs:     droppedTriageRefs(decisions),
 			RecordingRes:    snapshotRecordingResolutions(recResolutions),
+			DirtyBaseline:   effectiveDirtyBase,
 		}
 		for _, d := range admitted {
 			if u := byRef[d.Chat]; u != nil {
@@ -835,7 +1122,8 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 	cp.setRecordingByKind(run.RecordingByKind)
 	cp.complete(DailyStageS1)
 	if cp != nil {
-		_ = os.Remove(filepath.Join(cp.dir, dailyStage1Sources))
+		cp.removeStage1RefusalRetrySnapshot()
+		cp.removeStage1Sources()
 	}
 	clearProbe()
 	if c.DailyStageHook != nil && !dry {
@@ -1016,9 +1304,9 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 					recSt.Digested++
 					run.Counts["recording_digested:"+recKind]++
 				}
-				c.finishRecordingDigestWithDirtySnap(recTrack, u.Day, run, dry, dirtySnap)
+				c.finishRecordingDigestWithDirtySnapAndBaseline(recTrack, u.Day, run, dry, dirtySnap, commitDirtyBaseline)
 			} else if !dry {
-				c.commitRecordingUnitGuarded(recTrack.unit, dirtySnap)
+				c.commitRecordingUnitGuardedWithBaseline(recTrack.unit, dirtySnap, commitDirtyBaseline, run)
 			}
 		}
 		if pw != nil {
@@ -1260,7 +1548,7 @@ func (c *Curator) runDaily(ctx context.Context, day string, dry bool, priorRefus
 		noteYields(ctx, run)
 		// Commit deterministic non-admitted recording resolutions (cursor advancement + DirtyRecordings cleanup)
 		// and preserve any concurrent kb.changed marks that arrived during this pass.
-		c.applyRecordingDirtyResolutionsLocked(recResolutions, dirtySnap, run)
+		c.applyRecordingDirtyResolutionsLockedWithBaseline(recResolutions, dirtySnap, commitDirtyBaseline, run)
 		c.St.PreserveConcurrentDirtyRecordingsLocked(dirtySnap)
 		// Where the day's time went (0.2.0-beta.41), to find what is not a model call: wall seconds per stage.
 		if refusedSkipped > 0 {
@@ -4425,6 +4713,10 @@ func (c *Curator) finishRecordingDigest(tr *recordingDigestTrack, day string, ru
 }
 
 func (c *Curator) finishRecordingDigestWithDirtySnap(tr *recordingDigestTrack, day string, run *store.Run, dry bool, dirtySnap store.DirtyRecordingsSnapshot) {
+	c.finishRecordingDigestWithDirtySnapAndBaseline(tr, day, run, dry, dirtySnap, nil)
+}
+
+func (c *Curator) finishRecordingDigestWithDirtySnapAndBaseline(tr *recordingDigestTrack, day string, run *store.Run, dry bool, dirtySnap store.DirtyRecordingsSnapshot, base *store.DirtyRecordingsBaseline) {
 	if tr == nil || c == nil || c.St == nil || c.St.S == nil {
 		return
 	}
@@ -4474,7 +4766,7 @@ func (c *Curator) finishRecordingDigestWithDirtySnap(tr *recordingDigestTrack, d
 		}
 	}
 	if !dry {
-		c.commitRecordingUnitGuarded(tr.unit, dirtySnap)
+		c.commitRecordingUnitGuardedWithBaseline(tr.unit, dirtySnap, base, run)
 	}
 }
 
@@ -4489,11 +4781,21 @@ func recordingIDOfUnit(u *Unit) string {
 }
 
 func (c *Curator) commitRecordingUnitGuarded(u Unit, dirtySnap store.DirtyRecordingsSnapshot) {
+	c.commitRecordingUnitGuardedWithBaseline(u, dirtySnap, nil, nil)
+}
+
+func (c *Curator) commitRecordingUnitGuardedWithBaseline(u Unit, dirtySnap store.DirtyRecordingsSnapshot, base *store.DirtyRecordingsBaseline, run *store.Run) {
 	if c == nil || c.St == nil || c.St.S == nil || u.Entity != "recordings" {
 		return
 	}
 	id := recordingIDOfUnit(&u)
 	if id == "" {
+		return
+	}
+	if base != nil && c.St.RecordingDirtyChangedSinceBaselineLocked(id, *base) {
+		if run != nil && run.Counts != nil {
+			run.Counts["recording_dirty_preserved_concurrent"]++
+		}
 		return
 	}
 	rev := firstNonEmpty(strings.TrimSpace(u.CurrRev), strings.TrimSpace(u.Meta.SourceRev))
@@ -4507,12 +4809,22 @@ func (c *Curator) commitRecordingUnitGuarded(u Unit, dirtySnap store.DirtyRecord
 }
 
 func (c *Curator) applyRecordingDirtyResolutionsLocked(resolutions []recordingDirtyResolution, dirtySnap store.DirtyRecordingsSnapshot, run *store.Run) {
+	c.applyRecordingDirtyResolutionsLockedWithBaseline(resolutions, dirtySnap, nil, run)
+}
+
+func (c *Curator) applyRecordingDirtyResolutionsLockedWithBaseline(resolutions []recordingDirtyResolution, dirtySnap store.DirtyRecordingsSnapshot, base *store.DirtyRecordingsBaseline, run *store.Run) {
 	if c == nil || c.St == nil || c.St.S == nil || len(resolutions) == 0 {
 		return
 	}
 	for _, res := range resolutions {
 		id := strings.TrimSpace(res.id)
 		if id == "" {
+			continue
+		}
+		if base != nil && c.St.RecordingDirtyChangedSinceBaselineLocked(id, *base) {
+			if run != nil && run.Counts != nil {
+				run.Counts["recording_dirty_preserved_concurrent"]++
+			}
 			continue
 		}
 		if res.clearDirty {

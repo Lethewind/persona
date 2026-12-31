@@ -152,6 +152,8 @@
   "slot_widget": "主屏幕小组件和表盘（在 App 外显示）",
   "slot_side_panel": "网页版任意页面旁的右侧栏，切换页面时保持打开",
   "slot_meetings_section": "会议页里的一节",
+  "conversation_panel_title": "知道你正在看哪个会话",
+  "conversation_panel_detail": "在会话旁打开它的面板时，会告诉它是哪个会话。只在它本来就能读取的会话顶部提供入口。",
   "uploads_title": "接收你选择的文件",
   "uploads_more_title": "接收更多你选择的文件",
   "uploads_item": "{page}：{types}，每个不超过 {size}",

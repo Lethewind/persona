@@ -2609,6 +2609,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     // The two opt-in roundtable actions and the result links in Messages (#18605) add three.
     // The per-chat context window presets and apply-global button (#41052) add two.
     // The question outline pinned above conversations (core/conversation.question-outline, #38708) adds one.
+    // Extension panels in a conversation's header (core/conversation.extension-panels) adds one.
     // Message reactions add one opt-in footer entry.
     // Unadopted core/usage.task-outcomes entries (7 existing and 9 review controls) ship hidden in WEB_UI_PLACEMENTS_RELEASED.
     // The Standard template (#44011) hides seventeen more on a wide window.
@@ -2620,7 +2621,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     // A bot's other chats in the conversation header (core/conversation.bot-chats, #50239) starts hidden: 87 + 1 = 88.
     // The opt-in direction to-do tree (core/navigation.conversation-direction-todo-tree, #45815) starts hidden: 88 + 1 = 89.
     // The opt-in inline show-hidden-sessions toggle (core/navigation.sidebar-agents-hidden) starts hidden: 89 + 1 = 90.
-    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("90");
+    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("91");
     expect(host.querySelector('[data-vis-btn="core/agents.worktree-project-groups:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, decision reply images, Keep in Unread, Select, and Snooze are all opt-in.

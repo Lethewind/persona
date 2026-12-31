@@ -88,6 +88,7 @@
   "menu_another": "別の方法で答える",
   "ask_in_main_detail": "まずメインチャットで Persona と相談します",
   "write_another": "別の回答を書く",
+  "finding_drop_reply_note": "自由記述の回答は監督役に渡され、調査結果は破棄されません。破棄する場合は上の選択肢を押してください。",
   "follow_up_head": "選ぶと送信されるもの",
   "source_head": "このお願いの出どころ",
   "source_outside_script": "スクリプト「{name}」から",

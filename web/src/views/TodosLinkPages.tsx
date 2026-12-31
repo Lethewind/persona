@@ -102,9 +102,11 @@ export function ScopedTasksPage({ route, onToggleSidebar }: SidebarProps & { rou
   if (route.id) {
     const back = { ...route, id: undefined };
     return (
-      <TaskDetailView key={JSON.stringify([manager, route.id])} taskId={route.id} manager={manager} canWrite={canWrite}
-        onToggleSidebar={onToggleSidebar} onBack={() => navigate(back)} onDeleted={() => navigate(back, true)}
-      />
+      <div className="flex h-full flex-col">
+        <TaskDetailView key={JSON.stringify([manager, route.id])} taskId={route.id} manager={manager} canWrite={canWrite}
+          onToggleSidebar={onToggleSidebar} onBack={() => navigate(back)} onDeleted={() => navigate(back, true)}
+        />
+      </div>
     );
   }
   if (route.direction && !route.conversation) {

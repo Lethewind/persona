@@ -235,6 +235,7 @@
   "finding_drop_for_supervisor": "Recorded for the task's supervisor; it was not sent to the worker",
   "execution_owner_required": "task_decided cannot grant execution. Ask the owner to tap the execution option on the decision card or press Start on the writable continuation plan card. To decline, specify the exact non-granting option.",
   "finding_drop_owner_required": "This channel cannot verify your choice. Open the decision in Persona and choose there. The card is still open.",
+  "finding_drop_text_cannot_drop": "To drop investigation findings, click the option button on the card to confirm the drop scope. Custom text replies cannot authorize dropping findings.",
   "finding_drop_option": "Option {n} ({label}) drops these findings: {ids}",
   "finding_drop_to_supervisor": "The owner answered the finding-drop decision {decision} for finding {finding}: {option}. It was kept for you and not sent to the worker; record the disposition with task_review verdict=findings.",
   "finding_keep_to_supervisor": "The owner chose the non-drop option {option} on the card about {finding}. Decision {decision} does not authorize dropping findings and cannot be used as owner_drop_decision_id. It was recorded for you, not sent to the worker. Record the disposition with task_review verdict=findings.",

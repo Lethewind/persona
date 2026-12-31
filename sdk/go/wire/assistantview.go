@@ -396,10 +396,10 @@ func checkEntityOpen(u *url.URL) error {
 }
 
 func AssistantOnlyAction(a *Action) bool {
-	return assistantOnlyAction(a, false, "")
+	return assistantOnlyAction(a, false, "", false)
 }
 
-func assistantOnlyAction(a *Action, keepPageNavigation bool, extID string) bool {
+func assistantOnlyAction(a *Action, keepPageNavigation bool, extID string, files bool) bool {
 	if a == nil {
 		return false
 	}
@@ -411,22 +411,37 @@ func assistantOnlyAction(a *Action, keepPageNavigation bool, extID string) bool 
 	}
 	// A full extension page may navigate to the two internal destinations below (review of #14617): its own
 	// rendering stays declarative, and a tap only routes. Every other assistant-only open target stays stripped.
+	if files && opensFile(a.Open) {
+		return false
+	}
 	return !(keepPageNavigation && CheckExtensionOpenFor(a.Open, extID) == nil)
 }
 
-func StripAssistantFields(v *View) []string { return stripAssistantFields(v, false, "") }
+func StripAssistantFields(v *View) []string { return stripAssistantFields(v, false, "", false) }
 
 // StripAssistantFieldsForPage is StripAssistantFields for a full extension page (extension_page/plugin_page and
 // nav_page): it keeps an action whose only assistant-only field is an open of a persona session or to-do.
-func StripAssistantFieldsForPage(v *View) []string { return stripAssistantFields(v, true, "") }
+func StripAssistantFieldsForPage(v *View) []string { return stripAssistantFields(v, true, "", false) }
 
 // StripAssistantFieldsForExtensionPage is StripAssistantFieldsForPage bound to extID, so an ext-terminal open that
 // names another extension is stripped (#16741).
 func StripAssistantFieldsForExtensionPage(v *View, extID string) []string {
-	return stripAssistantFields(v, true, extID)
+	return stripAssistantFields(v, true, extID, false)
 }
 
-func stripAssistantFields(v *View, keepPageNavigation bool, extID string) []string {
+// StripAssistantFieldsForConversationPanel is StripAssistantFieldsForExtensionPage for a side panel drawn beside a
+// conversation it may read: an action there may also open a file on a computer (persona://file/<machine>/<path>) in the
+// app's own file viewer. The user reads the file, with their own access; nothing of it goes to the extension.
+func StripAssistantFieldsForConversationPanel(v *View, extID string) []string {
+	return stripAssistantFields(v, true, extID, true)
+}
+
+func opensFile(target string) bool {
+	u, err := parseAssistantOpen(target)
+	return err == nil && assistantURLScheme(u.Scheme) && u.Host == "file"
+}
+
+func stripAssistantFields(v *View, keepPageNavigation bool, extID string, files bool) []string {
 	var dropped []string
 	drop := func(name string) {
 		for _, old := range dropped {
@@ -456,7 +471,7 @@ func stripAssistantFields(v *View, keepPageNavigation bool, extID string) []stri
 		v.NeedsLook = false
 	}
 	filterViewActions(v, func(action *Action) bool {
-		if !assistantOnlyAction(action, keepPageNavigation, extID) {
+		if !assistantOnlyAction(action, keepPageNavigation, extID, files) {
 			return false
 		}
 		drop("assistant_action")

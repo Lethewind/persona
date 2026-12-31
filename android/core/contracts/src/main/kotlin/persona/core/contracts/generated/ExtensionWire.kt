@@ -2428,7 +2428,7 @@ data class ExtensionUIItem(
      */
     val hosts: List<String>? = null,
     /**
-     * nav_page only.
+     * A nav_page, or a side_panel opened from a conversation (conversation).
      */
     val icon: String? = null,
     /**
@@ -2465,6 +2465,12 @@ data class ExtensionUIItem(
      * Full pages and side panels only: the files a button of this page (action.upload) may take from the user.
      */
     val upload: ExtensionUIUpload? = null,
+    /**
+     * Experimental. side_panel only: the app offers the panel in a conversation's header and tells it which
+     * conversation is shown (UIParams.conversation). Needs assistant.read for Persona conversations, agents.read for
+     * Agent sessions.
+     */
+    val conversation: Boolean? = null,
 )
 
 /**
@@ -3188,6 +3194,82 @@ data class ExtensionUIParams(
      * ui.action only, for an action with upload: the files the user picked, in the order picked.
      */
     val files: List<ExtensionUIFile>? = null,
+    /**
+     * Experimental. A side_panel with conversation only: the conversation beside it, when the extension may read that
+     * kind.
+     */
+    val conversation: ExtensionUIConversation? = null,
+)
+
+/**
+ * assistant: a Persona conversation (assistant.read). agent: an Agent session (agents.read). A value this app does
+ * not know decodes to Unknown with the raw value, and encodes back as it came.
+ */
+@Serializable(with = ExtensionUIConversationKindSerializer::class)
+sealed interface ExtensionUIConversationKind {
+    val raw: String
+
+    data object Assistant : ExtensionUIConversationKind { override val raw: String = "assistant" }
+    data object Agent : ExtensionUIConversationKind { override val raw: String = "agent" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : ExtensionUIConversationKind
+
+    companion object {
+        val ALL: List<ExtensionUIConversationKind> = listOf(ExtensionUIConversationKind.Assistant, ExtensionUIConversationKind.Agent)
+
+        fun of(raw: String): ExtensionUIConversationKind = when (raw) {
+            "assistant" -> ExtensionUIConversationKind.Assistant
+            "agent" -> ExtensionUIConversationKind.Agent
+            else -> ExtensionUIConversationKind.Unknown(raw)
+        }
+    }
+}
+
+object ExtensionUIConversationKindSerializer : KSerializer<ExtensionUIConversationKind> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.ExtensionUIConversationKind", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): ExtensionUIConversationKind {
+        val raw = decoder.decodeString()
+        val value = ExtensionUIConversationKind.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: ExtensionUIConversationKind) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * A conversation's id (assistant.conversations), or an Agent session's. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class ExtensionUIConversationID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * The computer an Agent session is on. It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class ExtensionUIConversationMachineID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * The conversation a side panel is shown beside (docs "Opened from a conversation"): only what names it, never its
+ * title or messages.
+ */
+@Serializable
+data class ExtensionUIConversation(
+    val kind: ExtensionUIConversationKind = ExtensionUIConversationKind.Unknown(""),
+    val id: ExtensionUIConversationID = ExtensionUIConversationID(""),
+    /**
+     * agent only.
+     */
+    @SerialName("machine_id") val machineId: ExtensionUIConversationMachineID? = null,
 )
 
 /**
@@ -6699,8 +6781,9 @@ data class ExtensionAction(
     val reply: String? = null,
     /**
      * Assistant only, except that a full extension page may open persona://session/<machine>/<session>,
-     * persona://task/<id>, persona://terminal/<machine_id>, or persona://ext-terminal/<ext_id>/<target_id>: an https
-     * URL or a validated persona session, task, terminal, ext-terminal, kb or file target, opened inside the app.
+     * persona://task/<id>, persona://terminal/<machine_id>, or persona://ext-terminal/<ext_id>/<target_id>, and a
+     * side panel drawn beside a conversation also persona://file/<machine>/<path>: an https URL or a validated
+     * persona session, task, terminal, ext-terminal, kb or file target, opened inside the app.
      */
     val open: String? = null,
     /**

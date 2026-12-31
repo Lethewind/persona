@@ -152,6 +152,8 @@
   "slot_widget": "Home screen widgets and watch complications (outside the app)",
   "slot_side_panel": "Panel beside any page on the web, kept open while you move between pages",
   "slot_meetings_section": "Section on the Meetings page",
+  "conversation_panel_title": "See which conversation you have open",
+  "conversation_panel_detail": "While its panel is open beside a conversation, it is told which one. Shown in the header of conversations it may already read.",
   "uploads_title": "Takes files you choose",
   "uploads_more_title": "Takes more files you choose",
   "uploads_item": "{page}: {types}, up to {size} each",

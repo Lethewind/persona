@@ -923,8 +923,11 @@ var Points = map[string]Point{
 		if u.Placement != "launcher_section" && len(u.Hosts) > 0 {
 			return u.ID, fmt.Errorf("ui %s: only a launcher_section has hosts", u.ID)
 		}
-		if u.Icon != "" && (u.Placement != "nav_page" || !slices.Contains(UIIcons, u.Icon)) {
-			return u.ID, fmt.Errorf("ui %s: only a nav_page has an icon, one of %s", u.ID, strings.Join(UIIcons, ", "))
+		if u.Conversation && !SidePanel(u.Placement) {
+			return u.ID, fmt.Errorf("ui %s: only a side_panel opens from a conversation", u.ID)
+		}
+		if u.Icon != "" && (u.Placement != "nav_page" && !u.Conversation || !slices.Contains(UIIcons, u.Icon)) {
+			return u.ID, fmt.Errorf("ui %s: only a nav_page or a side_panel opened from a conversation has an icon, one of %s", u.ID, strings.Join(UIIcons, ", "))
 		}
 		if u.IconColor != "" && (u.Placement != "nav_page" || !slices.Contains(wire.Colors, u.IconColor)) {
 			return u.ID, fmt.Errorf("ui %s: only a nav_page has an icon_color, one of %s", u.ID, strings.Join(wire.Colors, ", "))

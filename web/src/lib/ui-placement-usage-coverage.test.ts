@@ -77,6 +77,7 @@ const CORE_REGION_CLASSIFICATION: Record<
       "core/conversation.chat-width",
       "core/conversation.bot-chats",
       "core/conversation.rewind-list",
+      "core/conversation.extension-panels",
     ],
     displayOnly: [],
     deferred: [],

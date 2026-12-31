@@ -1077,7 +1077,7 @@ export function StagedNewAgentPage({
   }, [active, mid, workspace, pickedMachine?.home]);
 
   useEffect(() => {
-    if (!active || !mid || workspace || drivesView) return;
+    if (!active || !mid || cwdFor !== mid || workspace || drivesView) return;
     const controller = new AbortController();
     const read = (path: string) => api<DirsSnapshot>(`/machines/${enc(mid)}/dirs?path=${enc(path)}`, { signal: controller.signal });
     setLoadingDirs(true);
@@ -1119,7 +1119,7 @@ export function StagedNewAgentPage({
         setDirsSettledFor(mid);
       });
     return () => controller.abort();
-  }, [active, mid, listing, nearPath, nearPrefix, workspace, manager, credential, drivesView, folderRequestKey, pickedMachine?.home]);
+  }, [active, mid, cwdFor, listing, nearPath, nearPrefix, workspace, manager, credential, drivesView, folderRequestKey, pickedMachine?.home]);
 
   useEffect(() => { if (!desktopStart) setNaming(false); }, [desktopStart]);
 

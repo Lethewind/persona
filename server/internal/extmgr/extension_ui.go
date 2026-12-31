@@ -73,6 +73,9 @@ type UIPlace struct {
 	DefaultHidden bool `json:"-"`
 	// Upload: the files a button of the page (action.upload) may take from the user (extension_uploads.go).
 	Upload *extension.UIUpload `json:"upload,omitempty"`
+	// Conversations: the kinds of conversation whose header offers this side panel (extension.UIItem.Conversation):
+	// declared, and granted the scope that reads them.
+	Conversations []wire.UIConversationKind `json:"conversations,omitempty"`
 }
 
 // uiPlaces are the plugins' UI of placement (every slot's but launcher sections' when it is empty); for launcher
@@ -154,7 +157,8 @@ func (ps *extensions) uiPlaces(placement, base, platform string, caps extwire.UI
 			}
 			// The saved navigation entry and route keep the primary page's ID.
 			place := UIPlace{Extension: p.Record.ID, ExtensionName: p.Manifest.Name, ID: u.ID, Title: u.Title, Placement: u.Placement,
-				Size: slot.Size, Icon: u.Icon, Opens: u.Opens, Connector: u.Connector, Group: u.Group, IconColor: u.IconColor, Upload: u.Upload}
+				Size: slot.Size, Icon: u.Icon, Opens: u.Opens, Connector: u.Connector, Group: u.Group, IconColor: u.IconColor, Upload: u.Upload,
+				Conversations: u.ConversationKinds(p.Record.Granted.Hub)}
 			if custom {
 				place.WebBundle = &extwire.WebBundlePlace{Tier: extwire.WebBundleTier(selected.WebBundle.Tier), Entry: selected.WebBundle.Entry}
 				if fallback, ok := p.Manifest.DeclarativeUIFor(items, u, platform); ok && hasUI {
@@ -247,11 +251,13 @@ type uiRequest struct {
 		Launcher string `json:"launcher,omitempty"`
 		Machine  string `json:"machine,omitempty"`
 		// Item is the inbox item an inbox_item is drawn for.
-		Item     string `json:"item,omitempty"`
-		TZ       string `json:"tz,omitempty"`
-		Locale   string `json:"locale,omitempty"`
-		Platform string `json:"platform,omitempty"`
-		Size     string `json:"size,omitempty"`
+		Item string `json:"item,omitempty"`
+		// Conversation is the one shown beside a side panel; the extension is told only what it may read (withUI).
+		Conversation *wire.UIConversation `json:"conversation,omitempty"`
+		TZ           string               `json:"tz,omitempty"`
+		Locale       string               `json:"locale,omitempty"`
+		Platform     string               `json:"platform,omitempty"`
+		Size         string               `json:"size,omitempty"`
 		// UIVersion is the UI version the app draws: 1 (the first eight items) when it says nothing.
 		UIVersion                 int      `json:"ui_version,omitempty"`
 		ConversationPresentations []string `json:"conversation_presentations,omitempty"`
@@ -435,28 +441,15 @@ func (h *Manager) withUI(ctx context.Context, id, uiID string, in uiRequest, cal
 			return res, errNotItsItem
 		}
 		params.Item = it
+	case "side_panel":
+		params.Conversation = item.Beside(in.Context.Conversation, p.Record.Granted.Hub)
+		slot.Beside = params.Conversation != nil
 	}
 	return call(p, hp, item, slot, params)
 }
 
-func sanitizeUnsupported(raw []string) []string {
-	if len(raw) == 0 {
-		return nil
-	}
-	var out []string
-	for _, c := range raw {
-		if _, ok := wire.ComponentSince[c]; ok && !slices.Contains(out, c) {
-			out = append(out, c)
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
 func (h *Manager) uiCall(ctx context.Context, id, uiID string, in uiRequest) (extension.ActionResult, error) {
-	unsupported := sanitizeUnsupported(in.Context.Unsupported)
+	unsupported := extension.KnownComponents(in.Context.Unsupported)
 	return h.withUI(ctx, id, uiID, in, func(p *extension.Extension, hp *hubExtension, item extension.UIItem, slot extension.UISlot, params extension.UIParams) (extension.ActionResult, error) {
 		var res extension.ActionResult
 		if in.Action != "" {

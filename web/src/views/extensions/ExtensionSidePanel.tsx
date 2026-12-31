@@ -10,20 +10,25 @@ import { t } from "../../i18n";
 import { credentialOwner, subscribeCredentialOwner } from "../../lib/api";
 import { useExtensionPlaceLookup } from "../../lib/extension-slots";
 import type { Panel } from "../../lib/panel";
+import { useShownConversation } from "../../lib/shown-conversation";
 import { IconButton, Loading } from "../../ui/atoms";
 import { PanelHeader } from "../../ui/PanelHeader";
-import { ExtensionUI, nameBesideTitle } from "./ExtensionSlots";
+import { ExtensionUI, nameBesideTitle, navIcon } from "./ExtensionSlots";
 
 export function ExtensionSidePanel({ panel, onClose }: { panel: Extract<Panel, { kind: "extension" }>; onClose: () => void }) {
   const { extension, ui, manager } = panel;
   const place = useExtensionPlaceLookup(manager)(extension, ui);
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, () => "offline");
   const [n, setN] = useState(0);
+  // Beside a conversation it is that conversation's: moving to another one draws anew, so an answer for the one before
+  // never lands here, and the state is not carried over.
+  const shown = useShownConversation();
+  const conversation = shown && place?.conversations?.includes(shown.kind) ? shown : undefined;
   const title = place?.title || ui;
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-extension-side-panel={`${extension}/${ui}`}>
       <PanelHeader
-        icon="extension"
+        icon={place?.icon ? navIcon(place.icon) : "extension"}
         title={title}
         subtitle={nameBesideTitle(place?.extension_name, title)}
         onClose={onClose}
@@ -33,13 +38,14 @@ export function ExtensionSidePanel({ panel, onClose }: { panel: Extract<Panel, {
         <div className="flex flex-col px-3 py-4">
           <Suspense fallback={<Loading />}>
             <ExtensionUI
-              key={JSON.stringify([extension, ui, manager ?? "", owner, n])}
+              key={JSON.stringify([extension, ui, manager ?? "", owner, n, conversation?.kind, conversation?.id, conversation?.machine_id])}
               manager={manager}
               extension={extension}
               ui={ui}
               title={title}
               bare
-              remember
+              context={conversation && { conversation }}
+              remember={!conversation}
               history={false}
             />
           </Suspense>

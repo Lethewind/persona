@@ -64,6 +64,7 @@ func webHeaderReleasedOrder(includeChatWidth bool) []assistantwire.UIPlacementID
 		"core/conversation.background-activity",
 		"core/conversation.direction-handoff",
 		"core/conversation.rewind-list",
+		"core/conversation.extension-panels",
 	}
 	if includeChatWidth {
 		order = append(order, "core/conversation.chat-width")
@@ -188,6 +189,7 @@ func chatRegionDecls() []regionDecl {
 					hostPreAdoption("harmony", more),
 				webEntry("core/conversation.direction-handoff", hidden),
 				webEntry("core/conversation.rewind-list", hidden),
+				webEntry("core/conversation.extension-panels", hidden),
 				scopedOnlyEntry("core/conversation.chat-width", "web:regular", hidden, "web"),
 				hostedEntry(ConversationBotChats, hidden, "web", "android"),
 			},

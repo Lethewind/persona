@@ -248,9 +248,28 @@
         "machine": {"$ref": "#/$defs/UIMachine"},
         "launcher": {"$ref": "#/$defs/UILauncher"},
         "item": {"$ref": "#/$defs/UIInboxItem"},
-        "files": {"type": "array", "items": {"$ref": "#/$defs/UIFile"}, "description": "ui.action only, for an action with upload: the files the user picked, in the order picked."}
+        "files": {"type": "array", "items": {"$ref": "#/$defs/UIFile"}, "description": "ui.action only, for an action with upload: the files the user picked, in the order picked."},
+        "conversation": {"$ref": "#/$defs/UIConversation", "description": "Experimental. A side_panel with conversation only: the conversation beside it, when the extension may read that kind."}
       },
       "required": ["contribution", "state", "placement", "size", "ui_version"]
+    },
+    "UIConversationKind": {
+      "description": "assistant: a Persona conversation (assistant.read). agent: an Agent session (agents.read).",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["assistant", "agent"]
+    },
+    "UIConversationID": {"type": "string", "x-id": "UIConversationID", "minLength": 1, "maxLength": 256, "description": "A conversation's id (assistant.conversations), or an Agent session's."},
+    "UIConversationMachineID": {"type": "string", "x-id": "UIConversationMachineID", "maxLength": 256, "description": "The computer an Agent session is on."},
+    "UIConversation": {
+      "description": "The conversation a side panel is shown beside (docs \"Opened from a conversation\"): only what names it, never its title or messages.",
+      "type": "object",
+      "properties": {
+        "kind": {"$ref": "#/$defs/UIConversationKind"},
+        "id": {"$ref": "#/$defs/UIConversationID"},
+        "machine_id": {"$ref": "#/$defs/UIConversationMachineID", "description": "agent only."}
+      },
+      "required": ["kind", "id"]
     },
     "UIFile": {
       "description": "A file the user uploaded for an action (docs \"Files from the user\"): its name as the user's file was called (no directories), its size in bytes, and where it is now, inside the extension's own data directory. The hub deletes it when ui.action returns: move or copy it to keep it.",

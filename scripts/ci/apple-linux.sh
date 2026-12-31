@@ -167,6 +167,7 @@ run_packages() {
   run_swift_package PersonaAppCore 300
   run_swift_package PersonaSettings 300
   run_swift_package PersonaChat 300
+  run_swift_package PersonaAssistant 300
   run_swift_package PersonaAgentSwitch 300
   run_swift_package PersonaIntegrations 300
   run_swift_package TasksKernel 300

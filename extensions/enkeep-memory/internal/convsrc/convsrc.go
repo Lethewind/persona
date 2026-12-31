@@ -173,6 +173,82 @@ func (s *Source) Get(ctx context.Context, kind, id string) (wire.KBDetail, error
 	return wire.KBDetail{Kind: kind, ID: id, Meta: meta}, nil
 }
 
+// ConversationSnapshot captures the per-conversation metadata populated by Recent so a
+// targeted Day/Get retry after a process restart preserves unverified gating, origin
+// attribution, space, and title without re-running Recent.
+type ConversationSnapshot struct {
+	ID         string    `json:"id"`
+	Title      string    `json:"title,omitempty"`
+	Updated    time.Time `json:"updated,omitempty"`
+	Origin     string    `json:"origin,omitempty"`
+	Space      string    `json:"space,omitempty"`
+	Unverified bool      `json:"unverified,omitempty"`
+}
+
+// ExportConversationMeta returns the cached metadata for chatID (either already prefixed
+// with Prefix as in wire.KBEntry.ID, or a raw conversation ID even if it begins with Prefix).
+func (s *Source) ExportConversationMeta(chatID string) (ConversationSnapshot, bool) {
+	if s == nil {
+		return ConversationSnapshot{}, false
+	}
+	s.mu.Lock()
+	c, ok := s.known[chatID]
+	if !ok {
+		c, ok = s.known[Prefix+chatID]
+	}
+	s.mu.Unlock()
+	if !ok {
+		return ConversationSnapshot{}, false
+	}
+	return ConversationSnapshot{
+		ID:         c.ID,
+		Title:      c.Title,
+		Updated:    c.Updated,
+		Origin:     c.Origin,
+		Space:      c.Space,
+		Unverified: c.unverified,
+	}, true
+}
+
+// SeedConversationMeta restores previously exported conversation metadata into the in-memory
+// lookup map using each snapshot's raw Conversation.ID (never stripping Prefix a second time)
+// without overwriting any freshly probed turns already cached for the same id.
+func (s *Source) SeedConversationMeta(snaps []ConversationSnapshot) {
+	if s == nil || len(snaps) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.known == nil {
+		s.known = map[string]Conversation{}
+	}
+	for _, snap := range snaps {
+		id := strings.TrimSpace(snap.ID)
+		if id == "" {
+			continue
+		}
+		key := Prefix + id
+		cur, exists := s.known[key]
+		cur.ID = id
+		if snap.Title != "" || !exists {
+			cur.Title = snap.Title
+		}
+		if !snap.Updated.IsZero() || !exists {
+			cur.Updated = snap.Updated
+		}
+		if snap.Origin != "" || !exists {
+			cur.Origin = snap.Origin
+		}
+		if snap.Space != "" || !exists {
+			cur.Space = snap.Space
+		}
+		if snap.Unverified || !exists {
+			cur.unverified = snap.Unverified
+		}
+		s.known[key] = cur
+	}
+}
+
 // ClearProbeCache releases in-memory conversation turns cached during Stage-1 probing.
 func (s *Source) ClearProbeCache() {
 	s.mu.Lock()

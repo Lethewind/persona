@@ -323,6 +323,7 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/conversation.background-activity",
         "core/conversation.direction-handoff",
         "core/conversation.rewind-list",
+        "core/conversation.extension-panels",
         "core/conversation.chat-width",
         "core/conversation.bot-chats",
       ),

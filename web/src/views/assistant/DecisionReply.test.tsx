@@ -647,4 +647,43 @@ describe("DecisionReply keyboard, IME safety, and error handling", () => {
     ));
     expect(host.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")?.value).toBe("Preserved across offset format");
   });
+
+  it("notes that custom replies on finding-drop cards go to the supervisor without dropping findings and hides image attach", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ item: {}, delivered: "none" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    getState().features = ["decision_reply_images"];
+    const dropAsk: TodoAsk = {
+      ...ASK,
+      options: [
+        { label: "Keep investigating", leads_to: "continue" },
+        { label: "Drop findings", leads_to: "close", drops_findings: ["finding_1"] },
+      ],
+    };
+
+    act(() => root.render(
+      <DecisionReply
+        id="reply-finding-drop"
+        todo={makeTodo()}
+        ask={dropAsk}
+        target={{ conversation: "conv-main" }}
+        disabled={false}
+      />,
+    ));
+
+    expect(host.querySelector("[data-finding-drop-reply-note]")?.textContent).toBe(t("assistant-decisionrow.finding_drop_reply_note"));
+    expect(host.querySelector("[data-decision-reply-attach]")).toBeNull();
+
+    const textarea = host.querySelector<HTMLTextAreaElement>("[data-decision-reply] textarea")!;
+    setTextarea(textarea, "Only update section 1 for now");
+    act(() => { host.querySelector<HTMLFormElement>("[data-decision-reply]")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    await flush();
+
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/assistant/conversations/conv-main/route"))).toBe(true);
+    expect(host.querySelector("[data-decision-done]")?.textContent).toBe(t("assistant-brief.recorded_not_delivered"));
+  });
 });

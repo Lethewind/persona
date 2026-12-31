@@ -253,7 +253,7 @@ func FindingNotice(lang i18n.Lang, question string, options []assistantwire.Todo
 	if len(ids) > 0 {
 		finding = strings.Join(ids, ", ")
 	}
-	return i18n.T(lang, key, i18n.Args{"finding": finding, "decision": row.ID, "option": textfmt.Clip(textfmt.OneLine(row.Choice), 120)})
+	return i18n.T(lang, key, i18n.Args{"finding": finding, "decision": row.ID, "option": textfmt.Clip(textfmt.OneLine(row.Choice), 600)})
 }
 
 // OwnerFindingDrop reports whether d is decision dropID, still in force, in which a verified

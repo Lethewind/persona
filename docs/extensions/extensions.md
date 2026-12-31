@@ -4658,7 +4658,7 @@ using validated targets and in-app routes: it sends no message, changes no desti
 content to the extension, and Back returns to the page with its state. Navigating to `persona://terminal/<machine_id>`
 or `persona://ext-terminal/<ext_id>/<target_id>` **always requires explicit owner confirmation** on the client (even
 when the action omits `confirm`), and native terminal streams or credentials never pass through the extension. Every
-other `open` target (https, knowledge files, machine files) and the other assistant-only action fields (`reply`, `pop`,
+other `open` target (https, knowledge files, and machine files except beside a conversation) and the other assistant-only action fields (`reply`, `pop`,
 a page `push`) stay unavailable to extensions; cards (`overview_card`, `capsule_card`), `inbox_item`, and `*_section`
 slots strip all `open` actions.
 
@@ -4928,7 +4928,7 @@ In the manifest:
 ```
 
 - Only `nav_page` can name a `group` (#9071): `{"id": "workbench", "title": "工作台"}`, the id `^[a-z][a-z0-9-]{0,31}$` and the title 1–40 characters in the manifest's language, translated in `l10n/<language>.json` under `groups` (`{"groups": {"workbench": "Workbench"}}`). Pages of any extension naming the same id share the group (the first one listed names it). It is only where the page goes by default: the user can move any page to another group, rename, reorder or remove groups, and a removed group's pages go back to **Pages**. `GET …/-/ui` lists it as the place's `group`, its title in the request's language. A hub from before reads manifests strictly and refuses one with `group`; iOS and Android ignore the field until their own PRs.
-- Only `nav_page` can set `icon`, picked from the fixed set a row's icon uses (`NavIcon`, "Row icon / avatar / thumbnail" below): `extension` (default, old name `plugin`), `chart`, `gauge`, `list`, `bell`, `doc`, `calendar`, `money`, `person`, `chat`, `mail`, `link`, `folder`, `star`, `check`, `warning`, `clock`, `tag`, `search`, `settings`, the code-hosting names of UI version 4 (`branch`, `commit`, `code`, `pull_request`, `merge`, `file`) and the names UI version 6 adds; each client maps them to the icon with the same meaning in its own design system (the same one a row draws for the name),
+- Only `nav_page`, and a `side_panel` with `conversation`, can set `icon`, picked from the fixed set a row's icon uses (`NavIcon`, "Row icon / avatar / thumbnail" below): `extension` (default, old name `plugin`), `chart`, `gauge`, `list`, `bell`, `doc`, `calendar`, `money`, `person`, `chat`, `mail`, `link`, `folder`, `star`, `check`, `warning`, `clock`, `tag`, `search`, `settings`, the code-hosting names of UI version 4 (`branch`, `commit`, `code`, `pull_request`, `merge`, `file`) and the names UI version 6 adds; each client maps them to the icon with the same meaning in its own design system (the same one a row draws for the name),
   and draws unknown ones as `extension`. The web drew only the first eight, the code-hosting four and the UI version 6 names on a `nav_page` before #16281 (the rest as `extension`); iOS and Android drew the whole set.
 - Only `nav_page` can set `icon_color` (#10822): one of the named colors (`Color`, the same as a row's `icon_color`), for the page's icon in the sidebar. It is drawn only while the owner chose **Colored** in Settings › Appearance › **Sidebar icons** (off by default, `docs/design/DESIGN_SYSTEM.md` "Sidebar icon colors"); in **Monochrome**, and for a page without it, the icon stays the sidebar's neutral ink, and the open page's icon keeps the open row's ink either way. `GET …/-/ui` lists it as the place's `icon_color`. A hub from before reads manifests strictly and refuses one with `icon_color`; iOS and Android ignore the field until their own PRs (#10822 tracks them).
 - Only `overview_card` can set `opens`: the id of a `nav_page` or `plugin_page` of the same extension; without it the card is not tappable (buttons and rows inside the card still are).
@@ -4937,8 +4937,11 @@ In the manifest:
 
 **Placements not built** (evaluated, not opened for now; names reserved):
 
-- Chat toolbar actions (`session_action`): the chat page is the most used page and the one where opening speed matters most, and every chat opened would have to list the extensions' actions; the toolbar on phones is already full and buttons cannot wrap,
-  so they could only go into a menu, which is of little value; the actions act on an Agent's session, so an extension would need to read the session and drive the Agent to be useful, and those permissions (reading sessions, `agents.control`) do not exist yet.
+- Chat toolbar actions (`session_action`): an arbitrary button in a chat's toolbar that acts on the session. One narrow case is open, experimentally: a `side_panel` may be
+  opened from a conversation ("Opened from a conversation" below), which only shows a page. The three reasons the general slot stays closed, and how that case meets them: the chat
+  page is where opening speed matters most (the entry is drawn from the place list the web already holds, with no request, and the extension runs only once the panel is opened); the
+  toolbar is full on phones and cannot wrap (all of them share one entry, which the user places in the toolbar or ⋯ and which ships hidden); and an action needs to read the session (the conversation's id goes only to an
+  extension granted `assistant.read` or `agents.read`). Acting on a session from the toolbar is still not offered.
   To react to what Agents do, use "Events" (`agent.finished`, `agent.needs_you`) plus your own `nav_page` first.
 - An Agent detail section (`agent_section`): clients have no unified "Agent details" (on iOS it is the chat page's info panel, on the web the right-side panel), and it too would hand the session to the extension; it waits until there is a permission to read sessions.
 
@@ -4981,6 +4984,45 @@ When the app draws a slot, it states in `context` whom it is drawing for and whe
 | `machine` | `machine_section`: machine id (machine name also accepted) | `{id, name, os, online}`; `machine_section` without it returns 404 |
 | `launcher` | `launcher_section`: launcher name (`machine` is the computer it is on) | `{name, base_url, query_id}`, see "Declarative UI" above |
 | `item` | `inbox_item`: the Inbox item's id | `{id, title, summary?, tier?, reason?, done, meta, extra?}`, see "Inbox items" below; `inbox_item` without it returns 404 |
+| `conversation` | `side_panel` with `conversation`: the one shown beside it | `{kind, id, machine_id?}`, see "Opened from a conversation" below; left out when the extension may not read that kind |
+
+### Opened from a conversation
+
+Experimental: the field and what it carries may still change. A `side_panel` with `"conversation": true` is a page
+about the conversation beside it: the files made in it, notes on it, a summary. The web offers it in the
+header of a conversation and tells the extension which conversation is shown.
+
+```json
+"contributes": {"ui": [
+  {"id": "files", "title": "Files made", "placement": "side_panel", "icon": "doc", "conversation": true}
+]},
+"permissions": {"hub": ["assistant.read", "agents.read"]}
+```
+
+- **Where it is offered.** In Persona conversations when the extension is granted `assistant.read`, in Agent sessions
+  when it is granted `agents.read`. The hub works this out from the manifest and the grant and lists the kinds as the
+  place's `conversations` (`["assistant", "agent"]`) in `GET …/-/ui`, the list the web already loads for the sidebar:
+  drawing the entry sends no request and calls no extension. The entry is the placement
+  `core/conversation.extension-panels`: hidden as shipped, like every new optional entry, and turned on in Settings ›
+  Interface Layout, for the toolbar or ⋯, separately for wide and narrow headers. It carries the panel's title and icon; with several such
+  panels it stands for the open one, else the first the hub lists, and the others open from ⌘K. A conversation that is unlisted, or a Health one, does not offer it.
+- **What the extension is told.** `ui.render` and `ui.action` carry `conversation`: `{"kind": "assistant", "id": "…"}`
+  (the id `assistant.conversations` lists) or `{"kind": "agent", "id": "…", "machine_id": "…"}`. Only what names it:
+  title and messages are read through the granted scope as ever. The hub drops it for a kind the extension may not
+  read and for every other placement. It is absent when no conversation has been shown, so draw something without it.
+- **Opening a file.** Beside a conversation, an action's `open` may also be a file on a computer:
+  `persona://file/<machine>/<path>`, each part percent-encoded. The app shows it in its own file viewer in the same
+  panel, with everything that viewer has (a web page in its sandbox with scripts off, PDF, Office, tables, the wide
+  view), and Back returns to the extension's page. The user reads it with their own access: nothing of the file goes to
+  the extension, and it needs no more permission. An older hub leaves such an action out, so set `engines.persona` to the
+  first build that has it. Everywhere else a file target stays unavailable to extensions.
+- **Moving between conversations.** The panel stays open and is drawn anew, without the state it had, for the
+  conversation now shown; an answer still on its way for the one before is dropped. A page without a conversation
+  leaves the panel as it was. While the server or its assistant is out of reach the panel keeps what it shows and
+  asks again by itself; it says so when that takes longer than about 15 seconds.
+- **Consent and older hubs.** The install preview says the extension learns which conversation is open, and an upgrade that adds
+  the field asks again. A hub from before reads manifests strictly and refuses the field: set `engines.persona` to the
+  first build that has it. Clients that do not draw `side_panel` ignore it.
 
 ### Side panel pages
 
@@ -5005,7 +5047,7 @@ is a declarative View drawn exactly like a `nav_page` (the same components, `ui.
   goes on the panel's own stack, with the view's own Back, and never moves the browser's history. A push naming another
   of the extension's pages must name a full page (`nav_page`, `extension_page`); no push, `opens` or `fallback_ui`
   can name a `side_panel` (`push_not_page`), since it is the user's to open.
-- **What it cannot have.** `icon`, `icon_color`, `group`, `opens`, `fallback_ui` and `web_bundle` are a full page's or a
+- **What it cannot have.** `icon` (unless it opens from a conversation, below), `icon_color`, `group`, `opens`, `fallback_ui` and `web_bundle` are a full page's or a
   card's fields; a side panel with one fails the manifest check.
 - **Remembering.** The web keeps the panel's last state in this browser, as it keeps a `nav_page`'s, so the page opens
   where the user left it after a reload; the extension keeps whatever must survive elsewhere (a book's reading position)

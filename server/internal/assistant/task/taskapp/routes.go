@@ -293,6 +293,9 @@ func RouteConversation(w http.ResponseWriter, r *http.Request, start func(func()
 	} else if answered.Delivered == "pending" {
 		apierr.WriteJSON(w, map[string]any{"item": it, "delivered": "pending", "delivery_ref": answered.DeliveryRef})
 		return
+	} else if answered.Delivered == "none" {
+		apierr.WriteJSON(w, map[string]any{"item": it, "delivered": "none"})
+		return
 	}
 	apierr.WriteJSON(w, map[string]any{"item": it})
 }

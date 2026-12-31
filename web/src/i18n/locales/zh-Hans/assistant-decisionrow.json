@@ -88,6 +88,7 @@
   "menu_another": "换个方式回答",
   "ask_in_main_detail": "先去主对话里和 Persona 聊聊",
   "write_another": "写别的回答",
+  "finding_drop_reply_note": "自定义回复会转交督办处理，不会放弃调查项；如需放弃请直接点击上方选项。",
   "follow_up_head": "选了会发出",
   "source_head": "这件事从哪来",
   "source_outside_script": "来自脚本「{name}」",

@@ -24,10 +24,10 @@ SWITCH = 'PERSONA_LEAN_DEV_BUILD'
 # What the iPhone app depends on in every build, in project.yml's order, and what only the whole build adds. A package
 # that gives the app more than one product is listed once per product, as package/product.
 ALWAYS = ['LiveCommunicationKit.framework', 'PersonaWire', 'PersonaWire/PersonaExtensionWire', 'PersonaClientInfo',
-          'PersonaAppCore', 'PersonaSettings', 'PersonaChat', 'PersonaWidgets', 'PersonaNotify', 'MarkdownUI', 'BeautifulUI',
-          'PersonaSSH', 'PersonaKit', 'PersonaCore', 'PersonaTerminalVT', 'MarqueeGlow', 'SentrySDK/Sentry', 'PersonaScreenKit',
-          'PersonaInputKit', 'PersonaModuleAPI', 'PersonaNavigationSchedules', 'PersonaIntegrations', 'PersonaAgentSwitch',
-          'TasksKernel/TasksKernel', 'TasksKernel/PersonalTodos', 'TasksKernel/TaskWorkspace']
+          'PersonaAppCore', 'PersonaSettings', 'PersonaChat', 'PersonaAssistant', 'PersonaWidgets', 'PersonaNotify', 'MarkdownUI',
+          'BeautifulUI', 'PersonaSSH', 'PersonaKit', 'PersonaCore', 'PersonaTerminalVT', 'MarqueeGlow', 'SentrySDK/Sentry',
+          'PersonaScreenKit', 'PersonaInputKit', 'PersonaModuleAPI', 'PersonaNavigationSchedules', 'PersonaIntegrations',
+          'PersonaAgentSwitch', 'TasksKernel/TasksKernel', 'TasksKernel/PersonalTodos', 'TasksKernel/TaskWorkspace']
 WHOLE_ONLY = ['PersonaWatch', 'PersonaShare']
 # Scripts that run `xcodegen generate` on a spec other than apple/project.yml, which the switch does not touch.
 OTHER_PROJECTS = {
@@ -107,6 +107,7 @@ class LeanDevBuildTests(unittest.TestCase):
             'PersonaAppCore': {'Persona', 'PersonaVision', 'PersonaTests'},
             'PersonaSettings': {'Persona', 'PersonaVision'},
             'PersonaChat': {'Persona', 'PersonaVision'},
+            'PersonaAssistant': {'Persona', 'PersonaVision', 'PersonaTests'},
         }
         for switches in ({}, {SWITCH: 'YES'}, {'PERSONA_CORE_ONLY': 'YES'}, {SWITCH: 'YES', 'PERSONA_CORE_ONLY': 'YES'}):
             with self.subTest(switches=switches):
@@ -428,6 +429,10 @@ class LeanBuildNoteTests(unittest.TestCase):
     def test_chat_package_changes_are_covered_by_the_lean_build(self):
         self.write('apple/Packages/PersonaChat/Sources/PersonaChat/ComposerBannerCoordinator.swift', 'new\n')
         self.commit('composer priority')
+        self.assertEqual(self.note(), '')
+
+    def test_assistant_logic_is_not_skipped_by_the_lean_build(self):
+        self.write('apple/Packages/PersonaAssistant/Sources/PersonaAssistant/AssistantStartDecision.swift', 'new\n')
         self.assertEqual(self.note(), '')
 
     def test_a_client_info_package_change_names_the_whole_build(self):

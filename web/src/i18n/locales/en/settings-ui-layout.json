@@ -483,6 +483,8 @@
   "item_header_direction_handoff": "New Direction Chat",
   "item_header_direction_handoff_desc": "Hand off an active direction to a fresh conversation while carrying over its summary and open tasks.",
   "item_header_rewind": "Rewind…",
+  "item_header_extension_panels": "Extension panels",
+  "item_header_extension_panels_desc": "Open an installed extension's panel for this conversation, such as the files made in it",
   "item_header_rewind_desc": "Pick any earlier turn, whoever started it, and go back to before it.",
   "item_header_export": "Export Chat",
   "item_header_export_desc": "Download the full conversation as Markdown.",

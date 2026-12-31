@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import PersonaAssistant
 import SwiftUI
 
 /// The new-conversation page's call (docs/assistant/voice.md 6.14, #31254): where there is no conversation to bind yet (a

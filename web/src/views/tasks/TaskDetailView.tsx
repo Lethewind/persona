@@ -2738,33 +2738,40 @@ export function TaskDetailView({
                         </div>
 
                         {(!expiredQuestions || expiredQuestions.length <= 1) && (
-                          <div className="flex items-center gap-2">
-                            <input
-                              type="text"
-                              value={askReplyText}
-                              placeholder={t("tasks-core.ask_reply_placeholder")}
-                              onChange={(e) => setAskReplyText(e.target.value)}
-                              {...askIme.handlers}
-                              onFocus={askIme.reset} // the last question's field may have gone mid-word
-                              onBlur={askIme.onBlur}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" && !askIme.busy(e.nativeEvent) && askReplyText.trim()) {
-                                  e.preventDefault();
-                                  answerAskText();
-                                }
-                              }}
-                              className="tasks-core-input flex-1"
-                            />
-                            {/* sends a custom text reply to the active ask card */}
-                            <Button
-                              tone="secondary"
-                              size="sm"
-                              disabled={!askReplyText.trim()}
-                              busy={busyAction === "ask-text"}
-                              onClick={answerAskText}
-                            >
-                              {t("tasks-core.ask_send")}
-                            </Button>
+                          <div className="flex flex-col gap-1">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={askReplyText}
+                                placeholder={t("tasks-core.ask_reply_placeholder")}
+                                onChange={(e) => setAskReplyText(e.target.value)}
+                                {...askIme.handlers}
+                                onFocus={askIme.reset} // the last question's field may have gone mid-word
+                                onBlur={askIme.onBlur}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" && !askIme.busy(e.nativeEvent) && askReplyText.trim()) {
+                                    e.preventDefault();
+                                    answerAskText();
+                                  }
+                                }}
+                                className="tasks-core-input flex-1"
+                              />
+                              {/* sends a custom text reply to the active ask card */}
+                              <Button
+                                tone="secondary"
+                                size="sm"
+                                disabled={!askReplyText.trim()}
+                                busy={busyAction === "ask-text"}
+                                onClick={answerAskText}
+                              >
+                                {t("tasks-core.ask_send")}
+                              </Button>
+                            </div>
+                            {options.some((o) => o.drops_findings?.length) && (
+                              <p data-finding-drop-reply-note className="text-label text-ink-2">
+                                {t("assistant-decisionrow.finding_drop_reply_note")}
+                              </p>
+                            )}
                           </div>
                         )}
                       </>

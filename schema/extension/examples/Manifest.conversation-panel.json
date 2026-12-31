@@ -1,0 +1,30 @@
+{
+  "manifest_version": 1,
+  "id": "example-notes",
+  "name": "Notes Example",
+  "version": "1.0.0",
+  "engines": {
+    "extension_protocol": 1
+  },
+  "runtime": {
+    "command": "bin/example-notes",
+    "rpc": "stdio"
+  },
+  "permissions": {
+    "hub": [
+      "assistant.read",
+      "agents.read"
+    ]
+  },
+  "contributes": {
+    "ui": [
+      {
+        "id": "notes",
+        "title": "Notes",
+        "placement": "side_panel",
+        "icon": "doc",
+        "conversation": true
+      }
+    ]
+  }
+}
