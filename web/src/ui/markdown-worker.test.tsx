@@ -5,12 +5,14 @@
 // suite) take the synchronous fallback in Markdown.test.ts and markdown-stream.test.tsx.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import type { Components } from "react-markdown";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HighlightPriority } from "../lib/markdown-highlight";
 import { createPrng } from "../test/mbt-engine";
 import { Markdown } from "./Markdown";
 import { forgetMarkdown } from "./markdown-cache";
 import { compileMarkdownSync } from "./markdown-compile";
+import { MarkdownFileLinks, MarkdownOverride } from "./markdown-context";
 import { compileInWorker, markdownWorkerSupported, requestHighlight, resetMarkdownWorkerForTests, warmupMarkdownWorker } from "./markdown-worker";
 import { forgetShown } from "./stream/wordFade";
 import type { MarkdownWorkerReply, MarkdownWorkerRequest } from "./markdown-worker-protocol";
@@ -195,6 +197,54 @@ describe("the lazy Markdown worker", () => {
       expect(host.querySelector("a")?.getAttribute("href")).toContain("path=%2Frepo%2Fsrc%2Fa.ts");
     }, { timeout: 2000 });
     expect(host.querySelector("strong")?.textContent).toBe("加粗");
+    resetPathPresence();
+    unmount();
+  });
+
+  it("draws a finished reply again only when its tree, components or URL filter change", async () => {
+    const { resetPathPresence } = await import("../lib/path-presence");
+    resetPathPresence();
+    FakeWorker.handler = null;
+    const text = "**bold** in src/a.ts, see [notes](file:///tmp/notes.txt)";
+    const { host, root, unmount } = mount();
+    let draws = 0;
+    const strong = (mark: string): Components => ({ strong: ({ children }) => { draws++; return <strong>{mark}{children}</strong>; } });
+    const override = (components: Components) => ({ source: text, text, rehype: [], components, key: "marks" });
+    const plain = override(strong(""));
+    const marked = override(strong("* "));
+    const draw = (over: typeof plain, openFile: (() => void) | null = null, mid?: string) => act(async () => root.render(
+      <MarkdownFileLinks.Provider value={openFile}>
+        <MarkdownOverride.Provider value={over}><Markdown text={text} mid={mid} cwd="/repo" /></MarkdownOverride.Provider>
+      </MarkdownFileLinks.Provider>,
+    ));
+    const answer = async (index: number) => {
+      await vi.waitFor(() => expect(compileRequests(worker).length).toBeGreaterThan(index), { timeout: 2000 });
+      const { id, request } = compileRequests(worker)[index];
+      await act(async () => worker.reply({ kind: "compile-result", id, result: compileMarkdownSync(request) }));
+    };
+    await draw(plain, null, "mac");
+    const worker = FakeWorker.instances[0];
+    await answer(0);
+    expect(draws).toBe(1);
+
+    // The path answer asks for another tree. Until it is there, the one on screen is left alone.
+    await act(() => vi.waitFor(() => expect(compileRequests(worker)).toHaveLength(2), { timeout: 2000 }));
+    expect(draws).toBe(1);
+    await answer(1);
+    expect(draws).toBe(2);
+    expect([...host.querySelectorAll("a")].map((a) => a.textContent)).toEqual(["a.ts", "notes"]);
+
+    await draw(marked, null, "mac");
+    expect(compileRequests(worker)).toHaveLength(2); // the same tree
+    expect(host.querySelector("strong")?.textContent).toBe("* bold");
+
+    // Without a computer a file: link opens only where the page around it opens files.
+    await draw(marked);
+    await answer(2);
+    expect(host.querySelector("a[role=link]")).toBeNull();
+    await draw(marked, () => {});
+    expect(compileRequests(worker)).toHaveLength(4); // not answered: still the tree from before
+    expect(host.querySelector("a[role=link]")?.textContent).toBe("notes");
     resetPathPresence();
     unmount();
   });

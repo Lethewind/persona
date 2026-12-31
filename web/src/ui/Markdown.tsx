@@ -4,7 +4,7 @@ import remarkGfm from "./remark-gfm-parse";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkMath from "remark-math";
 import type { Pluggable, PluggableList } from "unified";
-import { linkRoute, openLink, type LinkRoute } from "../lib/links";
+import { currentHubAddresses, linkRoute, openLink, type LinkRoute } from "../lib/links";
 import { activatePendingLink, auxClickLink, clickLink, linkHref, parseConversationScheme, prefetchLink, resolveConversationMatch } from "../lib/link-more";
 import type { LinkRoutingContext } from "../lib/link-routing-engine";
 import { canShowLinkRoutingPicker } from "../lib/link-routing-picker-state";
@@ -13,7 +13,7 @@ import { isMachineRef, isWindowsDrivePath, resolveRef, windowsFilePath } from ".
 import { linkLine } from "../lib/file-links";
 import { sameManager, useLinkManager } from "../lib/manager-choice";
 import { useReadOnlyFile } from "../lib/panel";
-import { useStore, type State } from "../lib/store";
+import { larkOn, useStore, type State } from "../lib/store";
 import { conversationTitle } from "../lib/conversations";
 import { sessionTitle } from "../lib/format";
 import type { Session } from "../lib/types";
@@ -41,6 +41,7 @@ import { hasMath } from "./markdown-syntax";
 import { loadSerifFontFaces } from "./font-faces";
 import { usePathLinks } from "../lib/path-presence";
 import { StreamChunk } from "./stream/Chunk";
+import type { ChunkPathLinks } from "./stream/chunk-path-links";
 import { longMarkdownBlocks, type LongMarkdownBlock } from "./stream/chunks";
 import { codeHighlight, hasLanguageFence, HighlightWanted, useAskHighlight, useBlockHighlight, useHighlight } from "./stream/highlight";
 import { useKatexStyle, useMath } from "./stream/math";
@@ -1292,16 +1293,25 @@ function RichMarkdown({ text, pictureText, small, compact, mid, sid, cwd, stream
   // Keep the viewer scoped to the entire reply even when other blocks are unmounted. Draft link behavior is carried
   // by the dedicated draft anchor/components, not by this picture context.
   const picturesContext = useMemo(() => ({ text: pictureText, ask: Boolean(askImages), mid, cwd, replyItem }), [pictureText, askImages, mid, cwd, replyItem]);
-  // Keep file labels intact while the message is being written. Reuse the plugin list when there are no paths.
+  // Keep file labels intact while the message is being written.
   const compactFileLinks = Boolean(key && !streaming);
-  const rehypePlugins = useMemo<PluggableList>(
-    () =>
+  const hub = linkedHub();
+  // The plugin list around the path-link step. It does not depend on the path answers, so they leave sealed chunks alone.
+  const pluginsWith = useMemo(
+    () => (pathLinks: Pluggable[]): PluggableList =>
       sharePreview
         ? [...(highlight ? [highlight] : [])]
-        : [...(wantsAgentEmbed ? [rehypeAgentEmbeds] : []), ...(images ? [[images, { local: Boolean(mid) }] as [typeof images, { local: boolean }]] : []), ...(katex ? [katex] : []), ...(highlight ? [highlight] : []), ...(key ? [rehypePathLinks(linkable, (path) => compactFileLinks && stat(path)?.kind === "file")] : []), rehypeTableBreaks, rehypeLinkedCode, ...(over ? over.rehype : [])],
+        : [...(wantsAgentEmbed ? [rehypeAgentEmbeds] : []), ...(images ? [[images, { local: Boolean(mid) }] as [typeof images, { local: boolean }]] : []), ...(katex ? [katex] : []), ...(highlight ? [highlight] : []), ...pathLinks, rehypeTableBreaks, rehypeLinkedCode, ...(over ? over.rehype : [])],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [key, highlight, katex, images, wantsAgentEmbed, Boolean(mid), compactFileLinks, over, sharePreview],
+    [highlight, katex, images, wantsAgentEmbed, Boolean(mid), over, sharePreview, hub],
   );
+  // The answers as `key` has them, copied: sealed chunks are compared with what they were drawn from.
+  const links = useMemo<ChunkPathLinks | null>(
+    () => (key ? { linkable, files: new Set(compactFileLinks ? paths.filter((path) => stat(path)?.kind === "file") : []), asked: new Map() } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [key, compactFileLinks],
+  );
+  const rehypePlugins = useMemo(() => pluginsWith(links ? [rehypePathLinks(links.linkable, (path) => links.files.has(path))] : []), [pluginsWith, links]);
   const urlTransform = sharePreview ? sharePreviewUrl : !outward && (mid || openFile) ? machineMarkdownUrl : markdownUrl;
   const chunks = prepared.chunks;
   const fallback = fadeFallback && cacheOn
@@ -1328,7 +1338,7 @@ function RichMarkdown({ text, pictureText, small, compact, mid, sid, cwd, stream
       >
         {chunks ? (
           chunks.map((c, index) => (
-            <StreamChunk key={c.start} start={c.start} content={c.content} remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components} urlTransform={urlTransform} fade={wordFade} plain={Boolean(wordFade && !streaming)} wholeDocument={chunks.length === 1} streaming={Boolean(streaming)} sealed={index < chunks.length - 1} pendingCard={index === chunks.length - 1 ? pendingCard : undefined} />
+            <StreamChunk key={c.start} start={c.start} content={c.content} remarkPlugins={remarkPlugins} rehypePlugins={pluginsWith} links={links} components={components} urlTransform={urlTransform} fade={wordFade} plain={Boolean(wordFade && !streaming)} wholeDocument={chunks.length === 1} streaming={Boolean(streaming)} sealed={index < chunks.length - 1} pendingCard={index === chunks.length - 1 ? pendingCard : undefined} />
           ))
         ) : cacheOn ? (
           <FinishedMarkdown
@@ -1362,6 +1372,10 @@ function RichMarkdown({ text, pictureText, small, compact, mid, sid, cwd, stream
     </HighlightWanted.Provider>
   );
 }
+
+/** What links and pictures read as they are drawn without following it: the hub's addresses and whether Lark is on, known
+ *  from its hello on. What is kept from an earlier render is drawn again when this changes. */
+const linkedHub = () => `${larkOn()} ${currentHubAddresses().map((a) => a.origin + a.base).join(" ")}`;
 
 type FinishedMarkdownProps = {
   text: string;
@@ -1483,7 +1497,12 @@ function FinishedMarkdown({
   useEffect(() => {
     if (freshTree) onTreeReady?.(text);
   }, [freshTree, text, onTreeReady]);
-  if (tree) return renderMarkdown(tree, components, urlTransform);
+  const hub = linkedHub();
+  // A path answer or a plugin load renders this block again while the tree on screen stays the same: with the same
+  // elements React skips what is in it.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const drawn = useMemo(() => (tree ? renderMarkdown(tree, components, urlTransform) : null), [tree, components, urlTransform, hub]);
+  if (tree) return drawn;
   if (fallback) return fallback;
   return <MarkdownText text={text} small={small} compact={compact} />;
 }
