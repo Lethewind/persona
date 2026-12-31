@@ -1,7 +1,7 @@
 /** @jsxImportSource @persona/extension */
 import { describe, expect, test } from "bun:test";
 import {
-  Button, Code, Field, Grid, Graph, Map as MapView, Progress, Section, Text, View, callback, createElement, mount, useEffect, useFetch, useInterval, useState,
+  Button, Chart, Code, Field, Grid, Graph, Header, Map as MapView, Progress, Section, Table, Text, View, callback, createElement, mount, useEffect, useFetch, useInterval, useState,
   type TimerAdapter, type Renderer, type UIEvent,
 } from "./ui.ts";
 
@@ -225,6 +225,59 @@ describe("server JSX reconciler", () => {
     expect(map.show_list).toBe(true);
     await session.event({ generation: session.generation, version: session.current().version, eventId: "map-event", actionId: map.markers[0].action.id, key: "map", values: {} });
     expect(calls).toBe(1);
+    session.dispose();
+  });
+
+  test("preserves View display_mode and newly synced Chart, Table, Header, and Graph props", () => {
+    const session = mount(
+      <View key="root" display_mode="side_panel">
+        <Section key="main">
+          <Header key="header" title="Overview" thumbnail={{ url: "https://example.com/cover.png", aspect: "wide" }} />
+          <Chart
+            key="chart"
+            kind="line"
+            unit="ms"
+            right_unit="%"
+            series={[{ name: "Latency", points: [{ label: "t1", value: 120 }] }]}
+            reference_lines={[{ value: 100, label: "Target", tone: "good" }]}
+            reference_bands={[{ from: 80, to: 120, label: "Normal", tone: "neutral" }]}
+          />
+          <Table
+            key="table"
+            columns={[{ title: "Name" }, { title: "Status" }]}
+            rows={[["api", "ok"]]}
+            sortable={true}
+            cell_styles={[{ row: 0, col: 1, tone: "good", badge: { text: "OK", tone: "good" } }]}
+          />
+          <Graph
+            key="graph"
+            nodes={[{ id: "a", title: "Step A" }, { id: "b", title: "Step B" }]}
+            edges={[{ from: "a", to: "b" }]}
+            steps={[{ title: "Start", nodes: ["a"], edges: [{ from: "a", to: "b" }] }]}
+          />
+        </Section>
+      </View>,
+      allow,
+    );
+    const { view } = session.current();
+    expect(view.display_mode).toBe("side_panel");
+    const [header, chart, table, graph] = view.sections[0].items;
+    expect(header).toMatchObject({ type: "header", thumbnail: { url: "https://example.com/cover.png", aspect: "wide" } });
+    expect(chart).toMatchObject({
+      type: "chart",
+      right_unit: "%",
+      reference_lines: [{ value: 100, label: "Target", tone: "good" }],
+      reference_bands: [{ from: 80, to: 120, label: "Normal", tone: "neutral" }],
+    });
+    expect(table).toMatchObject({
+      type: "table",
+      sortable: true,
+      cell_styles: [{ row: 0, col: 1, tone: "good", badge: { text: "OK", tone: "good" } }],
+    });
+    expect(graph).toMatchObject({
+      type: "graph",
+      steps: [{ title: "Start", nodes: ["a"], edges: [{ from: "a", to: "b" }] }],
+    });
     session.dispose();
   });
 

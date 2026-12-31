@@ -1,5 +1,5 @@
 import type * as Wire from "./wire.ts";
-import { callbackTag, elementTag, nativeTag, Fragment, type CallbackAction, type Element, type Node, type NativeType } from "./components.ts";
+import { callbackTag, elementTag, nativeTag, Fragment, type CallbackAction, type Element, type Node, type NativeType, type SectionProps, type ViewProps } from "./components.ts";
 import { withHooks, type EffectHook, type FetchAdapter, type HookOwner, type Instance, type StateAdapter, type TimerAdapter } from "./hooks.ts";
 
 /** Mounted sections require stable keys even though legacy snapshot sections permit none. */
@@ -34,18 +34,18 @@ const defaultState: StateAdapter = { create<T>(initial: T) { let value = initial
 const defaultTimers: TimerAdapter = { setInterval: (fn, ms) => globalThis.setInterval(fn, ms), clearInterval: (id) => globalThis.clearInterval(id as ReturnType<typeof setInterval>) };
 
 // Only the fixed native vocabulary is accepted, also when JS callers bypass TypeScript.
-const fields: { [T in NativeType]: readonly (keyof Omit<Extract<Wire.Component, { type: T }>, "type" | "key">)[] } = {
+const fields = {
   text: ["text", "style"], metric: ["label", "value", "detail", "tone", "icon", "icon_color", "spark"],
   progress: ["label", "ratio", "detail", "tone"], row: ["title", "subtitle", "value", "badge", "action", "icon", "avatar", "thumbnail", "icon_color", "control", "actions", "spark"],
   button: ["title", "action", "role"], link: ["title", "url"], field: ["name", "label", "kind", "bind", "value", "choices", "placeholder", "earliest", "latest", "detail"],
-  divider: [], chart: ["kind", "series", "title", "unit", "stacked", "detail", "center", "rising"], stat_grid: ["stats"],
-  segmented: ["name", "choices", "value", "action"], markdown: ["text"], table: ["columns", "rows", "caption"],
-  empty: ["title", "detail", "icon", "button", "icon_color"], loading: ["title"], header: ["title", "subtitle", "badges", "facts", "avatar"],
+  divider: [], chart: ["kind", "series", "title", "unit", "stacked", "detail", "center", "rising", "reference_lines", "reference_bands", "right_unit"], stat_grid: ["stats"],
+  segmented: ["name", "choices", "value", "action"], markdown: ["text"], table: ["columns", "rows", "caption", "sortable", "cell_styles"],
+  empty: ["title", "detail", "icon", "button", "icon_color"], loading: ["title"], header: ["title", "subtitle", "badges", "facts", "avatar", "thumbnail"],
   breadcrumb: ["crumbs"], file_tree: ["entries", "selected", "action", "expand"], code: ["path", "language", "text", "start_line", "highlight", "truncated", "load", "line_url", "navigate"],
   diff: ["path", "old_path", "status", "language", "additions", "deletions", "binary", "collapsed", "hunks", "threads", "load", "expand", "comment", "context", "viewed", "mark_viewed", "revision", "generated", "similarity", "draft", "suggestions"],
   comment_thread: ["title", "comments", "resolved", "reply"], composer: ["name", "placeholder", "value", "buttons"],
   image: ["src", "alt", "caption", "aspect", "fit", "no_zoom"], grid: ["tiles", "max_columns"], carousel: ["title", "tiles", "width"],
-  graph: ["nodes", "edges", "layout", "direction", "selected", "folded"],
+  graph: ["nodes", "edges", "steps", "layout", "direction", "selected", "folded"],
   scene: ["alt", "caption", "poster", "camera", "shapes", "labels", "pins"],
   map: ["title", "alt", "caption", "aspect", "viewport", "markers", "routes", "links", "static", "show_list"],
   cell_strip: ["title", "caption", "cells"],
@@ -53,7 +53,19 @@ const fields: { [T in NativeType]: readonly (keyof Omit<Extract<Wire.Component, 
   diagram: ["alt", "view_box", "aspect", "nodes"],
   formula: ["title", "terms", "caption"],
   control_bar: ["kind", "label", "bind", "options", "min", "max", "step", "unit"],
-};
+} as const satisfies { [T in NativeType]: readonly (keyof Omit<Extract<Wire.Component, { type: T }>, "type" | "key" | "span" | "visible" | (T extends "progress" ? "style" : never)>)[] };
+const viewAllowed = ["title", "state", "no_cache", "model", "display_mode", "refresh_after", "search", "filter", "tabs", "layout", "review"] as const satisfies readonly (keyof Omit<ViewProps, "key" | "children">)[];
+const sectionAllowed = ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns", "collapsible", "collapsed", "visible"] as const satisfies readonly (keyof Omit<SectionProps, "key" | "children">)[];
+type AssertNever<T extends never> = T;
+type MissingNativeFields = {
+  [T in NativeType]: Exclude<
+    keyof Omit<Extract<Wire.Component, { type: T }>, "type" | "key" | "span" | "visible" | (T extends "progress" ? "style" : never)>,
+    (typeof fields)[T][number]
+  >;
+}[NativeType];
+type _AssertAllNativeFieldsAllowed = AssertNever<MissingNativeFields>;
+type _AssertAllViewFieldsAllowed = AssertNever<Exclude<keyof Omit<ViewProps, "key" | "children">, (typeof viewAllowed)[number]>>;
+type _AssertAllSectionFieldsAllowed = AssertNever<Exclude<keyof Omit<SectionProps, "key" | "children">, (typeof sectionAllowed)[number]>>;
 // Length-prefixed segments stay unambiguous without repeatedly JSON-escaping ancestor paths.
 function pathPart(parent: string, ...segments: string[]): string {
   return parent + segments.map(segment => `${segment.length}:${segment}`).join("");
@@ -233,8 +245,8 @@ export class Renderer implements HookOwner {
       const key = addKey(element.key);
       const identity = nativeIdentity(JSON.stringify([path, kind]));
       const { children, ...props } = element.props;
-      const allowed: readonly string[] = kind === "view" ? ["title", "state", "no_cache", "model", "refresh_after", "search", "filter", "tabs", "layout", "review"]
-        : kind === "section" ? ["title", "footer", "more", "pane", "span", "icon", "icon_color", "link", "columns", "collapsible", "collapsed", "visible"]
+      const allowed: readonly string[] = kind === "view" ? viewAllowed
+        : kind === "section" ? sectionAllowed
         : [...fields[kind], "span", "visible"];
       if (!allowed || Object.keys(props).some((name) => !allowed.includes(name))) throw new Error("unknown native component prop");
       if (kind === "view" || kind === "section") {

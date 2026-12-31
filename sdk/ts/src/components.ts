@@ -1,10 +1,10 @@
 import type * as Wire from "./wire.ts";
 
 /** Extension actions retain native confirmation/submit/navigation metadata. */
-export type ActionOptions = Omit<Wire.Action, "id" | "reply" | "open" | "pop" | "push" | "copy"> & {
+export type ActionOptions = Pick<Wire.Action, "confirm" | "submit" | "values"> & {
   push?: Omit<Wire.Push, "page">;
 };
-export type NativeAction = ActionOptions & Pick<Wire.Action, "id" | "copy">;
+export type NativeAction = ActionOptions & Pick<Wire.Action, "id" | "copy" | "set" | "upload">;
 export type Values = Readonly<Record<string, string>>;
 export interface ActionContext { readonly signal: AbortSignal }
 export const callbackTag: unique symbol = Symbol("callback");
@@ -37,14 +37,15 @@ export function callback<T = Values>(
 }
 
 /** Derive every native prop, including nested action slots, from generated wire types. */
-export type UIProps<T> = T extends Wire.Action ? NativeAction | CallbackAction
+export type UIProps<T> = T extends Wire.Action
+  ? ([Wire.Action] extends [T] ? NativeAction | CallbackAction : { [K in keyof T]: UIProps<T[K]> })
   : T extends readonly (infer Item)[] ? UIProps<Item>[]
   : T extends object ? { [K in keyof T]: UIProps<T[K]> }
   : T;
 export type NativeType = Exclude<Wire.Component["type"], "html">;
 export type ComponentProps<T extends NativeType> = UIProps<Omit<Extract<Wire.Component, { type: T }>, "type" | "key" | (T extends "grid" | "carousel" ? "tiles" : T extends "progress" ? "style" : never)>> & { key: string }
   & (T extends "grid" | "carousel" ? { tiles: UIProps<Wire.Tile & { key: string }>[] } : {});
-export type ViewProps = UIProps<Omit<Wire.View, "sections" | "pages" | "fallback">> & { key: string; children?: Node };
+export type ViewProps = UIProps<Omit<Wire.View, "sections" | "pages" | "fallback" | "counts" | "entry_count" | "needs_look">> & { key: string; children?: Node };
 export type SectionProps = UIProps<Omit<Wire.Section, "items" | "key">> & { key: string; children?: Node };
 
 export const elementTag: unique symbol = Symbol("element");
