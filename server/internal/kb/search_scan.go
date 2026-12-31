@@ -179,7 +179,7 @@ func (s *tieredScan) lanes(o searchOrder, extra []scanCandidate) scanLanes {
 				if c.path == "" {
 					c.path = d.fullPath(s.engine.Store.Dir)
 				}
-				c.st = statFile(c.path)
+				c.st = s.req.statCandidate(d.rel, c.path)
 				if !s.stats.visibilityRedacted() {
 					s.stats.noteStat()
 				}
@@ -340,6 +340,9 @@ func (s *tieredScan) readCandidate(c *scanCandidate) (*findText, bool) {
 			}
 		}
 	}
+	if s.req.dirtyLogShard(d.rel) {
+		return s.readDirtyLogShard(path, st), false
+	}
 	if t, ok := s.spill[d.rel]; ok {
 		return t, countOnly
 	}
@@ -390,7 +393,9 @@ func (p *searchPlan) refreshDelta(order searchOrder, u *directoryUse, dirty map[
 		}
 	}
 	for rel := range dirty {
-		delta.addRanked(rankedEntry(rel), s.kindFilter, s.req.messages)
+		if !skipDirtyLogShard(s.engine.Store.Dir, rel) {
+			delta.addRanked(rankedEntry(rel), s.kindFilter, s.req.messages)
+		}
 	}
 	delta.sortRanked()
 	for _, stage := range p.stages {

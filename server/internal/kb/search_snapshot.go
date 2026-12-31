@@ -161,11 +161,14 @@ func (s *Store) verifiedDirectory(snap *searchSnap) (*searchDirectory, map[strin
 }
 
 // Enumerate set bits only. Stale segments cannot reintroduce paths shadowed
-// by newer segments or the log. Unsettled and changed files always survive.
-func (f *searchFilter) candidates(kind string, messages bool, dirty map[string]bool) searchOrder {
+// by newer segments or the log. Changed files still have to pass the walk's
+// regular-file check for project log shards.
+func (f *searchFilter) candidates(root, kind string, messages bool, dirty map[string]bool) searchOrder {
 	var o searchOrder
 	for name := range dirty {
-		o.addRanked(rankedEntry(name), kind, messages)
+		if !skipDirtyLogShard(root, name) {
+			o.addRanked(rankedEntry(name), kind, messages)
+		}
 	}
 	for name, d := range f.snap.log {
 		if !dirty[name] && !f.skip(name, fileTime{mod: d.mod, size: d.size, ok: true}) {
@@ -288,7 +291,7 @@ func (r *searchRequest) indexedOrder(filter *searchFilter) bool {
 	}
 	recordDirectoryUse(r.ctx, v, revision)
 	r.directory, r.dirty = v, dirty
-	r.order = filter.candidates(r.kindFilter, r.messages, dirty)
+	r.order = filter.candidates(r.engine.Store.Dir, r.kindFilter, r.messages, dirty)
 	return true
 }
 
@@ -360,8 +363,19 @@ func (s *tieredScan) hybridOrder(messages bool) searchOrder {
 		}
 		if len(dirty) > 0 {
 			added := false
+			removed := make(map[string]bool)
 			for rel := range dirty {
-				if searchOrderHas(&v.order, rel) {
+				if s.kindFilter != "" && !strings.HasPrefix(rel, s.kindFilter+"/") {
+					continue
+				}
+				present := searchOrderHas(&v.order, rel)
+				if skipDirtyLogShard(store.Dir, rel) {
+					if present {
+						removed[rel] = true
+					}
+					continue
+				}
+				if present {
 					continue
 				}
 				d := rankedEntry(rel)
@@ -377,6 +391,13 @@ func (s *tieredScan) hybridOrder(messages bool) searchOrder {
 					added = true
 				}
 				o.addRanked(d, s.kindFilter, messages)
+			}
+			if len(removed) != 0 {
+				// Only the unfiltered order can still share its files with v.
+				if !added && s.kindFilter == "" && messages {
+					o.files = slices.Clone(o.files)
+				}
+				o.files = slices.DeleteFunc(o.files, func(d *dirEnt) bool { return removed[d.rel] })
 			}
 			if added {
 				o.sortRanked()

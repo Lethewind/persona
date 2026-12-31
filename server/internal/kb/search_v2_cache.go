@@ -272,7 +272,7 @@ func (s *tieredScan) reuse(x *v2Snapshot, entries []*dirEnt, selected []int, sta
 	for _, i := range selected {
 		d := entries[i]
 		st := fileStat{path: d.fullPath(s.engine.Store.Dir), mod: stats[i].mod, size: stats[i].size}
-		if recordingViewFile(d.rel) || settling(st) {
+		if recordingViewFile(d.rel) || settling(st) || s.req.dirtyLogShard(d.rel) {
 			return nil, false
 		}
 		if x.rejected[st] {
@@ -331,7 +331,7 @@ func (s *tieredScan) selectView(messages bool) *viewSelection {
 					return
 				}
 			}
-			stats[i] = statFile(d.fullPath(e.Store.Dir))
+			stats[i] = s.req.statCandidate(d.rel, d.fullPath(e.Store.Dir))
 			s.stats.noteStat()
 		}
 	})
@@ -370,6 +370,7 @@ func (s *tieredScan) snapshot(messages bool, epoch uint64) (*v2Snapshot, []*dirE
 	if h := s.req.handoff; h != nil && h.view != nil {
 		view = h.view
 		s.req.order = h.order
+		s.req.dirty = h.disk.req.dirty
 		s.rankDays(h.order.days)
 		s.recording = h.recording
 	} else {
@@ -448,7 +449,13 @@ func (s *tieredScan) snapshot(messages bool, epoch uint64) (*v2Snapshot, []*dirE
 		st := fileStat{path: path, mod: stats[i].mod, size: stats[i].size}
 		var t *findText
 		var ok bool
-		if prior := s.spill[d.rel]; prior != nil {
+		if s.req.dirtyLogShard(d.rel) {
+			t = s.readDirtyLogShard(path, stats[i])
+			if t == nil {
+				return
+			}
+			st.content = sha256.Sum256([]byte(t.raw))
+		} else if prior := s.spill[d.rel]; prior != nil {
 			if !recordingViewFile(d.rel) && (prior.stat.mod != st.mod || prior.stat.size != st.size) {
 				return
 			}
