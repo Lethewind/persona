@@ -1883,12 +1883,10 @@ func setupHandoffFixture(t *testing.T, store Store, srcLauncher, srcAgent, srcPe
 type failingHandoffStore struct {
 	Store
 	todoStore
-	mu                 sync.Mutex
-	rows               map[string]db.TodoContextHandoffRow
-	byOp               map[string]string
-	failUpdateDelivery error
-	failLinkAgent      error
-	linkAttempts       int
+	mu sync.Mutex
+	*platformtest.Handoffs
+	failLinkAgent error
+	linkAttempts  int
 }
 
 func newFailingHandoffStore(base Store, failUpdateDelivery, failLinkAgent error) *failingHandoffStore {
@@ -1896,91 +1894,9 @@ func newFailingHandoffStore(base Store, failUpdateDelivery, failLinkAgent error)
 		base = &memStore{}
 	}
 	return &failingHandoffStore{
-		Store: base, rows: map[string]db.TodoContextHandoffRow{}, byOp: map[string]string{}, failUpdateDelivery: failUpdateDelivery,
+		Store: base, Handoffs: platformtest.NewHandoffs(handoffDeliveryAccepted, failUpdateDelivery),
 		failLinkAgent: failLinkAgent,
 	}
-}
-
-func (f *failingHandoffStore) CreateTodoContextHandoff(_ context.Context, r db.TodoContextHandoffRow) (*db.TodoContextHandoffRow, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	opKey := r.TodoID + "|" + r.OperationID
-	if id, exists := f.byOp[opKey]; exists {
-		cp := f.rows[id]
-		return &cp, false, nil
-	}
-	f.rows[r.ID] = r
-	f.byOp[opKey] = r.ID
-	cp := r
-	return &cp, true, nil
-}
-
-func (f *failingHandoffStore) UpdateTodoContextHandoffDelivery(_ context.Context, id, targetMachine, targetSession, targetAgent, deliveryStatus, deliveryError string, at time.Time) (*db.TodoContextHandoffRow, error) {
-	if f.failUpdateDelivery != nil {
-		return nil, f.failUpdateDelivery
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	r, ok := f.rows[id]
-	if !ok {
-		return nil, errors.New("not found")
-	}
-	if targetMachine != "" {
-		r.TargetMachine = targetMachine
-	}
-	if targetSession != "" {
-		r.TargetSession = targetSession
-	}
-	if targetAgent != "" {
-		r.TargetAgent = targetAgent
-	}
-	r.DeliveryStatus = deliveryStatus
-	r.DeliveryError = deliveryError
-	r.UpdatedAt = at
-	if deliveryStatus == handoffDeliveryAccepted && r.DeliveredAt == nil {
-		r.DeliveredAt = &at
-	}
-	f.rows[id] = r
-	cp := r
-	return &cp, nil
-}
-
-func (f *failingHandoffStore) GetTodoContextHandoff(_ context.Context, id string) (*db.TodoContextHandoffRow, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if r, ok := f.rows[id]; ok {
-		cp := r
-		return &cp, nil
-	}
-	return nil, nil
-}
-
-func (f *failingHandoffStore) GetTodoContextHandoffByOperation(_ context.Context, todoID, operationID string) (*db.TodoContextHandoffRow, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if id, ok := f.byOp[todoID+"|"+operationID]; ok {
-		cp := f.rows[id]
-		return &cp, nil
-	}
-	return nil, nil
-}
-
-func (f *failingHandoffStore) ListTodoContextHandoffs(_ context.Context, todoID string) ([]db.TodoContextHandoffRow, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	var out []db.TodoContextHandoffRow
-	for _, r := range f.rows {
-		if r.TodoID == todoID {
-			out = append(out, r)
-		}
-	}
-	slices.SortFunc(out, func(a, b db.TodoContextHandoffRow) int {
-		if byTime := b.CreatedAt.Compare(a.CreatedAt); byTime != 0 {
-			return byTime
-		}
-		return strings.Compare(b.ID, a.ID)
-	})
-	return out, nil
 }
 
 func (f *failingHandoffStore) ListTodoDecisions(_ context.Context, _ string, _ bool) ([]db.TodoDecisionRow, error) {

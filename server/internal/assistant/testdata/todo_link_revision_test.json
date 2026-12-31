@@ -1,5 +1,0 @@
-{
-  "Replace": {
-    "internal/assistant/todo_link_revision_test.go": "internal/assistant/testdata/todo_link_revision_test.go"
-  }
-}

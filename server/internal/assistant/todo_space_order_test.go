@@ -8,140 +8,27 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// workspaceStore models the transactional workspace/agent contract without a node
-// or Postgres. Hooks pause after commit, before a handler publishes the result.
 type workspaceStore struct {
 	Store
-	todoStore
-	mu            sync.Mutex
-	rows          []db.TodoRow
-	spaces        map[string]db.TodoSpaceRow
-	agents        []db.TodoAgentRow
-	after         func(string, string)
-	autoBefore    func()
-	autoCommitted chan struct{}
-	fail          error
+	unusedTodoMethods
+	*platformtest.WorkspaceLinks
 }
 
 func newWorkspaceStore() *workspaceStore {
-	now := time.Now().UTC()
-	return &workspaceStore{Store: &memStore{}, rows: []db.TodoRow{
-		{ID: "task_a", Title: "Task A", CreatedAt: now, UpdatedAt: now},
-		{ID: "task_b", Title: "Task B", CreatedAt: now, UpdatedAt: now}}, spaces: map[string]db.TodoSpaceRow{}}
+	return &workspaceStore{Store: &memStore{}, WorkspaceLinks: platformtest.NewWorkspaceLinks()}
 }
-func (st *workspaceStore) ListTodos(context.Context) ([]db.TodoRow, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return slices.Clone(st.rows), nil
-}
-func (st *workspaceStore) ListAllTodoSpaces(context.Context) ([]db.TodoSpaceRow, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	var rows []db.TodoSpaceRow
-	for _, row := range st.spaces {
-		rows = append(rows, row)
-	}
-	return rows, nil
-}
-func (st *workspaceStore) ListAllTodoAgents(context.Context) ([]db.TodoAgentRow, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	return slices.Clone(st.agents), nil
-}
-func (*workspaceStore) ListTodoThreads(context.Context) (map[string]db.TodoThread, error) {
-	return nil, nil
-}
-func (*workspaceStore) ListTodoSources(context.Context) (map[string]db.TodoSource, error) {
-	return nil, nil
-}
-func (st *workspaceStore) removeAgents(todo, key string) {
-	st.agents = slices.DeleteFunc(st.agents, func(a db.TodoAgentRow) bool { return a.TodoID == todo && a.Source == "space" && a.Via == key })
-}
-func (st *workspaceStore) LinkTodoSpace(_ context.Context, todo, mid, space string, at time.Time, _ db.KeptLinks) (string, error) {
-	st.mu.Lock()
-	if st.fail != nil {
-		err := st.fail
-		st.mu.Unlock()
-		return "", err
-	}
-	key := spaceKey(mid, space)
-	old := st.spaces[key].TodoID
-	if old != todo {
-		st.removeAgents(old, key)
-	}
-	st.spaces[key] = db.TodoSpaceRow{TodoID: todo, MachineID: mid, Space: space, LinkedAt: at}
-	hook := st.after
-	st.mu.Unlock()
-	if hook != nil {
-		hook("link", todo)
-	}
-	return old, nil
-}
-func (st *workspaceStore) UnlinkTodoSpace(_ context.Context, todo, mid, space string, _ db.KeptLinks) error {
-	st.mu.Lock()
-	if st.fail != nil {
-		err := st.fail
-		st.mu.Unlock()
-		return err
-	}
-	key := spaceKey(mid, space)
-	if st.spaces[key].TodoID != todo {
-		st.mu.Unlock()
-		return db.ErrTodoNotFound
-	}
-	delete(st.spaces, key)
-	st.removeAgents(todo, key)
-	hook := st.after
-	st.mu.Unlock()
-	if hook != nil {
-		hook("unlink", todo)
-	}
-	return nil
-}
-func (st *workspaceStore) LinkTodoAgentWithSource(_ context.Context, todo, mid, sid, title, cwd, agent, startError, source, via string, at time.Time, _ ...*db.TodoRun) ([]string, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	for i := range st.agents {
-		a := &st.agents[i]
-		if a.MachineID == mid && a.SessionID == sid {
-			a.ReleasedAt = &at
-		}
-	}
-	st.agents = slices.DeleteFunc(st.agents, func(a db.TodoAgentRow) bool { return a.TodoID == todo && a.MachineID == mid && a.SessionID == sid })
-	st.agents = append(st.agents, db.TodoAgentRow{TodoID: todo, MachineID: mid, SessionID: sid, Title: title, Cwd: cwd, Agent: agent, StartError: startError, Source: source, Via: via, LinkedAt: at})
-	return nil, nil
-}
-func (st *workspaceStore) AutoLinkUnlinkedTodoAgent(ctx context.Context, todo, mid, sid, title, cwd, agent, startError, source, via string, at time.Time, _ *db.TodoRun) (bool, []string, error) {
-	if st.autoBefore != nil {
-		st.autoBefore()
-	}
-	if st.autoCommitted != nil {
-		defer close(st.autoCommitted)
-	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	for _, a := range st.agents {
-		if a.MachineID == mid && a.SessionID == sid && (a.TodoID == todo || a.ReleasedAt == nil) {
-			return false, nil, nil
-		}
-	}
-	st.agents = append(st.agents, db.TodoAgentRow{TodoID: todo, MachineID: mid, SessionID: sid, Title: title, Cwd: cwd, Agent: agent, StartError: startError, Source: source, Via: via, LinkedAt: at})
-	return true, nil, nil
-}
-func (*workspaceStore) UpdateTodoAgentSnapshot(context.Context, string, string, string, string) error {
-	return nil
-}
+
 func workspacePath(todo string) string { return "/api/v1/todos/" + todo + "/spaces/machine/work" }
 func assertWorkspaceOwner(t *testing.T, e *todoEnv, st todoStore, owner string) {
 	t.Helper()
@@ -207,15 +94,9 @@ func TestTodoWorkspaceCommitPublicationOrder(t *testing.T) {
 				e.must("PUT", workspacePath("task_a"), "")
 			}
 			committed, release := make(chan struct{}), make(chan struct{})
-			st.after = func(_, _ string) {
-				st.mu.Lock()
-				hook := st.after
-				st.after = nil
-				st.mu.Unlock()
-				if hook != nil {
-					close(committed)
-					<-release
-				}
+			st.AfterCommit = func() {
+				close(committed)
+				<-release
 			}
 			var once sync.Once
 			defer once.Do(func() { close(release) })
@@ -360,7 +241,7 @@ func TestTodoWorkspaceFailedWriteRetry(t *testing.T) {
 	e.f.setSessions("machine", proto.Session{SessionID: "existing", SpaceName: "work", Status: proto.StatusWorking})
 	e.must("PUT", workspacePath("task_a"), "")
 	for _, method := range []string{"PUT", "DELETE"} {
-		st.fail = errors.New("synthetic transaction failure")
+		st.Fail = errors.New("synthetic transaction failure")
 		target := "task_a"
 		if method == "PUT" {
 			target = "task_b"
@@ -374,7 +255,7 @@ func TestTodoWorkspaceFailedWriteRetry(t *testing.T) {
 		}
 		reloadTodos(t, e.s)
 		assertWorkspaceOwner(t, e, st, "task_a")
-		st.fail = nil
+		st.Fail = nil
 		e.must(method, workspacePath(target), "")
 		owner := "task_b"
 		if method == "DELETE" {
@@ -390,41 +271,6 @@ func TestTodoWorkspaceFailedWriteRetry(t *testing.T) {
 	}
 }
 
-func (st *workspaceStore) DeleteTodo(_ context.Context, todo string) error {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	st.rows = slices.DeleteFunc(st.rows, func(row db.TodoRow) bool { return row.ID == todo })
-	for key, row := range st.spaces {
-		if row.TodoID == todo {
-			delete(st.spaces, key)
-		}
-	}
-	st.agents = slices.DeleteFunc(st.agents, func(row db.TodoAgentRow) bool { return row.TodoID == todo })
-	return nil
-}
-func (st *workspaceStore) RenameTodoSpace(_ context.Context, mid, old, newName string, _ db.KeptLinks) (bool, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	oldKey, newKey := spaceKey(mid, old), spaceKey(mid, newName)
-	row, ok := st.spaces[oldKey]
-	if !ok {
-		return false, nil
-	}
-	delete(st.spaces, oldKey)
-	if _, exists := st.spaces[newKey]; exists {
-		st.removeAgents(row.TodoID, oldKey)
-		return true, nil
-	}
-	row.Space = newName
-	st.spaces[newKey] = row
-	for i := range st.agents {
-		if st.agents[i].Source == "space" && st.agents[i].Via == oldKey {
-			st.agents[i].Via = newKey
-		}
-	}
-	return false, nil
-}
-
 func TestTodoWorkspacePendingAutomaticWrite(t *testing.T) {
 	for _, action := range []string{"move", "unlink", "rename"} {
 		t.Run(action, func(t *testing.T) {
@@ -432,8 +278,8 @@ func TestTodoWorkspacePendingAutomaticWrite(t *testing.T) {
 			e := newTodoEnv(t, st)
 			e.must("PUT", workspacePath("task_a"), "")
 			entered, release := make(chan struct{}), make(chan struct{})
-			st.autoBefore = func() { close(entered); <-release }
-			st.autoCommitted = make(chan struct{})
+			st.AutoBefore = func() { close(entered); <-release }
+			st.AutoCommitted = make(chan struct{})
 			var once sync.Once
 			defer once.Do(func() { close(release) })
 			e.sessions("machine", proto.Session{SessionID: "discovered", SpaceName: "work", Status: proto.StatusWorking})
@@ -472,7 +318,7 @@ func TestTodoWorkspacePendingAutomaticWrite(t *testing.T) {
 				t.Fatal(code)
 			}
 			select {
-			case <-st.autoCommitted:
+			case <-st.AutoCommitted:
 			case <-time.After(5 * time.Second):
 				t.Fatal("automatic transaction did not finish")
 			}
