@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"strings"
 	"time"
 
@@ -50,13 +51,26 @@ func (d *LoopDetector) Candidate() *proto.ToolLoop {
 
 func (d *LoopDetector) reset() { *d = LoopDetector{} }
 
+// loopForm writes a JSON value one way whatever its spacing, string escapes and member order, numbers as written. A
+// repeated name or invalid UTF-8 is an error.
+func loopForm(raw []byte) ([]byte, error) {
+	return jsontext.AppendFormat(nil, raw, jsontext.ReorderRawObjects(true))
+}
+
+// loopHash is the same for two values that decode to the same thing. The hashes are only compared with each other, in
+// this process.
 func loopHash(raw json.RawMessage) [32]byte {
+	if form, err := loopForm(raw); err == nil {
+		return sha256.Sum256(form)
+	}
+	// Decoding keeps the last of a repeated name and reads invalid UTF-8 as U+FFFD. What it leaves always has a form.
 	var value any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if decoder.Decode(&value) == nil {
 		if normalized, err := json.Marshal(value); err == nil {
-			return sha256.Sum256(normalized)
+			form, _ := loopForm(normalized)
+			return sha256.Sum256(form)
 		}
 	}
 	return sha256.Sum256(raw)
@@ -69,13 +83,32 @@ var failedCommandHeader = lazyre.New(`^Chunk ID: [[:xdigit:]]+\nWall time: [0-9]
 func loopResultHash(tool string, output json.RawMessage) [32]byte {
 	if tool == "exec_command" || tool == "functions.exec_command" {
 		var text string
-		if json.Unmarshal(output, &text) == nil {
+		if unmarshalLine(output, &text) == nil {
 			if m := failedCommandHeader.FindStringSubmatch(text); m != nil {
 				return sha256.Sum256([]byte("failed:" + m[1] + "\n" + text[len(m[0]):]))
 			}
 		}
 	}
 	return loopHash(output)
+}
+
+// jsonSpan is where a value is in the bytes given to unmarshalLine: a json.RawMessage without the copy. Zero when the
+// value was not there.
+type jsonSpan struct{ from, to int64 }
+
+func (s *jsonSpan) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	v, err := dec.ReadValue()
+	s.to = dec.InputOffset()
+	s.from = s.to - int64(len(v))
+	return err
+}
+
+// of is the value in data, the bytes that were decoded; nil when it was not there.
+func (s jsonSpan) of(data []byte) json.RawMessage {
+	if s.to == 0 {
+		return nil
+	}
+	return data[s.from:s.to]
 }
 
 // Line reads message and response-item transcripts, avoiding duplicate
@@ -87,15 +120,15 @@ func (d *LoopDetector) Line(line []byte) {
 		IsSidechain, IsMeta, IsCompactSummary bool
 		Message                               *struct {
 			Role    string
-			Content json.RawMessage
+			Content jsonSpan
 		}
 		Attachment *struct {
 			Type, CommandMode string
 			Origin            struct{ Kind string }
 		}
-		Payload json.RawMessage
+		Payload jsonSpan
 	}
-	if json.Unmarshal(line, &l) != nil || l.IsSidechain {
+	if unmarshalLine(line, &l) != nil || l.IsSidechain {
 		return
 	}
 	switch l.Type {
@@ -111,38 +144,40 @@ func (d *LoopDetector) Line(line []byte) {
 		if l.Message == nil || l.IsMeta || l.IsCompactSummary {
 			return
 		}
-		var rawBlocks []json.RawMessage
-		if json.Unmarshal(l.Message.Content, &rawBlocks) != nil {
+		content := l.Message.Content.of(line)
+		var blocks []jsonSpan
+		if unmarshalLine(content, &blocks) != nil {
 			if l.Type == "user" {
 				d.reset()
 			}
 			return
 		}
 		hasResult, hasPrompt := false, false
-		for _, raw := range rawBlocks {
+		for _, block := range blocks {
+			raw := block.of(content)
 			var b struct {
-				Type      string          `json:"type"`
-				ID        string          `json:"id"`
-				Name      string          `json:"name"`
-				ToolUseID string          `json:"tool_use_id"`
-				Input     json.RawMessage `json:"input"`
-				Content   json.RawMessage `json:"content"`
-				IsError   bool            `json:"is_error"`
+				Type      string   `json:"type"`
+				ID        string   `json:"id"`
+				Name      string   `json:"name"`
+				ToolUseID string   `json:"tool_use_id"`
+				Input     jsonSpan `json:"input"`
+				Content   jsonSpan `json:"content"`
+				IsError   bool     `json:"is_error"`
 			}
-			if json.Unmarshal(raw, &b) != nil {
+			if unmarshalLine(raw, &b) != nil {
 				continue
 			}
 			switch b.Type {
 			case "text", "image":
 				hasPrompt = true
 			case "tool_use":
-				d.call(b.ID, b.Name, b.Input, l.Timestamp)
+				d.call(b.ID, b.Name, b.Input.of(raw), l.Timestamp)
 			case "tool_result":
 				hasResult = true
 				r, _ := json.Marshal(struct {
 					Content json.RawMessage `json:"content"`
 					Error   bool            `json:"error"`
-				}{b.Content, b.IsError})
+				}{b.Content.of(raw), b.IsError})
 				d.result(b.ToolUseID, r, l.Timestamp)
 			}
 		}
@@ -157,23 +192,24 @@ func (d *LoopDetector) Line(line []byte) {
 				ClientID string `json:"client_id"`
 			}
 		}
-		if json.Unmarshal(l.Payload, &p) == nil && (p.Type == "task_started" || p.Type == "task_complete" || p.Type == "turn_aborted" || p.Type == "user_message" || p.Type == "item_completed" && p.Item != nil && p.Item.Type == "UserMessage" && !strings.HasPrefix(p.Item.ClientID, prompts.RefusalID)) {
+		if unmarshalLine(l.Payload.of(line), &p) == nil && (p.Type == "task_started" || p.Type == "task_complete" || p.Type == "turn_aborted" || p.Type == "user_message" || p.Type == "item_completed" && p.Item != nil && p.Item.Type == "UserMessage" && !strings.HasPrefix(p.Item.ClientID, prompts.RefusalID)) {
 			d.reset()
 		}
 	case "response_item":
 		var p struct {
 			Type, Name               string
-			Arguments, Input, Output json.RawMessage
+			Arguments, Input, Output jsonSpan
 			CallID                   string `json:"call_id"`
 		}
-		if json.Unmarshal(l.Payload, &p) != nil {
+		payload := l.Payload.of(line)
+		if unmarshalLine(payload, &p) != nil {
 			return
 		}
 		switch p.Type {
 		case "function_call", "custom_tool_call":
-			raw := p.Arguments
+			raw := p.Arguments.of(payload)
 			if p.Type == "custom_tool_call" {
-				raw = p.Input
+				raw = p.Input.of(payload)
 			}
 			var in string
 			if json.Unmarshal(raw, &in) == nil && json.Valid([]byte(in)) {
@@ -181,7 +217,7 @@ func (d *LoopDetector) Line(line []byte) {
 			}
 			d.call(p.CallID, p.Name, raw, l.Timestamp)
 		case "function_call_output", "custom_tool_call_output":
-			d.result(p.CallID, p.Output, l.Timestamp)
+			d.result(p.CallID, p.Output.of(payload), l.Timestamp)
 		}
 	}
 }
