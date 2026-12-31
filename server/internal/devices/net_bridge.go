@@ -10,6 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -30,7 +31,7 @@ func hubEventBlocked(event string, params json.RawMessage) bool {
 	if strings.HasPrefix(event, "net.") {
 		return true
 	}
-	if !strings.HasPrefix(event, "stream.") {
+	if !strings.HasPrefix(event, "stream.") || !mayNameNetStream(params) {
 		return false
 	}
 	dec := json.NewDecoder(bytes.NewReader(params))
@@ -56,6 +57,18 @@ func hubEventBlocked(event string, params json.RawMessage) bool {
 		}
 	}
 	return false
+}
+
+// mayNameNetStream is false when no string in params can decode to one starting with nodeproto.NetStreamPrefix: the
+// prefix is nowhere in it and nothing is escaped. That settles a forwarded port's bytes without parsing them. It looks at
+// what ends in the prefix's dash, which base64 has none of; bytes.Contains is several times slower on such a frame.
+func mayNameNetStream(params []byte) bool {
+	for part := range bytes.SplitAfterSeq(params, []byte("-")) {
+		if bytes.HasSuffix(part, []byte(nodeproto.NetStreamPrefix)) {
+			return true
+		}
+	}
+	return bytes.IndexByte(params, '\\') >= 0
 }
 
 // In-memory bridge for tunnels between computers (#18406, docs/protocol/protocol.md "Tunnels between computers (net.*)"):
@@ -266,28 +279,58 @@ func base64JSONByteLen(raw json.RawMessage) int64 {
 	return int64((n/4)*3 + (n%4*3)/4)
 }
 
+// netDataFrame splits a tunnel's data frame spelled as streams.Mux sends it, {"id":"net-...","data":"..."}, into its id
+// and its data with the quotes. ok means json reads both as they stand and writes the data back unchanged.
+func netDataFrame(params []byte) (id, data []byte, ok bool) {
+	const head, tail = `{"id":"`, `"}`
+	if !bytes.HasPrefix(params, []byte(head+nodeproto.NetStreamPrefix)) || !bytes.HasSuffix(params, []byte(tail)) {
+		return nil, nil, false
+	}
+	id, text, ok := bytes.Cut(params[len(head):len(params)-len(tail)], []byte(`","data":"`))
+	data = params[len(params)-len(tail)-len(text)-1 : len(params)-1]
+	return id, data, ok && plainJSON(id) && plainJSON(text)
+}
+
+// jsonEscaped are the printable ASCII characters json.Marshal escapes.
+var jsonEscaped = [utf8.RuneSelf]bool{'"': true, '\\': true, '<': true, '>': true, '&': true}
+
+// plainJSON reports whether b, inside a JSON string, stands for itself.
+func plainJSON(b []byte) bool {
+	for _, c := range b {
+		if c < ' ' || c >= utf8.RuneSelf || jsonEscaped[c] {
+			return false
+		}
+	}
+	return true
+}
+
 // onNetStreamEvent handles stream.* events whose id starts with nodeproto.NetStreamPrefix. It runs on the node
 // connection's read loop and never blocks. Returning true means the event belongs to the tunnel bridge and must not be
 // seen by hub stream tracking or forwarded to the hub.
 func (m *Machine) onNetStreamEvent(event string, params json.RawMessage) bool {
-	if !strings.HasPrefix(event, "stream.") {
+	if !strings.HasPrefix(event, "stream.") || !mayNameNetStream(params) {
 		return false
 	}
-	var head struct {
-		ID string `json:"id"`
-	}
-	if json.Unmarshal(params, &head) != nil || !strings.HasPrefix(head.ID, nodeproto.NetStreamPrefix) {
-		return false
-	}
-	streamID := nodeproto.NetStreamID(head.ID)
+	id, data, plain := netDataFrame(params)
+	streamID := nodeproto.NetStreamID(id)
 	var fields map[string]json.RawMessage
-	if json.Unmarshal(params, &fields) != nil {
-		return true
+	if !plain {
+		var head struct {
+			ID string `json:"id"`
+		}
+		if json.Unmarshal(params, &head) != nil || !strings.HasPrefix(head.ID, nodeproto.NetStreamPrefix) {
+			return false
+		}
+		streamID = nodeproto.NetStreamID(head.ID)
+		if json.Unmarshal(params, &fields) != nil {
+			return true
+		}
+		data = fields["data"]
 	}
 
 	var dataLen int64
 	if event == streams.EventData {
-		dataLen = base64JSONByteLen(fields["data"])
+		dataLen = base64JSONByteLen(data)
 	}
 	var closeState nodeproto.NetState
 	var closeCode nodeproto.NetCode
@@ -357,10 +400,13 @@ func (m *Machine) onNetStreamEvent(event string, params json.RawMessage) bool {
 	b.mu.Unlock()
 
 	idJSON, _ := json.Marshal(otherID)
-	fields["id"] = idJSON
-	rewritten, err := json.Marshal(fields)
-	if err == nil {
-		other.queueNote(event, rewritten)
+	if plain { // the bytes json.Marshal writes for the map: its members by name
+		other.queueNote(event, slices.Concat([]byte(`{"data":`), data, []byte(`,"id":`), idJSON, []byte(`}`)))
+	} else {
+		fields["id"] = idJSON
+		if rewritten, err := json.Marshal(fields); err == nil {
+			other.queueNote(event, rewritten)
+		}
 	}
 	if endPayload != nil {
 		go m.d.netEndAudit(*endPayload)
