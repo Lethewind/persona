@@ -5,7 +5,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import html from "../../index.html?raw";
-import { setTone, TONES, toneToken, useTone, type Scheme } from "../ui/tone";
+import { setTone, TONES, useTone, type Scheme } from "../ui/tone";
+import { pageToken } from "../ui/page-token";
 
 const { mediaListeners } = vi.hoisted(() => {
   const mediaListeners = new Set<() => void>();
@@ -29,7 +30,7 @@ let host: HTMLDivElement;
 let root: Root;
 const darkMeta = () => document.querySelector<HTMLMetaElement>('meta[data-scheme="dark"]')!;
 const lightMeta = () => document.querySelector<HTMLMetaElement>('meta[data-scheme="light"]')!;
-const canvas = (scheme: Scheme, tone: (typeof TONES)[number]) => toneToken(scheme, tone, "canvas");
+const canvas = (scheme: Scheme, tone: (typeof TONES)[number]) => pageToken("canvas", scheme, tone);
 
 beforeEach(() => {
   localStorage.clear();
@@ -174,6 +175,16 @@ describe("tone preference", () => {
     elsewhere("persona.lightTheme", "dimmed");
     expect(picked.dataset.lightTheme).toBe("dimmed");
     expect(lightMeta().content).toBe(canvas("light", "dimmed"));
+  });
+
+  it.each(["light", "dark"] as const)("gives the browser chrome the canvas color of every %s tone", (scheme) => {
+    const meta = scheme === "light" ? lightMeta() : darkMeta();
+    // the default comes last too: it has to undo the tone before it
+    for (const tone of [...TONES, "default"] as const) {
+      setTone(scheme, tone);
+      expect(meta.content, tone).toBe(canvas(scheme, tone));
+      expect(meta.content, tone).toMatch(/^#[0-9a-f]+$/i);
+    }
   });
 
   it("still shows a tone the browser's storage refuses to keep", () => {

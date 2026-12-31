@@ -3,7 +3,7 @@
 // Light, Dark or System, or the system changing scheme, never waits for this module. index.html applies the saved ones
 // before the first paint. "dimmed" and "warm" keep the ids the dark-only picker saved (#19382), so earlier choices stay.
 import { useSyncExternalStore } from "react";
-import tokens from "../styles.css?page-tokens";
+import { pageBackground } from "./extension-theme";
 
 export type Scheme = "light" | "dark";
 export const TONES = ["default", "graphite", "dimmed", "warm", "midnight", "oled", "forest", "lavender", "paper"] as const;
@@ -33,11 +33,6 @@ export function tone(scheme: Scheme): Tone {
   return "default";
 }
 
-/** A tone's page color token (its own, else the scheme's default). */
-export function toneToken(scheme: Scheme, t: Tone, role: string): string {
-  return (t === "default" ? undefined : tokens.tones[scheme][t]?.[role]) ?? tokens[scheme][role] ?? "";
-}
-
 function applyTones() {
   const root = document.documentElement;
   for (const scheme of ["light", "dark"] as const) {
@@ -45,7 +40,7 @@ function applyTones() {
     if (t === "default") delete root.dataset[ATTR[scheme]];
     else root.dataset[ATTR[scheme]] = t;
     const meta = document.querySelector<HTMLMetaElement>(`meta[name="theme-color"][data-scheme="${scheme}"]`);
-    if (meta) meta.content = toneToken(scheme, t, "canvas");
+    if (meta) meta.content = pageBackground("canvas", scheme, t);
   }
   listeners.forEach((listener) => listener());
 }

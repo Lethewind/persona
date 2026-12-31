@@ -4,8 +4,8 @@
 import { useContext, useId, useState, useSyncExternalStore, type ComponentProps, type CSSProperties } from "react";
 import { t } from "../../i18n";
 import { Button, cx } from "../../ui/atoms";
-import { pageToken } from "../../ui/extension-theme";
-import { setTone, TONES, toneToken, useTone, type Scheme, type Tone } from "../../ui/tone";
+import { pageToken } from "../../ui/page-token";
+import { setTone, TONES, useTone, type Scheme, type Tone } from "../../ui/tone";
 import { useActiveExtensionTheme } from "../../ui/ExtensionThemePicker";
 import { contentThemeKey } from "../../ui/extension-theme-choice";
 import { PaletteContext } from "../../ui/extension-theme-provider";
@@ -498,7 +498,7 @@ function TonePicker({ scheme, inUse }: { scheme: Scheme; inUse: boolean }) {
  * choice itself), like the theme color's discs, so they are inline.
  */
 function TonePreview({ scheme, tone, accent, bubble, selected }: { scheme: Scheme; tone: Tone; accent: string; bubble: string; selected: boolean }) {
-  const c = (role: string) => toneToken(scheme, tone, role);
+  const c = (role: string) => pageToken(role, scheme, tone);
   const bar = (background: string, width: string, opacity = 1) => <span className="block rounded-full" style={{ height: 3, background, width, opacity }} />;
   return (
     <span

@@ -51,6 +51,13 @@ describe("first-screen code loaded on demand", () => {
     expect(read("../views/shell/chat/Composer.tsx")).not.toMatch(valueImport("loop-hint"));
   });
 
+  it("keeps the whole table of page colors out of the look code's imports, which read its backgrounds alone", () => {
+    for (const file of ["../ui/extension-theme.ts", "../ui/tone.ts", "../ui/look.ts"]) {
+      expect(read(file), file).not.toMatch(valueImport("page-token"));
+      expect(read(file), file).not.toContain(".css?page-tokens");
+    }
+  });
+
   it("keeps the single Agent menu's layout out of the row's and the chat header's imports", () => {
     for (const file of ["../views/AgentMenus.tsx", "../views/shell/chat/ChatView.tsx"]) {
       expect(read(file), file).not.toMatch(valueImport("agent-menu-layout"));

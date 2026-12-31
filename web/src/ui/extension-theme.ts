@@ -1,4 +1,5 @@
-import tokens from "../styles.css?page-tokens";
+import tokens from "../styles.css?page-backgrounds";
+import { BACKGROUNDS, type Background } from "./page-backgrounds";
 import type { ThemeIdentity } from "./extension-theme-choice";
 import type { Tone } from "./tone";
 
@@ -7,16 +8,15 @@ export interface ExtensionTheme extends ThemeIdentity {
   dark: Record<string, string>;
   problems?: string[];
 }
-const BACKGROUNDS = ["page", "canvas", "surface", "inset", "hover", "hover-2", "field"];
 export const MIN_ROLE_CONTRAST = 3;
 export const MIN_TEXT_CONTRAST = 4.5;
 
-/** A hex color from the page palette of a scheme, in one of its tones (src/ui/tone.ts). */
-export function pageToken(role: string, scheme: "light" | "dark", tone: Tone = "default"): string {
+/** A page background's hex color in a scheme, in one of its tones (src/ui/tone.ts). Other roles: page-token.ts. */
+export function pageBackground(role: Background, scheme: "light" | "dark", tone: Tone = "default"): string {
   return (tone === "default" ? undefined : tokens.tones[scheme][tone]?.[role]) ?? tokens[scheme][role] ?? "";
 }
 export function backgroundColors(scheme: "light" | "dark", tone?: Tone): string[] {
-  return BACKGROUNDS.map((role) => pageToken(role, scheme, tone));
+  return BACKGROUNDS.map((role) => pageBackground(role, scheme, tone));
 }
 function rgb(hex: string): number[] {
   const s = hex.length === 4 ? hex.slice(1).split("").map((x) => x + x).join("") : hex.slice(1);

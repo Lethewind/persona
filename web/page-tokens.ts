@@ -1,10 +1,12 @@
 // `import tokens from "./styles.css?page-tokens"` gives the stylesheet's page color tokens without shipping the
-// stylesheet: the hex colors of its first `:root {}` and `.dark {}` blocks, plus each light and dark tone's overrides. The look
-// code (src/ui/extension-theme.ts pageToken) runs before the first paint, so its chunk is preloaded; inlining the
-// whole stylesheet as a string there cost about 7 KiB gzipped, and the same CSS already ships as a .css file.
+// stylesheet: the hex colors of its first `:root {}` and `.dark {}` blocks, plus each light and dark tone's overrides.
+// `?page-backgrounds` gives the background roles alone. The look code (src/ui/extension-theme.ts pageBackground) runs
+// before the first paint, so its chunk is preloaded, and it reads no other role; inlining the whole stylesheet as a
+// string there cost about 7 KiB gzipped, and the same CSS already ships as a .css file.
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Plugin } from "vite";
+import { BACKGROUNDS } from "./src/ui/page-backgrounds";
 
 export interface PageTokens {
   light: Record<string, string>;
@@ -41,21 +43,30 @@ export function pageTokens(css: string): PageTokens {
   };
 }
 
-const PREFIX = "\0page-tokens:";
+/** The same tokens cut to the background roles, for `?page-backgrounds`. */
+export function pageBackgrounds({ light, dark, tones }: PageTokens): PageTokens {
+  // One order in every block compresses best.
+  const pick = (colors: Record<string, string>) => Object.fromEntries(BACKGROUNDS.filter((role) => role in colors).map((role) => [role, colors[role]]));
+  const each = (scheme: Record<string, Record<string, string>>) => Object.fromEntries(Object.entries(scheme).map(([tone, colors]) => [tone, pick(colors)]));
+  return { light: pick(light), dark: pick(dark), tones: { light: each(tones.light), dark: each(tones.dark) } };
+}
+
+const ID = /^\0(page-tokens|page-backgrounds):(.+)\.js$/;
 
 export const pageTokensPlugin: Plugin = {
   name: "page-tokens",
   enforce: "pre",
   resolveId(source, importer) {
     const [path, query] = source.split("?");
-    if (query !== "page-tokens" || !path.endsWith(".css")) return;
+    if ((query !== "page-tokens" && query !== "page-backgrounds") || !path.endsWith(".css")) return;
     const absolute = path.startsWith(".") && importer ? join(dirname(importer.split("?")[0]), path) : path;
-    return `${PREFIX}${absolute}.js`;
+    return `\0${query}:${absolute}.js`;
   },
   load(id) {
-    if (!id.startsWith(PREFIX)) return;
-    const path = id.slice(PREFIX.length, -".js".length);
+    const [, query, path] = ID.exec(id) ?? [];
+    if (!path) return;
     this.addWatchFile(path);
-    return `export default ${JSON.stringify(pageTokens(readFileSync(path, "utf8")))};`;
+    const tokens = pageTokens(readFileSync(path, "utf8"));
+    return `export default ${JSON.stringify(query === "page-backgrounds" ? pageBackgrounds(tokens) : tokens)};`;
   },
 };
