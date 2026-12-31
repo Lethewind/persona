@@ -243,6 +243,7 @@ func (f *File) installColdScan(s *coldScan) error {
 	}
 	if len(s.dir) > 0 || len(s.locs) > 0 {
 		idx := f.itemIdx()
+		idx.forgetSaved()
 		for stem, v := range s.dir {
 			if _, ok := idx.stems[stem]; !ok {
 				idx.stems[stem] = v

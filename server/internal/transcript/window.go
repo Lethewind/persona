@@ -1038,7 +1038,15 @@ type itemIndex struct {
 	meta   diskindex.Meta
 	loaded bool
 	dirty  bool
+	// saved is the record last written while locs and stems are its entries and those of newLocs and newStems, keys it
+	// does not have: persistItemIndex adds those to it instead of encoding a long session whole for every line. nil
+	// after any other change.
+	saved             []byte
+	newLocs, newStems []string
 }
+
+// forgetSaved says locs or stems changed in another way than by new keys.
+func (idx *itemIndex) forgetSaved() { idx.saved, idx.newLocs, idx.newStems = nil, nil, nil }
 
 const itemIndexRecordVersion = 4 // 4: full reply blobs without Codex citation markers.
 
@@ -1050,6 +1058,7 @@ func (f *File) itemIdx() *itemIndex {
 }
 
 func mergeItemIndex(dst, src *itemIndex) {
+	dst.forgetSaved()
 	for k, v := range src.locs {
 		if old, ok := dst.locs[k]; !ok {
 			dst.locs[k] = v
@@ -1067,6 +1076,7 @@ func mergeItemIndex(dst, src *itemIndex) {
 }
 
 func mergeHotItemIndex(dst, src *itemIndex, base int) {
+	dst.forgetSaved()
 	for k, v := range src.locs {
 		if v.seq <= base {
 			continue
@@ -1136,11 +1146,21 @@ func (f *File) rememberLineIndex(seq int, ref lineRef, it proto.Item, cut bool) 
 		}
 	}
 	if old, ok := idx.locs[it.ID]; !ok || seq >= old.seq {
+		if !ok {
+			idx.newLocs = append(idx.newLocs, it.ID)
+		} else if old != loc {
+			idx.forgetSaved()
+		}
 		idx.locs[it.ID] = loc
 	}
-	stem := uuidOf(it.ID)
+	stem, line := uuidOf(it.ID), itemStem{seq: seq, off: ref.off, n: ref.n}
 	if old, ok := idx.stems[stem]; !ok || seq >= old.seq {
-		idx.stems[stem] = itemStem{seq: seq, off: ref.off, n: ref.n}
+		if !ok {
+			idx.newStems = append(idx.newStems, stem)
+		} else if old != line {
+			idx.forgetSaved()
+		}
+		idx.stems[stem] = line
 	}
 	idx.dirty = true
 }
@@ -1235,7 +1255,9 @@ func (f *File) persistItemIndex(fh *os.File, st os.FileInfo) {
 		if !sameDiskMeta(oldMeta, meta) && (diffIno || oldMeta.Size() >= size) && !isCurrentDiskFile(f.Path, meta) {
 			return
 		}
-		if sameDiskMeta(oldMeta, meta) {
+		if bytes.Equal(payload, f.idx.saved) {
+			// What this File wrote: every entry is in f.idx as it is there, so there is nothing to merge.
+		} else if sameDiskMeta(oldMeta, meta) {
 			if stored, ok := decodeItemIndex(payload); ok {
 				mergeItemIndex(f.idx, stored)
 				f.syncIndexTreeLocked()
@@ -1260,9 +1282,11 @@ func (f *File) persistItemIndex(fh *os.File, st os.FileInfo) {
 		f.idx.dirty = false
 		return
 	}
-	if err := store.PutRecord("items", f.Path, meta, encodeItemIndex(f.idx)); err == nil {
+	record := f.idx.record()
+	if err := store.PutRecord("items", f.Path, meta, record); err == nil {
 		f.idx.dirty = false
 		f.idx.meta = meta
+		f.idx.saved, f.idx.newLocs, f.idx.newStems = record, nil, nil
 	}
 }
 
@@ -1281,11 +1305,13 @@ func (f *File) pruneColdIndexLocked() {
 	for id, loc := range f.idx.locs {
 		if loc.seq <= f.base {
 			delete(f.idx.locs, id)
+			f.idx.forgetSaved()
 		}
 	}
 	for stem, st := range f.idx.stems {
 		if st.seq <= f.base {
 			delete(f.idx.stems, stem)
+			f.idx.forgetSaved()
 		}
 	}
 }
@@ -1336,8 +1362,80 @@ func (f *File) syncIndexTreeLocked() bool {
 	}
 	if changed {
 		idx.dirty = true
+		idx.forgetSaved()
 	}
 	return changed
+}
+
+// record is encodeItemIndex(idx), made from the record last written when there is one to add to.
+func (idx *itemIndex) record() []byte {
+	if idx.saved == nil {
+		return encodeItemIndex(idx)
+	}
+	slices.Sort(idx.newLocs)
+	slices.Sort(idx.newStems)
+	size := len(idx.saved) + 128*(len(idx.newLocs)+len(idx.newStems)) // about the most an entry takes
+	e, d := diskEnc{b: make([]byte, 0, size)}, diskDec{b: idx.saved}
+	e.u8(d.u8())
+	addEntries(&e, &d, idx.newLocs, func(id string) { e.itemLoc(id, idx.locs[id]) }, func() {
+		d.take(3 * 8)
+		if d.u8()&1 != 0 {
+			d.take(4 + 32 + 2*8)
+		}
+	})
+	addEntries(&e, &d, idx.newStems, func(stem string) { e.itemStem(stem, idx.stems[stem]) }, func() { d.take(3 * 8) })
+	return e.b
+}
+
+// addEntries copies one list of a record (its length, then its entries in the order of their keys) from d to e with
+// the entries of keys, sorted and none of them in it, in their places. put writes one; skip reads past an entry's
+// value.
+func addEntries(e *diskEnc, d *diskDec, keys []string, put func(string), skip func()) {
+	n := d.u32()
+	e.u32(n + uint32(len(keys)))
+	from := d.at
+	for range n {
+		at := d.at
+		key := d.take(int(d.u32()))
+		for len(keys) > 0 && keys[0] < string(key) {
+			e.b = append(e.b, d.b[from:at]...)
+			from = at
+			put(keys[0])
+			keys = keys[1:]
+		}
+		skip()
+	}
+	e.b = append(e.b, d.b[from:d.at]...)
+	for _, key := range keys {
+		put(key)
+	}
+}
+
+func (e *diskEnc) itemLoc(id string, loc itemLocation) {
+	e.str(id)
+	e.i64(int64(loc.seq))
+	e.i64(loc.off)
+	e.i64(int64(loc.n))
+	var flags byte
+	if loc.hasBlob && loc.blob.Valid() {
+		flags |= 1
+	}
+	if loc.withdrawn {
+		flags |= 2
+	}
+	e.u8(flags)
+	if flags&1 != 0 {
+		e.bytes(loc.blob.Digest())
+		e.i64(loc.blob.Offset())
+		e.i64(loc.blob.Length())
+	}
+}
+
+func (e *diskEnc) itemStem(stem string, v itemStem) {
+	e.str(stem)
+	e.i64(int64(v.seq))
+	e.i64(v.off)
+	e.i64(int64(v.n))
 }
 
 func encodeItemIndex(idx *itemIndex) []byte {
@@ -1350,24 +1448,7 @@ func encodeItemIndex(idx *itemIndex) []byte {
 	slices.Sort(ids)
 	e.u32(uint32(len(ids)))
 	for _, id := range ids {
-		loc := idx.locs[id]
-		e.str(id)
-		e.i64(int64(loc.seq))
-		e.i64(loc.off)
-		e.i64(int64(loc.n))
-		var flags byte
-		if loc.hasBlob && loc.blob.Valid() {
-			flags |= 1
-		}
-		if loc.withdrawn {
-			flags |= 2
-		}
-		e.u8(flags)
-		if flags&1 != 0 {
-			e.bytes(loc.blob.Digest())
-			e.i64(loc.blob.Offset())
-			e.i64(loc.blob.Length())
-		}
+		e.itemLoc(id, idx.locs[id])
 	}
 	stems := make([]string, 0, len(idx.stems))
 	for stem := range idx.stems {
@@ -1376,11 +1457,7 @@ func encodeItemIndex(idx *itemIndex) []byte {
 	slices.Sort(stems)
 	e.u32(uint32(len(stems)))
 	for _, stem := range stems {
-		v := idx.stems[stem]
-		e.str(stem)
-		e.i64(int64(v.seq))
-		e.i64(v.off)
-		e.i64(int64(v.n))
+		e.itemStem(stem, idx.stems[stem])
 	}
 	return e.b
 }
