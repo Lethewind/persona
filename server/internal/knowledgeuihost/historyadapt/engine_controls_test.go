@@ -181,6 +181,7 @@ func TestHistoryDualTrackRemoteHoldWakesOnRequeueDeferred(t *testing.T) {
 func TestHistoryPaceStatusIndependentRecovery(t *testing.T) {
 	for _, first := range []string{"remote", "local"} {
 		t.Run(first, func(t *testing.T) {
+			t.Parallel()
 			p, h := directHistory(t, 114, "a")
 			h.limit = 1
 			cfg := &h.config.Sources[0]

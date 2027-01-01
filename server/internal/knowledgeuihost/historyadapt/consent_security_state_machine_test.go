@@ -720,7 +720,18 @@ func TestLiveSlowResumePressureLifecycleAndReadOnlyChats(t *testing.T) {
 			return 2
 		}
 
-		run := &session{ctx: ctx, ctl: ht.driver, slot: runProgram(t), assets: ht.e, now: ht.now, closed: func() { t.Fatal("stop failed") }}
+		// Spend the yield steps on the simulated clock. consentProgram would hide the pressure reported above.
+		slot := interceptProgram{runProgram(t), func(op *engineOp) {
+			if op.Op == "wait" {
+				var step time.Duration
+				if unpack(op.Args, &step) != nil {
+					t.Error("invalid delay")
+				}
+				ht.p.now = ht.p.now.Add(step)
+				op.Args = json.RawMessage("0")
+			}
+		}}
+		run := &session{ctx: ctx, ctl: ht.driver, slot: slot, assets: ht.e, now: ht.now, closed: func() { t.Fatal("stop failed") }}
 		err := run.run()
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("runOnce err = %v, want context.Canceled", err)

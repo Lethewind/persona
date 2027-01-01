@@ -165,6 +165,7 @@ func (s *interruptedProgram) CallJSON(ctx context.Context, method, path string, 
 func TestImportProgramExitBeforeCommit(t *testing.T) {
 	p := newPair(t, t.TempDir(), 2, 2, false, pairWhole("whole", 1))
 	p.h.config.Sources[0].QuietPeriodsPerDay = &history.KBRange{0, 0}
+	p.h.config.Sources[0].IntervalSeconds = &history.KBRange{.000001, .000001} // dispatch waits on the real clock
 	_, dispatch := New(p.h)
 	first, err := startProgram()
 	if err != nil {

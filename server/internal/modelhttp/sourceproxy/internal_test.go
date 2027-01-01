@@ -66,6 +66,7 @@ func TestProxyLRUCapacityAndIdleTTLEviction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
+	defer http.DefaultClient.CloseIdleConnections() // first: a spare connection it never used holds Close up for its whole timeout
 
 	urlA, _, ok := p.Acquire("https://gw.example.com/v1", modelhttp.Source{Role: "task_agent", Todo: "todo_a"})
 	if !ok {
@@ -221,6 +222,7 @@ func TestProxyPreservesEscapedUpstreamBasePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
+	defer http.DefaultClient.CloseIdleConnections() // first: a spare connection it never used holds Close up for its whole timeout
 
 	proxyURL, _, ok := p.Acquire(upstream.URL+"/tenant%2Fprod/v1", modelhttp.Source{Role: "task_agent"})
 	if !ok {
@@ -257,6 +259,7 @@ func TestProxyPreservesEscapedBasePathTrailingEncodedSlash(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
+	defer http.DefaultClient.CloseIdleConnections() // first: a spare connection it never used holds Close up for its whole timeout
 
 	for _, tc := range []struct {
 		base   string

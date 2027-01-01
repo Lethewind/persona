@@ -74,7 +74,10 @@ func TestSearchOpaqueChat(t *testing.T) {
 		}
 		return nil
 	}
-	p.run(t)
+	// One careful wait in twenty is a long one of 10 to 20 seconds, which no setting turns off: spend it on the simulated clock.
+	cfg := &p.h.config.Sources[0]
+	cfg.IntervalSeconds, cfg.QuietPeriodsPerDay = &history.KBRange{.000001, .000001}, &history.KBRange{0, 0}
+	p.accelerate(t)
 	p.done(t, "gnum", "gop")
 	if st := p.state(t, "gop"); st.Filter == nil || st.Positions != nil {
 		t.Fatalf("unexpected fallback %+v", st)

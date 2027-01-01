@@ -104,6 +104,7 @@ func TestProxyInjectsHeadersStreamsSSEAndReusesLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
+	defer http.DefaultClient.CloseIdleConnections() // first: a spare connection it never used holds Close up for its whole timeout
 
 	srcA := modelhttp.Source{Role: "task_agent", Todo: "todo_alpha", Routine: "routine_1", Session: "sess_1", Purpose: "custom.run"}
 	srcB := modelhttp.Source{Role: "background", Purpose: "launcher.check"}
@@ -199,6 +200,7 @@ func TestProxyModifyResponseBlocksCrossOriginRedirect(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
+	defer http.DefaultClient.CloseIdleConnections() // first: a spare connection it never used holds Close up for its whole timeout
 
 	base, _, ok := p.Acquire("https://gw.example.com/v1", modelhttp.Source{Role: "task_agent", Todo: "todo_redir"})
 	if !ok {
@@ -262,6 +264,7 @@ func TestProxyRejectsPathTraversalWith400(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
+	defer http.DefaultClient.CloseIdleConnections() // first: a spare connection it never used holds Close up for its whole timeout
 
 	base, _, ok := p.Acquire("https://gw.example.com/api/v1", modelhttp.Source{Role: "task_agent", Todo: "todo_trav"})
 	if !ok {
@@ -431,6 +434,7 @@ func TestProxyRebindSessionAndReleaseSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = p.Close() }()
+	defer http.DefaultClient.CloseIdleConnections() // first: a spare connection it never used holds Close up for its whole timeout
 
 	base1, scope1, ok := p.Acquire("https://gw.example.com/v1", modelhttp.Source{Role: "task_agent", Todo: "todo_1", Session: "provisional-1"})
 	if !ok {

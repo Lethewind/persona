@@ -119,6 +119,9 @@ func TestLinkedRefreshTimeoutTriggersHostStrikeAndStructuredError(t *testing.T) 
 	const bound = 150 * time.Millisecond
 	callTimeout = bound
 	t.Cleanup(func() { callTimeout = oldCallTimeout })
+	oldRestartFirst := host.RestartFirst
+	host.RestartFirst = 50 * time.Millisecond // only that it is restarted matters here, not how long that waits
+	t.Cleanup(func() { host.RestartFirst = oldRestartFirst })
 
 	var statusBlocked atomic.Bool
 	statusBlocked.Store(true)

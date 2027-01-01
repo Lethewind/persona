@@ -645,40 +645,43 @@ func TestRemoteSocketLeftAloneOnStop(t *testing.T) {
 // cmd.StderrPipe/StdoutPipe, which Wait closes once the program exits, so lines still in the pipe were dropped.
 func TestLogsKeepWhatAProgramWritesBeforeItExits(t *testing.T) {
 	for _, rpc := range []bool{true, false} {
-		dir, err := os.MkdirTemp("", "hst")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer os.RemoveAll(dir)
-		var mu sync.Mutex
-		var lines []string
-		got := make(chan struct{})
-		s := spec(t, "lastwords")
-		if !rpc {
-			s.RPC, s.HTTP, s.Socket = false, true, filepath.Join(dir, "demo.sock")
-		}
-		s.Startup = true
-		s.Logf = func(format string, args ...any) {
-			line := fmt.Sprintf(format, args...)
-			if strings.HasSuffix(line, ": first") {
-				time.Sleep(500 * time.Millisecond) // a slow log: the program has exited and been waited for by now
+		t.Run(fmt.Sprintf("rpc=%t", rpc), func(t *testing.T) {
+			t.Parallel()
+			dir, err := os.MkdirTemp("", "hst")
+			if err != nil {
+				t.Fatal(err)
 			}
-			mu.Lock()
-			defer mu.Unlock()
-			lines = append(lines, line)
-			if strings.HasSuffix(line, ": last words") && !slices.ContainsFunc(lines[:len(lines)-1], func(l string) bool { return strings.HasSuffix(l, ": last words") }) {
-				close(got)
+			defer os.RemoveAll(dir)
+			var mu sync.Mutex
+			var lines []string
+			got := make(chan struct{})
+			s := spec(t, "lastwords")
+			if !rpc {
+				s.RPC, s.HTTP, s.Socket = false, true, filepath.Join(dir, "demo.sock")
 			}
-		}
-		p := Start(context.Background(), s)
-		select {
-		case <-got:
-		case <-time.After(5 * time.Second):
-			mu.Lock()
-			t.Errorf("rpc=%v: the program's last line was not logged: %q", rpc, lines)
-			mu.Unlock()
-		}
-		p.Stop()
+			s.Startup = true
+			s.Logf = func(format string, args ...any) {
+				line := fmt.Sprintf(format, args...)
+				if strings.HasSuffix(line, ": first") {
+					time.Sleep(500 * time.Millisecond) // a slow log: the program has exited and been waited for by now
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				lines = append(lines, line)
+				if strings.HasSuffix(line, ": last words") && !slices.ContainsFunc(lines[:len(lines)-1], func(l string) bool { return strings.HasSuffix(l, ": last words") }) {
+					close(got)
+				}
+			}
+			p := Start(context.Background(), s)
+			select {
+			case <-got:
+			case <-time.After(5 * time.Second):
+				mu.Lock()
+				t.Errorf("rpc=%v: the program's last line was not logged: %q", rpc, lines)
+				mu.Unlock()
+			}
+			p.Stop()
+		})
 	}
 }
 

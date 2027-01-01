@@ -142,6 +142,7 @@ func checkRequeue(t *testing.T, busy bool) {
 func TestHistoryWaitReleasesDriverOnStopShutdownOrRevocation(t *testing.T) {
 	for _, action := range []string{"stop", "shutdown", "revoke"} {
 		t.Run(action, func(t *testing.T) {
+			t.Parallel()
 			p, h := directHistory(t, 30, "a")
 			h.limit = 15
 			h.config.Sources[0].PageLimit = 15
@@ -163,6 +164,9 @@ func TestHistoryWaitReleasesDriverOnStopShutdownOrRevocation(t *testing.T) {
 					default:
 						close(waiting)
 						<-release
+						if action != "shutdown" {
+							op.Args = json.RawMessage("0") // the action came during the wait; its rest adds nothing
+						}
 					}
 				}
 			}}
@@ -210,6 +214,7 @@ func TestHistoryWaitReleasesDriverOnStopShutdownOrRevocation(t *testing.T) {
 			}
 			c.calls.Unlock()
 			p.open(t)
+			h.setLocalPageInterval(.000001) // only the wait above is under test
 			_, do := New(h)
 			slot := runProgram(t)
 			if action != "shutdown" {

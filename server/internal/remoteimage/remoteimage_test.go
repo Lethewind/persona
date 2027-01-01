@@ -424,6 +424,10 @@ func TestLimits(t *testing.T) {
 		}
 	})
 	for path, want := range map[string]string{"/declared": CodeTooLarge, "/streamed": CodeTooLarge, "/pixels": CodeTooLarge, "/slow": CodeTimeout, "/broken": CodeBadImage} {
+		r.f.o.timeout = 2 * time.Second
+		if path == "/slow" { // the only one meant to run out of time
+			r.f.o.timeout = 100 * time.Millisecond
+		}
 		if _, err := r.f.Get(t.Context(), "phone", "http://img.test"+path, 256); code(err) != want {
 			t.Errorf("%s: %v, want %s", path, err, want)
 		}

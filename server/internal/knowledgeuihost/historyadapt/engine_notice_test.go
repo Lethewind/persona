@@ -147,6 +147,9 @@ func TestFailedWithdrawalAllowsHealthySource(t *testing.T) {
 	p := newPairFeeds(t, t.TempDir(), 2, 5, &pairFeed{chats: []*pairChat{pairWhole("blocked", 3)}}, &pairFeed{chats: []*pairChat{pairWhole("a", 3)}})
 	h := &resumeFeed{pairSource: p.h}
 	h.assets = partialAssets{h.assets}
+	for i := range h.config.Sources {
+		h.config.Sources[i].IntervalSeconds = &history.KBRange{.000001, .000001} // do waits on the real clock
+	}
 	slot := runProgram(t)
 	_, do := New(h)
 	for range 2 {

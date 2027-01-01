@@ -52,6 +52,9 @@ func TestCredentialRebindsAfterTheProgramCrashes(t *testing.T) {
 			return extension.InitializeParams{Extension: extension.ExtensionInfo{ID: moduleID, Version: "1.0.0"}}, nil
 		}}
 	svc.BindRun(moduleID, &spec)
+	restartFirst := host.RestartFirst
+	host.RestartFirst = 50 * time.Millisecond // how long the crash waits is not what is tested
+	t.Cleanup(func() { host.RestartFirst = restartFirst })
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	proc := host.Start(ctx, spec)

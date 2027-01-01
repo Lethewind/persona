@@ -496,10 +496,10 @@ func TestSteadyRemoteWithLocalSearch(t *testing.T) {
 				limit = q.Limit
 				return nil
 			}
-			_, dispatch := New(h)
-			program := runProgram(t)
+			// A steady wait is now and then a long one of 6 to 12 seconds, which no setting turns off: spend it on the simulated clock.
+			ctl := &controls{host: h, instance: "steady"}
 			for range 3 {
-				if err := dispatch(t.Context(), program, nil); err != nil {
+				if _, err := p.observe(t, ctl, nil); err != nil {
 					t.Fatal(err)
 				}
 			}

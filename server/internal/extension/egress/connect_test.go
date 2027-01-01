@@ -148,6 +148,7 @@ func TestConnectSkipsSilentTLSAndRemembersAddress(t *testing.T) {
 	for _, configured := range []bool{false, true} {
 		for _, port := range []string{"443", "8443"} {
 			t.Run(fmt.Sprintf("configured=%t/port=%s", configured, port), func(t *testing.T) {
+				t.Parallel()
 				silent := connectListener(t, func(c net.Conn) { _, _ = io.Copy(io.Discard, c) })
 				srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					_, _ = io.WriteString(w, "TLS answered")
