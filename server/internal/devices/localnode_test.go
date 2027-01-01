@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/update"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // The hub's computer's node runs as the persona-node beside the manager's program when it is the same build, else as
@@ -126,14 +125,14 @@ func TestLocalNodePublishedPackage(t *testing.T) {
 	bin := filepath.Join(root, "bin")
 	manager, personad := filepath.Join(bin, "persona-manager"), filepath.Join(bin, "personad")
 	const build = "v1\nchannel release, build 42"
-	self := updatetest.VersionedProgram(t, "personad", "", "", build)
+	self := builtVersionedProgram(t, "personad", "", "", build)
 	copyFile(t, self, manager)
 	copyFile(t, self, personad)
 	staged := t.TempDir()
 	name := update.PackageName("persona-node", runtime.GOOS+"-"+runtime.GOARCH)
 	publish := func(version string) {
 		t.Helper()
-		copyFile(t, updatetest.VersionedProgram(t, "persona-node", "", "", version), filepath.Join(staged, name))
+		copyFile(t, builtVersionedProgram(t, "persona-node", "", "", version), filepath.Join(staged, name))
 		if err := update.PublishPackages(staged, nodeBinaryDir(), update.Build{Version: "v1"}, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -155,7 +154,7 @@ func TestLocalNodePublishedPackage(t *testing.T) {
 	check(manager, personad)
 	machine.d.opts.Edition = nodeproto.EditionFull
 	beside := filepath.Join(bin, "persona-node")
-	copyFile(t, updatetest.VersionedProgram(t, "persona-node", "", "", "old"), beside)
+	copyFile(t, builtVersionedProgram(t, "persona-node", "", "", "old"), beside)
 	check(manager, packaged)
 	copyFile(t, packaged, beside)
 	check(manager, beside)

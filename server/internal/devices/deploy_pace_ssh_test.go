@@ -61,7 +61,7 @@ func TestSSHInstallPacedStreamPreservesBytes(t *testing.T) {
 // The ssh stream is actually shaped: a fixed ceiling is a lower bound on the transfer time, while an unpaced stream
 // finishes far sooner. The assertion only bounds time from below, so a loaded CI cannot make it flaky.
 func TestSSHInstallPacedStreamIsThrottled(t *testing.T) {
-	const rate = 1 << 20 // 1 MiB/s
+	const rate = 2 << 20 // 2 MiB/s: unpaced, the whole file takes a small part of the second this gives it
 	const size = 2 << 20 // incompressible, so the wire size tracks the file
 	withPaceTuning(t, rate, rate, rate, 32<<10, 1<<62)
 	dir := t.TempDir()

@@ -20,7 +20,6 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // A node the hub starts over ssh (`personad node --stdio`, no update RPC) that does not come back after an install gets
@@ -111,7 +110,7 @@ func newSSHRig(t *testing.T, auto, busy bool, more ...string) *sshRig {
 		withDeployTimers(t, 30*time.Second, 20*time.Millisecond, deployTransferIdle, deployTailcatSettle)
 	}
 	plat := runtime.GOOS + "-" + runtime.GOARCH
-	copyFile(t, updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "hub-build"), filepath.Join(nodeBinaryDir(), "personad-"+plat))
+	copyFile(t, builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "hub-build"), filepath.Join(nodeBinaryDir(), "personad-"+plat))
 	r := &sshRig{nodes: map[string]*stdioNode{}, ms: map[string]*Machine{}}
 	r.d = newTestDevices(t)
 	r.d.mu.Lock()
@@ -123,7 +122,7 @@ func newSSHRig(t *testing.T, auto, busy bool, more ...string) *sshRig {
 	for _, id := range append([]string{"box"}, more...) {
 		home := t.TempDir()
 		n := &stdioNode{bin: filepath.Join(home, ".persona", "bin", "personad")}
-		copyFile(t, updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "old-build"), n.bin)
+		copyFile(t, builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "old-build"), n.bin)
 		r.nodes[id] = n
 		cases += id + ".invalid) h=" + shellQuote(home) + ";; "
 	}
@@ -274,16 +273,16 @@ func TestRollbackScriptPutsBackOnlyWhatThisDeployInstalled(t *testing.T) {
 		out, _ := exec.Command(path, "version").Output()
 		return strings.TrimSpace(string(out))
 	}
-	copyFile(t, updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "hub-build"), bin)
+	copyFile(t, builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "hub-build"), bin)
 	if _, code := run(); code != rollbackExitNoPrev {
 		t.Fatalf("no .prev: exit %d, want %d", code, rollbackExitNoPrev)
 	}
-	copyFile(t, updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "old-build"), bin+".prev")
-	copyFile(t, updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "other-build"), bin)
+	copyFile(t, builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "old-build"), bin+".prev")
+	copyFile(t, builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "other-build"), bin)
 	if _, code := run(); code != rollbackExitReplaced || ver(bin) != "other-build" {
 		t.Fatalf("replaced by another deploy: exit %d, installed %q", code, ver(bin))
 	}
-	copyFile(t, updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "hub-build"), bin)
+	copyFile(t, builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "hub-build"), bin)
 	out, code := run()
 	if code != 0 || ver(bin) != "old-build" || strings.TrimSpace(out) != "old-build" {
 		t.Fatalf("rollback: exit %d, said %q, installed %q", code, out, ver(bin))

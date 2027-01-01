@@ -16,7 +16,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // relayRig is a computer reached over ssh whose node is a resident persona-node, its relay at remote_bin in home,
@@ -35,8 +34,8 @@ func newRelayRig(t *testing.T) *relayRig {
 	isolateNodeBinaries(t)
 	r := &relayRig{home: t.TempDir()}
 	r.relay = filepath.Join(r.home, ".persona", "bin", "personad")
-	r.v1 = updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "v1")
-	r.v2 = updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "v2")
+	r.v1 = builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "v1")
+	r.v2 = builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "v2")
 	copyFile(t, r.v2, filepath.Join(nodeBinaryDir(), "personad-"+runtime.GOOS+"-"+runtime.GOARCH))
 	r.calls = relaySSH(t, r.home)
 	d := newTestDevices(t)
@@ -159,12 +158,12 @@ func TestRedeployOfAResidentNodeRefreshesItsRelay(t *testing.T) {
 	h, m, n, _ := linkedDeployFixture(t, "ssh") // the hub's version: new-build
 	home, plat := t.TempDir(), runtime.GOOS+"-"+runtime.GOARCH
 	relay := filepath.Join(home, ".persona", "bin", "personad")
-	copyFile(t, updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "old-build"), relay)
+	copyFile(t, builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, "old-build"), relay)
 	relaySSH(t, home)
 	dir := nodeBinaryDir()
-	copyFile(t, updatetest.VersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, h.hubVersion()), filepath.Join(dir, "personad-"+plat))
+	copyFile(t, builtVersionedProgram(t, "personad", runtime.GOOS, runtime.GOARCH, h.hubVersion()), filepath.Join(dir, "personad-"+plat))
 	node := filepath.Join(dir, "persona-node-"+plat)
-	copyFile(t, updatetest.Program(t, nodeproto.ProgramPersonaNode, runtime.GOOS, runtime.GOARCH), node)
+	copyFile(t, builtProgram(t, nodeproto.ProgramPersonaNode, runtime.GOOS, runtime.GOARCH), node)
 	_ = os.WriteFile(node+".version", []byte(h.hubVersion()+"\n"), 0o644)
 	expected, err := os.ReadFile(node)
 	if err != nil {

@@ -15,7 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // A build left in the node binary dir without a version file passes for the hub's own version. After a hub update
@@ -26,8 +25,8 @@ func TestStaleLocalNodeBuildIsNotTakenForTheHubs(t *testing.T) {
 	const goos, arch = "windows", "amd64"
 	const hub, old = "0.9.2-202611221500", "0.9.1-202611190505"
 	plat := goos + "-" + arch
-	stale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, old)
-	current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
+	stale := builtVersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, old)
+	current := builtVersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
 	ctx := context.Background()
 
 	t.Run("an older build is passed over for the release", func(t *testing.T) {
@@ -97,8 +96,8 @@ func TestReplacedLocalNodeBuildWithTheSameStampIsSeen(t *testing.T) {
 	const goos, arch = "windows", "amd64"
 	const hub, old = "0.9.2-202611221500", "0.9.1-202611190505"
 	plat := goos + "-" + arch
-	stale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, old)
-	current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
+	stale := builtVersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, old)
+	current := builtVersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
 	for _, name := range []string{"personad-" + plat + ".exe", "personad-" + plat} {
 		t.Run(name, func(t *testing.T) {
 			d, dir, _ := packageDevices(t, hub, "")
@@ -156,7 +155,7 @@ func copyLocalNodeBuild(t *testing.T, from, to string) {
 func TestUnchangedLocalBuildReusesAStableVersionScan(t *testing.T) {
 	const goos, arch = "windows", "amd64"
 	const hub = "0.9.2-202611221500"
-	current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
+	current := builtVersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
 	path := filepath.Join(t.TempDir(), "personad-windows-amd64.exe")
 	copyFile(t, current, path)
 	stamp := time.Now().Add(-time.Hour)
@@ -183,7 +182,7 @@ func TestUnchangedLocalBuildReusesAStableVersionScan(t *testing.T) {
 func TestFutureLocalBuildStillUsesCachedPackage(t *testing.T) {
 	const goos, arch = "windows", "amd64"
 	const hub = "0.9.2-202611221500"
-	current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
+	current := builtVersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
 	d, dir, _ := packageDevices(t, hub, "")
 	local := filepath.Join(dir, "personad-windows-amd64.exe")
 	copyFile(t, current, local)
@@ -206,8 +205,8 @@ func TestRecentLocalBuildLookupsAreShared(t *testing.T) {
 	const goos, arch = "windows", "amd64"
 	const hub, old = "0.9.2-202611221500", "0.9.1-202611190505"
 	plat := goos + "-" + arch
-	stale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, old)
-	current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
+	stale := builtVersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, old)
+	current := builtVersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, hub)
 	site := newFakeRelease(t)
 	site.publish(t, hub, overlapping(hub, 202611221500), true, map[string]string{"personad-" + plat + ".exe": current})
 	d, dir, _ := packageDevices(t, hub, site.srv.URL)
@@ -264,9 +263,9 @@ func TestBundledPersonaNodeInfersVersionWithoutSidecar(t *testing.T) {
 	const hub, old = "0.9.2-202612021500", "0.9.1-202611190505"
 	plat := otherOS + "-" + otherArch
 	name := "persona-node-" + plat
-	current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, hub)
-	stale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, old)
-	coreCurrent := updatetest.CoreProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, hub)
+	current := builtVersionedProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, hub)
+	stale := builtVersionedProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, old)
+	coreCurrent := builtCoreProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch, hub)
 	ctx := context.Background()
 
 	t.Run("bundled build without sidecar succeeds and skips stale data-dir sidecar", func(t *testing.T) {
@@ -357,12 +356,12 @@ func TestStalePublishedPersonadSidecarAndHubBinaryFallback(t *testing.T) {
 
 	hostPlat := runtime.GOOS + "-" + runtime.GOARCH
 	hostName := update.PackageName(nodeproto.ProgramPersonad, hostPlat)
-	hostCurrent := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, runtime.GOOS, runtime.GOARCH, hub)
-	hostStale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, runtime.GOOS, runtime.GOARCH, old)
-	hostCoreCurrent := updatetest.CoreProgram(t, nodeproto.ProgramPersonad, runtime.GOOS, runtime.GOARCH, hub)
+	hostCurrent := builtVersionedProgram(t, nodeproto.ProgramPersonad, runtime.GOOS, runtime.GOARCH, hub)
+	hostStale := builtVersionedProgram(t, nodeproto.ProgramPersonad, runtime.GOOS, runtime.GOARCH, old)
+	hostCoreCurrent := builtCoreProgram(t, nodeproto.ProgramPersonad, runtime.GOOS, runtime.GOARCH, hub)
 	otherPlat := otherOS + "-" + otherArch
-	otherCurrent := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
-	otherStale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, old)
+	otherCurrent := builtVersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
+	otherStale := builtVersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, old)
 	ctx := context.Background()
 
 	writePackageIndex := func(t *testing.T, dir, version string) {

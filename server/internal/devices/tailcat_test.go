@@ -117,23 +117,26 @@ func TestGoesBackToSSHWhenItWorksAgain(t *testing.T) {
 
 // Not while a question waits on the phone: switching reconnects, which would cancel it.
 func TestStaysOnTailcatWhileAnInteractionWaits(t *testing.T) {
-	h := newTestDevices(t)
-	m := tailcatMachine(h, time.Hour, 100*time.Millisecond, time.Hour)
-	var probes atomic.Int32
-	m.nodeCmd = func(ctx context.Context) *exec.Cmd { return devicestest.SSHDown(ctx) }
-	var dials atomic.Int32
-	m.dialTailcat = devicestest.TailcatNode(&dials)
-	m.probeDirect = func(context.Context) error { probes.Add(1); return nil }
-	m.pending = 1 // a question it asked waits on the phone (interaction.create, through the hub)
-	runMachine(t, m)
-	waitVia(t, m, "tailcat")
-	time.Sleep(600 * time.Millisecond)
-	if probes.Load() != 0 {
-		t.Fatalf("probed ssh %d times with a question waiting", probes.Load())
-	}
-	if s := m.snapshot(); s.Transport != "tailcat" {
-		t.Fatalf("switched to %q with a question waiting", s.Transport)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestDevices(t)
+		m := tailcatMachine(h, time.Hour, 100*time.Millisecond, time.Hour)
+		var probes atomic.Int32
+		m.nodeCmd = func(ctx context.Context) *exec.Cmd { return devicestest.SSHDown(ctx) }
+		var dials atomic.Int32
+		m.dialTailcat = devicestest.TailcatNode(&dials)
+		m.probeDirect = func(context.Context) error { probes.Add(1); return nil }
+		m.directFailed = time.Now() // ssh failed a moment ago: tailcat goes first, and no ssh process starts in the bubble
+		m.pending = 1               // a question it asked waits on the phone (interaction.create, through the hub)
+		runMachine(t, m)
+		waitVia(t, m, "tailcat")
+		time.Sleep(600 * time.Millisecond)
+		if probes.Load() != 0 {
+			t.Fatalf("probed ssh %d times with a question waiting", probes.Load())
+		}
+		if s := m.snapshot(); s.Transport != "tailcat" {
+			t.Fatalf("switched to %q with a question waiting", s.Transport)
+		}
+	})
 }
 
 // A machine without a tailcat address is ssh only, as before; kind tailcat never tries ssh.
@@ -269,66 +272,70 @@ func TestStuckWriteStillEndsTheConnection(t *testing.T) {
 // at every check the connection moved bytes less than a check ago however late the machine runs the watcher. Without
 // those requests the clock would reach a whole check after two steps and the watcher would ping.
 func TestBusyConnectionIsKept(t *testing.T) {
-	h := newTestDevices(t)
-	const check = 100 * time.Millisecond
-	m := tailcatMachine(h, time.Hour, time.Hour, check)
-	m.cfg.Kind = "tailcat"
-	var clock atomic.Int64 // unix nanoseconds, moved only below
-	clock.Store(time.Now().UnixNano())
-	m.timings.now = func() time.Time { return time.Unix(0, clock.Load()) }
-	var dials, pings atomic.Int32
-	nodes := make(chan *rpc.Peer, 1)
-	m.dialTailcat = func(ctx context.Context) (net.Conn, error) {
-		dials.Add(1)
-		hubSide, nodeSide := net.Pipe()
-		p := rpc.New("n", nodeSide)
-		p.OnRequest = func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
-			if method == "node.info" {
-				return map[string]any{}, nil
+	synctest.Test(t, func(t *testing.T) {
+		h := newTestDevices(t)
+		const check = 100 * time.Millisecond
+		m := tailcatMachine(h, time.Hour, time.Hour, check)
+		m.cfg.Kind = "tailcat"
+		var clock atomic.Int64 // unix nanoseconds, moved only below
+		clock.Store(time.Now().UnixNano())
+		m.timings.now = func() time.Time { return time.Unix(0, clock.Load()) }
+		serve, stop := context.WithCancel(context.Background())
+		t.Cleanup(stop) // the calls the node never answers end with the test
+		var dials, pings atomic.Int32
+		nodes := make(chan *rpc.Peer, 1)
+		m.dialTailcat = func(ctx context.Context) (net.Conn, error) {
+			dials.Add(1)
+			hubSide, nodeSide := net.Pipe()
+			p := rpc.New("n", nodeSide)
+			p.OnRequest = func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+				if method == "node.info" {
+					return map[string]any{}, nil
+				}
+				if method == "ping" {
+					pings.Add(1)
+				}
+				<-ctx.Done() // never answers a ping
+				return nil, ctx.Err()
 			}
-			if method == "ping" {
-				pings.Add(1)
+			go func() { _ = p.Serve(serve, nodeSide); nodeSide.Close() }()
+			select {
+			case nodes <- p:
+			default:
 			}
-			<-ctx.Done() // never answers a ping
-			return nil, ctx.Err()
+			return hubSide, nil
 		}
-		go func() { _ = p.Serve(context.Background(), nodeSide); nodeSide.Close() }()
+		runMachine(t, m)
+		var node *rpc.Peer
 		select {
-		case nodes <- p:
-		default:
+		case node = <-nodes:
+		case <-time.After(10 * time.Second):
+			t.Fatal("never dialed")
 		}
-		return hubSide, nil
-	}
-	runMachine(t, m)
-	var node *rpc.Peer
-	select {
-	case node = <-nodes:
-	case <-time.After(10 * time.Second):
-		t.Fatal("never dialed")
-	}
-	eventually(t, 10*time.Second, "online over tailcat", func() bool { return m.snapshot().Online })
+		eventually(t, 10*time.Second, "online over tailcat", func() bool { return m.snapshot().Online })
 
-	// Busy: the node keeps asking the hub, as a long transfer keeps moving bytes. The answer coming back means the
-	// hub read the request, so the connection noted it at the clock's time before the clock moves again.
-	for i := 0; i < 15; i++ {
-		clock.Add(int64(check / 2))
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		err := node.Call(ctx, "state.load", map[string]any{}, nil)
-		cancel()
-		if err != nil {
-			t.Fatalf("request %d from the node: %v", i, err)
+		// Busy: the node keeps asking the hub, as a long transfer keeps moving bytes. The answer coming back means the
+		// hub read the request, so the connection noted it at the clock's time before the clock moves again.
+		for i := 0; i < 15; i++ {
+			clock.Add(int64(check / 2))
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := node.Call(ctx, "state.load", map[string]any{}, nil)
+			cancel()
+			if err != nil {
+				t.Fatalf("request %d from the node: %v", i, err)
+			}
+			time.Sleep(check / 2) // real time, so the watcher's checks run meanwhile
 		}
-		time.Sleep(check / 2) // real time, so the watcher's checks run meanwhile
-	}
-	if n := pings.Load(); n != 0 {
-		t.Fatalf("a busy connection was pinged %d times", n)
-	}
-	if n := dials.Load(); n != 1 {
-		t.Fatalf("a busy connection was dropped (%d dials)", n)
-	}
-	if !m.snapshot().Online {
-		t.Fatal("offline while the node was sending")
-	}
+		if n := pings.Load(); n != 0 {
+			t.Fatalf("a busy connection was pinged %d times", n)
+		}
+		if n := dials.Load(); n != 1 {
+			t.Fatalf("a busy connection was dropped (%d dials)", n)
+		}
+		if !m.snapshot().Online {
+			t.Fatal("offline while the node was sending")
+		}
+	})
 }
 
 // Model one cached registration per server lifetime. A stale dial gets no

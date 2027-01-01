@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // publishCore puts the core edition's release up beside the full one, as publish.sh does: the manifest as
@@ -57,8 +56,8 @@ func TestNodePackagesKeepTheEdition(t *testing.T) {
 	const hub = "0.9.9-202611260000"
 	plat := otherOS + "-" + otherArch
 	name := "personad-" + plat
-	fullBuild := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
-	coreBuild := updatetest.CoreProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
+	fullBuild := builtVersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
+	coreBuild := builtCoreProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
 	ctx := context.Background()
 	fullNode := proto.NodeInfo{OS: otherOS, Arch: otherArch, Program: nodeproto.ProgramPersonad}
 	coreNode := fullNode

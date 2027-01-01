@@ -18,7 +18,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 func TestValidateSSHHostAndRemotePath(t *testing.T) {
@@ -203,7 +202,7 @@ func TestDeployRejectsUnsafeSSHHostAndRemotePath(t *testing.T) {
 
 func TestLookupSharedCallerCancelDoesNotFailWaitersOrPoisonCache(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	bin := updatetest.Program(t, "personad", otherOS, otherArch)
+	bin := builtProgram(t, "personad", otherOS, otherArch)
 
 	t.Run("concurrent waiter succeeds after caller 1 cancels", func(t *testing.T) {
 		site := newFakeRelease(t)

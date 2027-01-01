@@ -29,7 +29,9 @@ import (
 func TestMain(m *testing.M) {
 	// The reconnect backoff's unit (pathRetry, 1 s): the tests cause reconnects and would wait out every backoff.
 	pathRetry = 10 * time.Millisecond
-	os.Exit(dbtest.Main(m))
+	code := dbtest.Main(m)
+	removeStubPrograms()
+	os.Exit(code)
 }
 func TestSharePreparedHTTPContract(t *testing.T) {
 	ctx := context.Background()

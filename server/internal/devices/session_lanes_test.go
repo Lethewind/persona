@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -122,7 +121,7 @@ func (h *laneTestHarness) waitQueue(t *testing.T, sid string, lane uint8, want i
 		if n >= want {
 			return
 		}
-		runtime.Gosched()
+		<-time.After(100 * time.Microsecond) // a timer, so that a bubble's clock moves too
 	}
 	t.Fatalf("timed out waiting for %s lane %d queue >= %d", sid, lane, want)
 }

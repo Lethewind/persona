@@ -124,12 +124,8 @@ func TestSaveDeployRecordUsesBackgroundPoolWhenForegroundSaturated(t *testing.T)
 			t.Skip(dbtest.Env + " not set")
 		}
 		ctx := t.Context()
-		url, cleanup, err := dbtest.Own(ctx, base)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(cleanup)
-		database, err := db.Open(ctx, url, db.ManagerSet,
+		// The pools are this Open's own, so the test binary's database does: one more would be migrated from nothing.
+		database, err := db.Open(ctx, base, db.ManagerSet,
 			db.WithPoolRole(db.PoolForeground), db.WithMaxConns(1),
 			db.WithRolePool(db.PoolBackground, 1), db.WithRolePool(db.PoolControl, 1),
 			db.WithLogf(t.Logf))

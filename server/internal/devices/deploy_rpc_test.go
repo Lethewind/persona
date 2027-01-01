@@ -22,7 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 type updatingNode struct {
@@ -293,7 +292,7 @@ func TestLinkedDeployTransfersAndConfirms(t *testing.T) {
 }
 
 func TestFleetUpdateConvergesResidentsAcrossTransports(t *testing.T) {
-	program := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, "linux", "amd64", "new-build")
+	program := builtVersionedProgram(t, nodeproto.ProgramPersonad, "linux", "amd64", "new-build")
 	for _, kind := range []string{"local", kindLink, kindService, "ssh", "tailcat"} {
 		t.Run(kind, func(t *testing.T) {
 			isolateNodeBinaries(t)
@@ -326,8 +325,8 @@ func TestFleetUpdateConvergesResidentsAcrossTransports(t *testing.T) {
 // Redeploy sends the kind of program the node says it runs: persona-node to persona-node, personad to the rest; so
 // does an update the hub queued before it restarted, when the node comes back (nodeUpdateConnected).
 func TestRedeployBringsTheProgramTheNodeRuns(t *testing.T) {
-	fullBuild := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, "linux", "amd64", "new-build") // linkedDeployFixture's hub
-	nodeBuild := updatetest.Program(t, nodeproto.ProgramPersonaNode, "linux", "amd64")
+	fullBuild := builtVersionedProgram(t, nodeproto.ProgramPersonad, "linux", "amd64", "new-build") // linkedDeployFixture's hub
+	nodeBuild := builtProgram(t, nodeproto.ProgramPersonaNode, "linux", "amd64")
 	for _, tc := range []struct{ program, via, path string }{
 		{nodeproto.ProgramPersonaNode, "redeploy", ""},
 		{nodeproto.ProgramPersonad, "redeploy", "/opt/persona/bin/persona-node"},

@@ -9,13 +9,13 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 func pts(ts ...int64) []proto.MetricPoint {
@@ -148,66 +148,68 @@ func (s batchMetricsStore) InsertMetrics(_ context.Context, samples []db.Machine
 // Six machines' samples of a tick are stored in one write (one transaction: one commit and WAL flush), what came
 // before the manager stopped is stored, and a store without InsertMetrics gets one InsertMetric a sample.
 func TestMetricsStoredATickAtOnce(t *testing.T) {
-	for _, batched := range []bool{true, false} {
-		st := &metricsMemStore{memStore: newMemStore(), stored: make(chan struct{}, 64)}
-		var store Store = st
-		if batched {
-			store = batchMetricsStore{st}
-		}
-		d := New(Options{Store: store})
-		d.metricsWait = time.Second // the first tick waits that long; the next ones end once the six machines sent
-		ctx, cancel := context.WithCancel(context.Background())
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			d.writeMetrics(ctx, d.metricsStore())
-		}()
-		writes := 0
-		send := func(tick int64, machines int, wait bool) {
-			for m := range machines {
-				b, _ := json.Marshal(map[string]any{"sample": proto.MetricSample{T: 1_000_000 + 10*tick, MemTotal: 1}})
-				d.onMetrics(fmt.Sprintf("m%d", m), b)
-			}
-			if !wait {
-				return
-			}
+	synctest.Test(t, func(t *testing.T) {
+		for _, batched := range []bool{true, false} {
+			st := &metricsMemStore{memStore: newMemStore(), stored: make(chan struct{}, 64)}
+			var store Store = st
 			if batched {
-				writes++
-			} else {
-				writes += machines
+				store = batchMetricsStore{st}
 			}
-			for {
-				st.mu.Lock()
-				n := len(st.writes)
-				st.mu.Unlock()
-				if n >= writes {
-					break
+			d := New(Options{Store: store})
+			d.metricsWait = time.Second // the first tick waits that long; the next ones end once the six machines sent
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				d.writeMetrics(ctx, d.metricsStore())
+			}()
+			writes := 0
+			send := func(tick int64, machines int, wait bool) {
+				for m := range machines {
+					b, _ := json.Marshal(map[string]any{"sample": proto.MetricSample{T: 1_000_000 + 10*tick, MemTotal: 1}})
+					d.onMetrics(fmt.Sprintf("m%d", m), b)
 				}
-				select {
-				case <-st.stored:
-				case <-time.After(10 * time.Second):
-					t.Fatalf("batched %v: tick %d not stored: %v", batched, tick, st.writes)
+				if !wait {
+					return
+				}
+				if batched {
+					writes++
+				} else {
+					writes += machines
+				}
+				for {
+					st.mu.Lock()
+					n := len(st.writes)
+					st.mu.Unlock()
+					if n >= writes {
+						break
+					}
+					select {
+					case <-st.stored:
+					case <-time.After(10 * time.Second):
+						t.Fatalf("batched %v: tick %d not stored: %v", batched, tick, st.writes)
+					}
 				}
 			}
+			for tick := range int64(3) {
+				send(tick, 6, true)
+			}
+			send(3, 2, false) // then the manager stops before the other four came
+			cancel()
+			<-done
+			sizes := []int{}
+			for _, w := range st.writes {
+				sizes = append(sizes, len(w))
+			}
+			want := []int{6, 6, 6, 2}
+			if !batched {
+				want = slices.Repeat([]int{1}, 20)
+			}
+			if !slices.Equal(sizes, want) {
+				t.Fatalf("batched %v: writes of %v samples, want %v", batched, sizes, want)
+			}
 		}
-		for tick := range int64(3) {
-			send(tick, 6, true)
-		}
-		send(3, 2, false) // then the manager stops before the other four came
-		cancel()
-		<-done
-		sizes := []int{}
-		for _, w := range st.writes {
-			sizes = append(sizes, len(w))
-		}
-		want := []int{6, 6, 6, 2}
-		if !batched {
-			want = slices.Repeat([]int{1}, 20)
-		}
-		if !slices.Equal(sizes, want) {
-			t.Fatalf("batched %v: writes of %v samples, want %v", batched, sizes, want)
-		}
-	}
+	})
 }
 
 func TestUsageSummary(t *testing.T) {
@@ -485,7 +487,7 @@ func TestMachineResourcesOutdatedByPackageSource(t *testing.T) {
 	}
 
 	t.Run("hub build reports outdated false and node_pinned false", func(t *testing.T) {
-		current := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
+		current := builtVersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, hub)
 		d, dir, _ := packageDevices(t, hub, "")
 		local := filepath.Join(dir, "personad-"+plat)
 		copyLocalNodeBuild(t, current, local)
@@ -505,7 +507,7 @@ func TestMachineResourcesOutdatedByPackageSource(t *testing.T) {
 	t.Run("release fallback reports outdated false and node_pinned false", func(t *testing.T) {
 		site := newFakeRelease(t)
 		site.publish(t, old, overlapping(old, 202611190505), true, map[string]string{
-			"personad-" + plat: updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, old),
+			"personad-" + plat: builtVersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, old),
 		})
 		d, _, _ := packageDevices(t, hub, site.srv.URL)
 		if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, nodeproto.ProgramPersonad); err != nil || !pkg.Fallback || pkg.Pinned || pkg.Version != old {
@@ -519,7 +521,7 @@ func TestMachineResourcesOutdatedByPackageSource(t *testing.T) {
 	})
 
 	t.Run("pinned local sidecar reports node_pinned true and outdated nil", func(t *testing.T) {
-		stale := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, old)
+		stale := builtVersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, old)
 		d, dir, _ := packageDevices(t, hub, "")
 		local := filepath.Join(dir, "personad-"+plat)
 		copyLocalNodeBuild(t, stale, local)

@@ -21,7 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // loginShells are the shells on this machine an ssh target's login shell could be: sshd hands the remote command to
@@ -267,7 +266,7 @@ func TestNodeBinaryRequiresMatchingProgramAndVersion(t *testing.T) {
 	}
 	dir := nodeBinaryDir()
 	_ = os.MkdirAll(dir, 0o755)
-	copyFile(t, updatetest.Program(t, nodeproto.ProgramPersonad, "darwin", "arm64"), filepath.Join(dir, "personad-darwin-arm64"))
+	copyFile(t, builtProgram(t, nodeproto.ProgramPersonad, "darwin", "arm64"), filepath.Join(dir, "personad-darwin-arm64"))
 	if p, err := nodeBinary("darwin", "arm64", "", ""); err != nil || filepath.Base(p) != "personad-darwin-arm64" {
 		t.Fatalf("%s %v", p, err)
 	}
@@ -279,7 +278,7 @@ func TestNodeBinaryRequiresMatchingProgramAndVersion(t *testing.T) {
 	}
 	missing("v2") // only personad is available
 	node := filepath.Join(dir, "persona-node-darwin-arm64")
-	copyFile(t, updatetest.Program(t, nodeproto.ProgramPersonaNode, "darwin", "arm64"), node)
+	copyFile(t, builtProgram(t, nodeproto.ProgramPersonaNode, "darwin", "arm64"), node)
 	missing("v2")                                            // persona-node has no version yet
 	_ = os.WriteFile(node+".version", []byte("v2\n"), 0o644) // deploy.sh writes it after the binary
 	for program, want := range map[string]string{nodeproto.ProgramPersonaNode: "persona-node-darwin-arm64",

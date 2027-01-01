@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
@@ -21,7 +22,9 @@ func TestDecisionResumeLaneTimeoutAcrossOldNodeReconnect(t *testing.T) {
 	for _, route := range []string{"direct", "relay"} {
 		for _, cut := range []string{"queued", "dispatched"} {
 			t.Run(route+"/"+cut, func(t *testing.T) {
-				checkDecisionResumeLaneTimeout(t, route == "relay", cut == "queued")
+				synctest.Test(t, func(t *testing.T) {
+					checkDecisionResumeLaneTimeout(t, route == "relay", cut == "queued")
+				})
 			})
 		}
 	}

@@ -12,7 +12,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // The automatic node updates take turns in one queue (fleet_updates.go, #28256): a computer that comes back on an old
@@ -149,7 +148,7 @@ func TestQueuedUpdateOnReconnectWaitsForTheOneUpdating(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	copyFile(t, updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, "linux", "amd64", "new-build"), full)
+	copyFile(t, builtVersionedProgram(t, nodeproto.ProgramPersonad, "linux", "amd64", "new-build"), full)
 	expected, err := os.ReadFile(full)
 	if err != nil {
 		t.Fatal(err)

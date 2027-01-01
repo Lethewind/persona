@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -54,9 +55,16 @@ type fakeRelease struct {
 	srv   *httptest.Server
 }
 
-func newFakeRelease(t *testing.T) *fakeRelease {
+func newFakeRelease(t *testing.T) *fakeRelease { return newFakeReleaseOn(t, httptest.NewServer) }
+
+// newBubbleRelease is newFakeRelease on an in-memory network, as a synctest bubble needs: only srv.Client reaches it.
+func newBubbleRelease(t *testing.T) *fakeRelease {
+	return newFakeReleaseOn(t, func(h http.Handler) *httptest.Server { return httptest.NewTestServer(t, h) })
+}
+
+func newFakeReleaseOn(t *testing.T, serve func(http.Handler) *httptest.Server) *fakeRelease {
 	r := &fakeRelease{files: map[string][]byte{}}
-	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+	r.srv = serve(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method == http.MethodGet && req.URL.Path == "/" { // a node's port probe (node/ports.go), not this test's client
 			http.NotFound(w, req)
 			return
@@ -160,8 +168,8 @@ func overlapping(version string, build int64) update.Manifest {
 func TestWindowsNodePackagesRetainExecutableNames(t *testing.T) {
 	const goos, arch = "windows", "amd64"
 	plat := goos + "-" + arch
-	full := updatetest.Program(t, nodeproto.ProgramPersonad, goos, arch)
-	node := updatetest.Program(t, nodeproto.ProgramPersonaNode, goos, arch)
+	full := builtProgram(t, nodeproto.ProgramPersonad, goos, arch)
+	node := builtProgram(t, nodeproto.ProgramPersonaNode, goos, arch)
 	ctx := context.Background()
 	for _, program := range []string{nodeproto.ProgramPersonad, nodeproto.ProgramPersonaNode} {
 		t.Run(program, func(t *testing.T) {
@@ -226,8 +234,8 @@ func TestWindowsNodePackagesRetainExecutableNames(t *testing.T) {
 // (the fallback), else a reason.
 func TestNodePackageLookupOrder(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	full := updatetest.Program(t, "personad", otherOS, otherArch)
-	node := updatetest.Program(t, "persona-node", otherOS, otherArch)
+	full := builtProgram(t, "personad", otherOS, otherArch)
+	node := builtProgram(t, "persona-node", otherOS, otherArch)
 	copyTo := func(t *testing.T, from, to string) {
 		b, _ := os.ReadFile(from)
 		if err := os.WriteFile(to, b, 0o755); err != nil {
@@ -265,7 +273,7 @@ func TestNodePackageLookupOrder(t *testing.T) {
 	})
 
 	t.Run("misnamed own build", func(t *testing.T) {
-		mac := updatetest.Program(t, "personad", "darwin", "arm64")
+		mac := builtProgram(t, "personad", "darwin", "arm64")
 		site := newFakeRelease(t)
 		site.publish(t, "v2", overlapping("v2", 2), false, map[string]string{"personad-" + plat: full})
 		d, dir, _ := packageDevices(t, "v2", site.srv.URL)
@@ -299,8 +307,8 @@ func TestNodePackageLookupOrder(t *testing.T) {
 		t.Run("cached Windows node", func(t *testing.T) {
 			const goos, arch = "windows", "amd64"
 			plat := goos + "-" + arch
-			full := updatetest.Program(t, nodeproto.ProgramPersonad, goos, arch)
-			node := updatetest.Program(t, nodeproto.ProgramPersonaNode, goos, arch)
+			full := builtProgram(t, nodeproto.ProgramPersonad, goos, arch)
+			node := builtProgram(t, nodeproto.ProgramPersonaNode, goos, arch)
 			d, dir, _ := packageDevices(t, "v2", "")
 			for name, program := range map[string]string{"personad-windows-amd64.exe": full, "persona-node-windows-amd64.exe": node} {
 				raw, err := os.ReadFile(program)
@@ -448,7 +456,7 @@ func (r *fakeRelease) flatten(dir string) {
 // dl/<version>/ is still asked there only.
 func TestNodePackagesFromAFlatReleaseSource(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	full := updatetest.Program(t, "personad", otherOS, otherArch)
+	full := builtProgram(t, "personad", otherOS, otherArch)
 	ctx := context.Background()
 	fetch := func(t *testing.T, d *Devices, pkg nodePackage) {
 		t.Helper()
@@ -517,9 +525,9 @@ func TestNodePackagesFromAFlatReleaseSource(t *testing.T) {
 // it lands in the cache whole (nothing half-written or staged is left), and the cache serves it again without asking.
 func TestFetchedBuildIsChecked(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	full := updatetest.Program(t, "personad", otherOS, otherArch)
-	node := updatetest.Program(t, "persona-node", otherOS, otherArch)
-	mac := updatetest.Program(t, "personad", "darwin", "arm64")
+	full := builtProgram(t, "personad", otherOS, otherArch)
+	node := builtProgram(t, "persona-node", otherOS, otherArch)
+	mac := builtProgram(t, "personad", "darwin", "arm64")
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name  string
@@ -535,51 +543,54 @@ func TestFetchedBuildIsChecked(t *testing.T) {
 		{"kind", node, nil, nil}, // persona-node served as personad: not what the name says
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			site := newFakeRelease(t)
-			m := site.publish(t, "v2", overlapping("v2", 2), false, map[string]string{"personad-" + plat: tc.build})
-			if tc.bend != nil {
-				f := m.Files[plat]
-				tc.bend(&f)
-				m.Files[plat] = f
-				b, _ := json.Marshal(m)
-				site.files["/v2/manifest.json"] = b
-			}
-			d, _, _ := packageDevices(t, "v2", site.srv.URL)
-			pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			bin, err := d.fetchPackage(ctx, pkg)
-			if tc.name != "good" {
-				if err == nil || !strings.Contains(i18n.DeploymentText(i18n.En, err.Error()), "did not check out") {
-					t.Fatalf("taken: %s %v", bin, err)
+			synctest.Test(t, func(t *testing.T) {
+				site := newBubbleRelease(t)
+				m := site.publish(t, "v2", overlapping("v2", 2), false, map[string]string{"personad-" + plat: tc.build})
+				if tc.bend != nil {
+					f := m.Files[plat]
+					tc.bend(&f)
+					m.Files[plat] = f
+					b, _ := json.Marshal(m)
+					site.files["/v2/manifest.json"] = b
 				}
-				checkEmptyPackageCache(t)
-				return
-			}
-			if err != nil || update.ProgramOf(bin) != nodeproto.ProgramPersonad {
-				t.Fatalf("%s %v", bin, err)
-			}
-			var left []string
-			_ = filepath.Walk(identity.NodePackageCacheDir(), func(p string, fi os.FileInfo, err error) error {
-				if err == nil && !fi.IsDir() {
-					left = append(left, strings.TrimPrefix(p, identity.NodePackageCacheDir()))
+				d, _, _ := packageDevices(t, "v2", "http://release.example.test")
+				d.packages.httpClient = func(*url.URL, time.Duration) *http.Client { return site.srv.Client() }
+				pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, "")
+				if err != nil {
+					t.Fatal(err)
 				}
-				return nil
+				bin, err := d.fetchPackage(ctx, pkg)
+				if tc.name != "good" {
+					if err == nil || !strings.Contains(i18n.DeploymentText(i18n.En, err.Error()), "did not check out") {
+						t.Fatalf("taken: %s %v", bin, err)
+					}
+					checkEmptyPackageCache(t)
+					return
+				}
+				if err != nil || update.ProgramOf(bin) != nodeproto.ProgramPersonad {
+					t.Fatalf("%s %v", bin, err)
+				}
+				var left []string
+				_ = filepath.Walk(identity.NodePackageCacheDir(), func(p string, fi os.FileInfo, err error) error {
+					if err == nil && !fi.IsDir() {
+						left = append(left, strings.TrimPrefix(p, identity.NodePackageCacheDir()))
+					}
+					return nil
+				})
+				if len(left) != 2 { // the build and what it is
+					t.Fatalf("cache: %v", left)
+				}
+				asked := len(site.requests())
+				if again, err := d.fetchPackage(ctx, pkg); err != nil || again != bin || len(site.requests()) != asked {
+					t.Fatalf("not from the cache: %s %v, %d requests more", again, err, len(site.requests())-asked)
+				}
+				// The site away: the build fetched before still serves the hub's version.
+				site.srv.Close()
+				d.packages.results = nil
+				if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, ""); err != nil || pkg.path != bin {
+					t.Fatalf("cached while the site is away: %+v %v", pkg, err)
+				}
 			})
-			if len(left) != 2 { // the build and what it is
-				t.Fatalf("cache: %v", left)
-			}
-			asked := len(site.requests())
-			if again, err := d.fetchPackage(ctx, pkg); err != nil || again != bin || len(site.requests()) != asked {
-				t.Fatalf("not from the cache: %s %v, %d requests more", again, err, len(site.requests())-asked)
-			}
-			// The site away: the build fetched before still serves the hub's version.
-			site.srv.Close()
-			d.packages.results = nil
-			if pkg, err := d.nodePackageFor(ctx, otherOS, otherArch, ""); err != nil || pkg.path != bin {
-				t.Fatalf("cached while the site is away: %+v %v", pkg, err)
-			}
 		})
 	}
 }
@@ -654,7 +665,7 @@ func TestNodePackagesProxyAndTimeout(t *testing.T) {
 func TestNodeOnTheFallbackBuildIsUpToDate(t *testing.T) {
 	plat := otherOS + "-" + otherArch
 	site := newFakeRelease(t)
-	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: updatetest.Program(t, "personad", otherOS, otherArch)})
+	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: builtProgram(t, "personad", otherOS, otherArch)})
 	d, _, _ := packageDevices(t, "1.2.3", site.srv.URL)
 	m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh"})
 	d.addEntry(m)
@@ -711,7 +722,7 @@ func (r *fakeRelease) setDown(down bool) {
 func TestTheSiteAwayKeepsWhatWasFound(t *testing.T) {
 	plat := otherOS + "-" + otherArch
 	site := newFakeRelease(t)
-	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: updatetest.Program(t, "personad", otherOS, otherArch)})
+	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: builtProgram(t, "personad", otherOS, otherArch)})
 	d, _, _ := packageDevices(t, "1.2.3", site.srv.URL)
 	now := time.Now()
 	d.packages.now = func() time.Time { return now }
@@ -845,7 +856,7 @@ func TestQueuedUpdateWaitsOutTheSite(t *testing.T) {
 	// A target that moved on (a newer fallback) while the node installed: what it runs is confirmed all the same. The
 	// site answers again, so the target is known now: v10-1.
 	plat := "linux-amd64"
-	site.publish(t, "v10-1", overlapping("v10-1", 10), true, map[string]string{"personad-" + plat: updatetest.Program(t, "personad", "linux", "amd64")})
+	site.publish(t, "v10-1", overlapping("v10-1", 10), true, map[string]string{"personad-" + plat: builtProgram(t, "personad", "linux", "amd64")})
 	site.setDown(false)
 	h.packages.mu.Lock()
 	h.packages.results = nil
@@ -871,7 +882,7 @@ func TestQueuedUpdateWaitsOutTheSite(t *testing.T) {
 func TestATargetStandsWhileItIsLookedUpAgain(t *testing.T) {
 	plat := otherOS + "-" + otherArch
 	site := newFakeRelease(t)
-	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: updatetest.Program(t, "personad", otherOS, otherArch)})
+	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: builtProgram(t, "personad", otherOS, otherArch)})
 	d, _, _ := packageDevices(t, "1.2.3", site.srv.URL)
 	now := time.Now()
 	d.packages.now = func() time.Time { return now }
@@ -899,7 +910,7 @@ func TestATargetStandsWhileItIsLookedUpAgain(t *testing.T) {
 func TestLookupsAreShared(t *testing.T) {
 	plat := otherOS + "-" + otherArch
 	site := newFakeRelease(t)
-	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: updatetest.Program(t, "personad", otherOS, otherArch)})
+	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: builtProgram(t, "personad", otherOS, otherArch)})
 	site.mu.Lock()
 	site.delay = 100 * time.Millisecond
 	site.mu.Unlock()
@@ -945,7 +956,7 @@ func TestSiteErrorsHideTheCredentials(t *testing.T) {
 func TestCacheIsPruned(t *testing.T) {
 	plat := otherOS + "-" + otherArch
 	site := newFakeRelease(t)
-	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: updatetest.Program(t, "personad", otherOS, otherArch)})
+	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: builtProgram(t, "personad", otherOS, otherArch)})
 	d, _, _ := packageDevices(t, "1.2.3", site.srv.URL)
 	root := identity.NodePackageCacheDir()
 	for _, dir := range []string{"v7-1", "v8-1", "1.2.3", ".fetch-old", ".fetch-running"} {
@@ -979,71 +990,82 @@ func TestCacheIsPruned(t *testing.T) {
 // linked machine gets no queued fallback.
 func TestOnlyTheHubsVersionDeploysByItself(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	full := updatetest.Program(t, "personad", otherOS, otherArch)
+	full := builtProgram(t, "personad", otherOS, otherArch)
 	ctx := context.Background()
-	for _, tc := range []struct {
-		name     string
-		hubBuild bool // the release of the hub's version has the platform's build
-	}{{"fallback", false}, {"the hub's version", true}} {
-		t.Run(tc.name, func(t *testing.T) {
-			calls := fakeSSH(t)
-			site := newFakeRelease(t)
-			site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: full})
-			if tc.hubBuild {
-				site.publish(t, "1.2.3", overlapping("1.2.3", 8), false, map[string]string{"personad-" + plat: full})
-			}
-			d, _, _ := packageDevices(t, "1.2.3", site.srv.URL)
-			d.opts.Store = newMemStore()
-			d.cfg.AutoUpdateNodes = true
-			m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh", SSHHost: "box.invalid"})
-			d.addEntry(m)
-			// Connected to a node with nothing at work: an automatic update asks it before restarting it (#23086).
-			attachExplicitSessionsListPeer(t, m, func(*rpc.Peer) (any, error) { return map[string]any{"sessions": []proto.Session{}}, nil })
-			m.mu.Lock()
-			m.info = proto.NodeInfo{OS: otherOS, Arch: otherArch, Version: "v8-1", Protocol: nodeproto.Version,
-				ProtocolMin: nodeproto.MinManagerVersion, Capabilities: nodeproto.Announced}
-			m.mu.Unlock()
-			_, _ = d.resolvedTargetKnown(ctx, m.info)
-			if s := m.snapshot(); !s.NodeMismatch || s.CanDeploy == nil || !*s.CanDeploy {
-				t.Fatalf("another build is not offered an update: %+v", s)
-			}
+	// connected is a manager whose hub is at 1.2.3 and box, connected on another build, its release site site.
+	connected := func(t *testing.T, site *fakeRelease, hubBuild bool) (*Devices, *Machine, string) {
+		calls := fakeSSH(t)
+		site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: full})
+		if hubBuild { // the release of the hub's version has the platform's build
+			site.publish(t, "1.2.3", overlapping("1.2.3", 8), false, map[string]string{"personad-" + plat: full})
+		}
+		d, _, _ := packageDevices(t, "1.2.3", "http://release.example.test")
+		d.packages.httpClient = func(*url.URL, time.Duration) *http.Client { return site.srv.Client() }
+		d.opts.Store = newMemStore()
+		d.cfg.AutoUpdateNodes = true
+		m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh", SSHHost: "box.invalid"})
+		d.addEntry(m)
+		// Connected to a node with nothing at work: an automatic update asks it before restarting it (#23086).
+		attachExplicitSessionsListPeer(t, m, func(*rpc.Peer) (any, error) { return map[string]any{"sessions": []proto.Session{}}, nil })
+		m.mu.Lock()
+		m.info = proto.NodeInfo{OS: otherOS, Arch: otherArch, Version: "v8-1", Protocol: nodeproto.Version,
+			ProtocolMin: nodeproto.MinManagerVersion, Capabilities: nodeproto.Announced}
+		m.mu.Unlock()
+		_, _ = d.resolvedTargetKnown(ctx, m.info)
+		if s := m.snapshot(); !s.NodeMismatch || s.CanDeploy == nil || !*s.CanDeploy {
+			t.Fatalf("another build is not offered an update: %+v", s)
+		}
+		return d, m, calls
+	}
+	t.Run("fallback", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) { // whatever would go out by itself, however late, shows on the bubble's clock
+			d, m, calls := connected(t, newBubbleRelease(t), false)
 			m.updateOnConnect(ctx)
 			d.updateNodes(ctx)
 			var record nodeDeployRecord
-			if !tc.hubBuild {
-				deploying := m.snapshot().Deploying
-				time.Sleep(500 * time.Millisecond) // a deploy started would have tried ssh and kept its outcome by now
-				found, _ := d.opts.Store.Setting(ctx, m.deployRecordKey(), &record)
-				if deploying || found || len(sshCalls(t, calls)) != 0 || m.snapshot().DeployError != "" {
-					t.Fatalf("a fallback went out by itself: record %v %+v, ssh %v, %q", found, record, sshCalls(t, calls), m.snapshot().DeployError)
-				}
-				if err := m.startAutoDeploy(); !errors.Is(err, errFallbackOnRedeploy) {
-					t.Fatalf("automatic deploy of a fallback: %v", err)
-				}
-				// Offline over a link after the hub's update: no fallback queued for its next connection.
-				l := newMachine(d, MachineConfig{ID: "far", Name: "far", Kind: kindLink})
-				l.info = m.info
-				d.addEntry(l)
-				if err := l.queueOfflineNodeUpdate(ctx); err != nil {
-					t.Fatal(err)
-				}
-				if found, _ := d.opts.Store.Setting(ctx, l.deployRecordKey(), &record); found {
-					t.Fatalf("queued a fallback: %+v", record)
-				}
-				// Redeploy is the explicit choice: it goes.
-				if err := m.startDeploy(); err != nil {
-					t.Fatalf("Redeploy of a fallback: %v", err)
-				}
-				eventually(t, 10*time.Second, "the fallback sent on Redeploy", func() bool { return len(sshCalls(t, calls)) > 0 })
-				return
+			deploying := m.snapshot().Deploying
+			time.Sleep(time.Minute) // a deploy started would have tried ssh and kept its outcome by now
+			found, _ := d.opts.Store.Setting(ctx, m.deployRecordKey(), &record)
+			if deploying || found || len(sshCalls(t, calls)) != 0 || m.snapshot().DeployError != "" {
+				t.Fatalf("a fallback went out by itself: record %v %+v, ssh %v, %q", found, record, sshCalls(t, calls), m.snapshot().DeployError)
 			}
-			eventually(t, 10*time.Second, "the hub's version sent by itself", func() bool { return len(sshCalls(t, calls)) > 0 })
-			eventually(t, 10*time.Second, "the attempt kept", func() bool {
-				found, _ := d.opts.Store.Setting(ctx, m.deployRecordKey(), &record)
-				return found && record.Target == "1.2.3"
-			})
+			if err := m.startAutoDeploy(); !errors.Is(err, errFallbackOnRedeploy) {
+				t.Fatalf("automatic deploy of a fallback: %v", err)
+			}
+			// Offline over a link after the hub's update: no fallback queued for its next connection.
+			l := newMachine(d, MachineConfig{ID: "far", Name: "far", Kind: kindLink})
+			l.info = m.info
+			d.addEntry(l)
+			if err := l.queueOfflineNodeUpdate(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if found, _ := d.opts.Store.Setting(ctx, l.deployRecordKey(), &record); found {
+				t.Fatalf("queued a fallback: %+v", record)
+			}
 		})
-	}
+		// Redeploy is the explicit choice: it goes, refused by itself before (outside the bubble: it starts ssh).
+		d, m, calls := connected(t, newBubbleRelease(t), false)
+		m.updateOnConnect(ctx)
+		d.updateNodes(ctx)
+		if err := m.startAutoDeploy(); !errors.Is(err, errFallbackOnRedeploy) {
+			t.Fatalf("automatic deploy of a fallback: %v", err)
+		}
+		if err := m.startDeploy(); err != nil {
+			t.Fatalf("Redeploy of a fallback: %v", err)
+		}
+		eventually(t, 10*time.Second, "the fallback sent on Redeploy", func() bool { return len(sshCalls(t, calls)) > 0 })
+	})
+	t.Run("the hub's version", func(t *testing.T) {
+		d, m, calls := connected(t, newBubbleRelease(t), true)
+		m.updateOnConnect(ctx)
+		d.updateNodes(ctx)
+		var record nodeDeployRecord
+		eventually(t, 10*time.Second, "the hub's version sent by itself", func() bool { return len(sshCalls(t, calls)) > 0 })
+		eventually(t, 10*time.Second, "the attempt kept", func() bool {
+			found, _ := d.opts.Store.Setting(ctx, m.deployRecordKey(), &record)
+			return found && record.Target == "1.2.3"
+		})
+	})
 }
 
 // A record queued for the hub's own version does not resume as a fallback when the hub moved to a version without a
@@ -1054,7 +1076,7 @@ func TestQueuedRecordNeverResumesAsAFallback(t *testing.T) {
 	for _, manual := range []bool{false, true} {
 		isolateNodeBinaries(t)
 		site := newFakeRelease(t)
-		site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: updatetest.Program(t, "personad", otherOS, otherArch)})
+		site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: builtProgram(t, "personad", otherOS, otherArch)})
 		h, m, n, _ := linkedDeployFixture(t, kindLink)
 		h.opts.Store = newMemStore()
 		h.mu.Lock()
@@ -1092,7 +1114,7 @@ func TestADownloadThatCannotBeMadeSaysTheSiteIsAway(t *testing.T) {
 	testkit.Slow(t, "waits out the 2 s and 4 s download retry back-offs")
 	plat := otherOS + "-" + otherArch
 	site := newFakeRelease(t)
-	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: updatetest.Program(t, "personad", otherOS, otherArch)})
+	site.publish(t, "v9-1", overlapping("v9-1", 9), true, map[string]string{"personad-" + plat: builtProgram(t, "personad", otherOS, otherArch)})
 	d, _, _ := packageDevices(t, "1.2.3", site.srv.URL)
 	pkg, err := d.nodePackageFor(context.Background(), otherOS, otherArch, "")
 	if err != nil {

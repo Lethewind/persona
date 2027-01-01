@@ -20,12 +20,11 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 func writeSparseNodeBinaryFor(t *testing.T, dir, goos, arch, version string, targetSize int64) string {
 	t.Helper()
-	src := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, version)
+	src := builtVersionedProgram(t, nodeproto.ProgramPersonad, goos, arch, version)
 	dst := filepath.Join(dir, "personad-"+goos+"-"+arch)
 	copyFile(t, src, dst)
 	st, err := os.Stat(dst)
@@ -813,7 +812,7 @@ func TestManualRedeployPreBeginFailurePreservesSizeCliff(t *testing.T) {
 		// Step 2: manual Redeploy fails during package download (pre-Begin).
 		// Remove local binary and publish a release manifest whose .gz archive is missing so
 		// startDeployOf resolves the target and runRPCDeploymentWith fails inside fetchDeployment.
-		smallBin := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, "linux", "amd64", "hub-v2")
+		smallBin := builtVersionedProgram(t, nodeproto.ProgramPersonad, "linux", "amd64", "hub-v2")
 		site := newFakeRelease(t)
 		site.publish(t, "hub-v2", overlapping("hub-v2", 2), false, map[string]string{
 			"personad-linux-amd64": smallBin,
@@ -1365,7 +1364,7 @@ func TestUncachedRemoteBuildSizeNotInventedOnSizeCliff(t *testing.T) {
 		t.Setenv("PERSONA_NODE_BINARIES", binDir)
 		t.Setenv("PERSONA_NODE_BUNDLED", "")
 
-		smallBin := updatetest.VersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, "hub-small-remote")
+		smallBin := builtVersionedProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch, "hub-small-remote")
 		site := newFakeRelease(t)
 		site.publish(t, "hub-small-remote", overlapping("hub-small-remote", 2), false, map[string]string{
 			"personad-" + otherOS + "-" + otherArch: smallBin,

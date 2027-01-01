@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -428,73 +429,77 @@ func TestTheHubsQueuedReportIsNotTheNodes(t *testing.T) {
 // What the hub opened on a node through the last bus connection ends on the node when a new one says hello (the hub
 // restarted, or the bus dropped): its port streams close, its terminals are unwatched; what already ended is left.
 func TestANewBusConnectionEndsWhatTheLastOneOpened(t *testing.T) {
-	d := newTestDevices(t)
-	n := &testNode{}
-	connectedMachine(t, d, "box", n)
-	call := func(method, params string) {
-		t.Helper()
-		if _, err := d.Call(context.Background(), devicewire.NodeCall{MachineID: "box", Method: method, Params: json.RawMessage(params)}); err != nil {
-			t.Fatalf("%s: %v", method, err)
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestDevices(t)
+		n := &testNode{}
+		connectedMachine(t, d, "box", n)
+		call := func(method, params string) {
+			t.Helper()
+			if _, err := d.Call(context.Background(), devicewire.NodeCall{MachineID: "box", Method: method, Params: json.RawMessage(params)}); err != nil {
+				t.Fatalf("%s: %v", method, err)
+			}
 		}
-	}
-	call("port.dial", `{"id":"p1","port":8080}`)
-	call("port.dial", `{"id":"p2","port":8081}`)
-	call("terminal.watch", `{"session_id":"s1"}`)
-	call("terminal.watch", `{"session_id":"s2"}`)
-	_ = n.current().Notify("stream.close", map[string]any{"id": "p2"})                          // the node closed it
-	_ = n.current().Notify("terminal.end", map[string]any{"session_id": "s2"})                  // and ended this one
-	_ = n.current().Notify("terminal.end", map[string]any{"session_id": "s1", "control": true}) // only its control
-	eventually(t, 2*time.Second, "the node's events", func() bool { return len(d.host().eventsOf("box", "terminal.end")) == 2 })
-	d.Hello(json.RawMessage(`{}`))
-	eventually(t, 2*time.Second, "the stream closed and the terminal unwatched on the node", func() bool {
-		return slices.Contains(n.eventsSeen(), `stream.close {"id":"p1"}`) &&
-			slices.Contains(n.seen("terminal.unwatch"), `terminal.unwatch {"session_id":"s1"}`)
+		call("port.dial", `{"id":"p1","port":8080}`)
+		call("port.dial", `{"id":"p2","port":8081}`)
+		call("terminal.watch", `{"session_id":"s1"}`)
+		call("terminal.watch", `{"session_id":"s2"}`)
+		_ = n.current().Notify("stream.close", map[string]any{"id": "p2"})                          // the node closed it
+		_ = n.current().Notify("terminal.end", map[string]any{"session_id": "s2"})                  // and ended this one
+		_ = n.current().Notify("terminal.end", map[string]any{"session_id": "s1", "control": true}) // only its control
+		eventually(t, 2*time.Second, "the node's events", func() bool { return len(d.host().eventsOf("box", "terminal.end")) == 2 })
+		d.Hello(json.RawMessage(`{}`))
+		eventually(t, 2*time.Second, "the stream closed and the terminal unwatched on the node", func() bool {
+			return slices.Contains(n.eventsSeen(), `stream.close {"id":"p1"}`) &&
+				slices.Contains(n.seen("terminal.unwatch"), `terminal.unwatch {"session_id":"s1"}`)
+		})
+		time.Sleep(50 * time.Millisecond)
+		if got := n.seen("terminal.unwatch"); len(got) != 1 || slices.Contains(n.eventsSeen(), `stream.close {"id":"p2"}`) {
+			t.Fatalf("what had ended was ended again: %v %v", got, n.eventsSeen())
+		}
+		d.Hello(json.RawMessage(`{}`)) // nothing left
+		time.Sleep(50 * time.Millisecond)
+		if len(n.seen("terminal.unwatch")) != 1 {
+			t.Fatal("ended twice")
+		}
 	})
-	time.Sleep(50 * time.Millisecond)
-	if got := n.seen("terminal.unwatch"); len(got) != 1 || slices.Contains(n.eventsSeen(), `stream.close {"id":"p2"}`) {
-		t.Fatalf("what had ended was ended again: %v %v", got, n.eventsSeen())
-	}
-	d.Hello(json.RawMessage(`{}`)) // nothing left
-	time.Sleep(50 * time.Millisecond)
-	if len(n.seen("terminal.unwatch")) != 1 {
-		t.Fatal("ended twice")
-	}
 }
 
 // #6372: a watch the node refuses on its new connection is asked again on that connection while the hub still wants
 // it; one the hub stopped wanting meanwhile is let go; a node that keeps refusing is given up on after rewatchTries.
 func TestRefusedRewatchAskedAgain(t *testing.T) {
-	wait, tries := rewatchWait, rewatchTries
-	rewatchWait, rewatchTries = 300*time.Millisecond, 3
-	t.Cleanup(func() { rewatchWait, rewatchTries = wait, tries })
-	d := newTestDevices(t)
-	n := &testNode{}
-	m := connectedMachine(t, d, "box", n)
-	watch := func(method, id string) {
-		t.Helper()
-		if _, err := d.Call(context.Background(), devicewire.NodeCall{MachineID: "box", Method: method,
-			Params: json.RawMessage(`{"session_id":"` + id + `"}`)}); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		wait, tries := rewatchWait, rewatchTries
+		rewatchWait, rewatchTries = 300*time.Millisecond, 3
+		t.Cleanup(func() { rewatchWait, rewatchTries = wait, tries })
+		d := newTestDevices(t)
+		n := &testNode{}
+		m := connectedMachine(t, d, "box", n)
+		watch := func(method, id string) {
+			t.Helper()
+			if _, err := d.Call(context.Background(), devicewire.NodeCall{MachineID: "box", Method: method,
+				Params: json.RawMessage(`{"session_id":"` + id + `"}`)}); err != nil {
+				t.Fatal(err)
+			}
 		}
-	}
-	for _, id := range []string{"s1", "s2", "s3"} {
-		watch("session.watch", id)
-	}
-	calls := func(id string) int {
-		return len(slices.DeleteFunc(n.seen("session.watch"), func(c string) bool { return !strings.Contains(c, `"`+id+`"`) }))
-	}
-	n.mu.Lock()
-	n.refuseWatch = map[string]int{"s1": 1, "s2": 1, "s3": 100}
-	n.mu.Unlock()
-	m.reconnect()
-	eventually(t, 5*time.Second, "each refused on the new connection", func() bool { return calls("s1") == 2 && calls("s2") == 2 && calls("s3") == 2 })
-	watch("session.unwatch", "s2") // the app left before the node was asked again
-	eventually(t, 5*time.Second, "s1 asked again and taken", func() bool { return calls("s1") == 3 })
-	eventually(t, 10*time.Second, "s3 given up on after its tries", func() bool { return calls("s3") == 2+rewatchTries })
-	time.Sleep(2 * rewatchWait)
-	if calls("s2") != 2 || calls("s3") != 2+rewatchTries || calls("s1") != 3 {
-		t.Fatalf("asked again past what was wanted: s1 %d, s2 %d, s3 %d", calls("s1"), calls("s2"), calls("s3"))
-	}
+		for _, id := range []string{"s1", "s2", "s3"} {
+			watch("session.watch", id)
+		}
+		calls := func(id string) int {
+			return len(slices.DeleteFunc(n.seen("session.watch"), func(c string) bool { return !strings.Contains(c, `"`+id+`"`) }))
+		}
+		n.mu.Lock()
+		n.refuseWatch = map[string]int{"s1": 1, "s2": 1, "s3": 100}
+		n.mu.Unlock()
+		m.reconnect()
+		eventually(t, 5*time.Second, "each refused on the new connection", func() bool { return calls("s1") == 2 && calls("s2") == 2 && calls("s3") == 2 })
+		watch("session.unwatch", "s2") // the app left before the node was asked again
+		eventually(t, 5*time.Second, "s1 asked again and taken", func() bool { return calls("s1") == 3 })
+		eventually(t, 10*time.Second, "s3 given up on after its tries", func() bool { return calls("s3") == 2+rewatchTries })
+		time.Sleep(10 * rewatchWait) // past the wait before one more try (8 times the first), were it not given up on
+		if calls("s2") != 2 || calls("s3") != 2+rewatchTries || calls("s1") != 3 {
+			t.Fatalf("asked again past what was wanted: s1 %d, s2 %d, s3 %d", calls("s1"), calls("s2"), calls("s3"))
+		}
+	})
 }
 
 // The sessions the hub watches are watched again on the node's next connection, from the last item it sent.
@@ -526,29 +531,31 @@ func TestWatchedAgainOnANewConnection(t *testing.T) {
 // What the nodes keep listing is the assistant's to say: every node is told the first time, then those whose list
 // changed; a node that connects later gets it with its configuration.
 func TestSetKeepTellsTheNodes(t *testing.T) {
-	d := newTestDevices(t)
-	a, b := &testNode{}, &testNode{}
-	connectedMachine(t, d, "a", a)
-	connectedMachine(t, d, "b", b)
-	d.SetKeep(map[string][]string{"a": {"main-1"}})
-	eventually(t, 3*time.Second, "both told", func() bool {
-		return slices.Contains(a.seen("node.configure"), `node.configure {"keep_sessions":["main-1"]}`) &&
-			slices.Contains(b.seen("node.configure"), `node.configure {"keep_sessions":[]}`)
+	synctest.Test(t, func(t *testing.T) {
+		d := newTestDevices(t)
+		a, b := &testNode{}, &testNode{}
+		connectedMachine(t, d, "a", a)
+		connectedMachine(t, d, "b", b)
+		d.SetKeep(map[string][]string{"a": {"main-1"}})
+		eventually(t, 3*time.Second, "both told", func() bool {
+			return slices.Contains(a.seen("node.configure"), `node.configure {"keep_sessions":["main-1"]}`) &&
+				slices.Contains(b.seen("node.configure"), `node.configure {"keep_sessions":[]}`)
+		})
+		d.SetKeep(map[string][]string{"a": {"main-1"}, "b": {"task-2"}})
+		eventually(t, 3*time.Second, "b told", func() bool {
+			return slices.Contains(b.seen("node.configure"), `node.configure {"keep_sessions":["task-2"]}`)
+		})
+		time.Sleep(100 * time.Millisecond)
+		if n := len(a.seen(`node.configure {"keep_sessions"`)); n != 1 {
+			t.Fatalf("a told %d times", n)
+		}
+		c := &testNode{}
+		d.SetKeep(map[string][]string{"c": {"main-9"}})
+		connectedMachine(t, d, "c", c)
+		if got := c.seen("node.configure"); len(got) == 0 || !strings.Contains(got[0], `"keep_sessions":["main-9"]`) {
+			t.Fatalf("c configured with %v", got)
+		}
 	})
-	d.SetKeep(map[string][]string{"a": {"main-1"}, "b": {"task-2"}})
-	eventually(t, 3*time.Second, "b told", func() bool {
-		return slices.Contains(b.seen("node.configure"), `node.configure {"keep_sessions":["task-2"]}`)
-	})
-	time.Sleep(100 * time.Millisecond)
-	if n := len(a.seen(`node.configure {"keep_sessions"`)); n != 1 {
-		t.Fatalf("a told %d times", n)
-	}
-	c := &testNode{}
-	d.SetKeep(map[string][]string{"c": {"main-9"}})
-	connectedMachine(t, d, "c", c)
-	if got := c.seen("node.configure"); len(got) == 0 || !strings.Contains(got[0], `"keep_sessions":["main-9"]`) {
-		t.Fatalf("c configured with %v", got)
-	}
 }
 
 // The hub's part of a connection is in the node's configuration and the calls right after it, before its sessions
@@ -817,36 +824,38 @@ func TestUpdateNodesSkipsTheHubsOwn(t *testing.T) {
 // Right after the manager started, a call to a machine whose first try to connect has not ended waits for it (an
 // answer the hub held while the manager was away, a start from the apps) instead of failing at once.
 func TestACallWaitsForTheFirstConnection(t *testing.T) {
-	old := firstWait
-	firstWait = 5 * time.Second
-	t.Cleanup(func() { firstWait = old })
-	d := newTestDevices(t)
-	n := &testNode{}
-	m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh"})
-	m.dialNode = func(ctx context.Context) (net.Conn, error) {
-		time.Sleep(300 * time.Millisecond) // the node is a moment away
-		return n.dial(ctx)
-	}
-	d.addEntry(m)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	t.Cleanup(func() { cancel(); <-done })
-	go func() { defer close(done); m.run(ctx) }()
-	if _, err := d.Call(context.Background(), devicewire.NodeCall{MachineID: "box", Method: "session.send", Params: json.RawMessage(`{"session_id":"s1"}`)}); err != nil {
-		t.Fatalf("the call did not wait for the node: %v", err)
-	}
-	if len(n.seen("session.send")) != 1 {
-		t.Fatal("not sent")
-	}
-	// One that never comes: the call fails once the try ended.
-	off := newMachine(d, MachineConfig{ID: "off", Name: "off", Kind: "ssh"})
-	off.dialNode = func(context.Context) (net.Conn, error) { return nil, errors.New("no route") }
-	d.addEntry(off)
-	runMachine(t, off)
-	var re *rpc.Error
-	if _, err := d.Call(context.Background(), devicewire.NodeCall{MachineID: "off", Method: "fs.list"}); !errors.As(err, &re) || re.Code != devicewire.CodeMachineOffline {
-		t.Fatalf("a machine that cannot be reached: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		old := firstWait
+		firstWait = 5 * time.Second
+		t.Cleanup(func() { firstWait = old })
+		d := newTestDevices(t)
+		n := &testNode{}
+		m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh"})
+		m.dialNode = func(ctx context.Context) (net.Conn, error) {
+			time.Sleep(300 * time.Millisecond) // the node is a moment away
+			return n.dial(ctx)
+		}
+		d.addEntry(m)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		t.Cleanup(func() { cancel(); <-done })
+		go func() { defer close(done); m.run(ctx) }()
+		if _, err := d.Call(context.Background(), devicewire.NodeCall{MachineID: "box", Method: "session.send", Params: json.RawMessage(`{"session_id":"s1"}`)}); err != nil {
+			t.Fatalf("the call did not wait for the node: %v", err)
+		}
+		if len(n.seen("session.send")) != 1 {
+			t.Fatal("not sent")
+		}
+		// One that never comes: the call fails once the try ended.
+		off := newMachine(d, MachineConfig{ID: "off", Name: "off", Kind: "ssh"})
+		off.dialNode = func(context.Context) (net.Conn, error) { return nil, errors.New("no route") }
+		d.addEntry(off)
+		runMachine(t, off)
+		var re *rpc.Error
+		if _, err := d.Call(context.Background(), devicewire.NodeCall{MachineID: "off", Method: "fs.list"}); !errors.As(err, &re) || re.Code != devicewire.CodeMachineOffline {
+			t.Fatalf("a machine that cannot be reached: %v", err)
+		}
+	})
 }
 
 // A Follow whose session.watch the node refused is not remembered: the next one asks the node again. The same for an

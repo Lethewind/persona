@@ -137,7 +137,7 @@ func TestCoreManagerFollowsOnlyCoreReleasePackages(t *testing.T) {
 
 func TestDevelopmentHostedRedeployAndWithdrawal(t *testing.T) {
 	program := nodeproto.ProgramPersonad
-	fixture := updatetest.Program(t, program, otherOS, otherArch)
+	fixture := builtProgram(t, program, otherOS, otherArch)
 	raw, err := os.ReadFile(fixture)
 	if err != nil {
 		t.Fatal(err)

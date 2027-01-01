@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -476,50 +477,52 @@ func TestLegacyToSessionHostNegativeCasesWithholdConfirmationWithReason(t *testi
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			withShortDrainTimers(t, 120*time.Millisecond, 10*time.Millisecond, time.Second, time.Second)
-			h, m, n, bin := linkedDeployFixture(t, kindLink)
-			h.opts.Store = newMemStore()
+			synctest.Test(t, func(t *testing.T) {
+				withShortDrainTimers(t, 120*time.Millisecond, 10*time.Millisecond, time.Second, time.Second)
+				h, m, n, bin := linkedDeployFixture(t, kindLink)
+				h.opts.Store = newMemStore()
 
-			m.mu.Lock()
-			m.info.Protocol = nodeproto.Version
-			m.info.Capabilities = []string{nodeproto.Sessions, nodeproto.NodeUpdate, nodeproto.NodeInstance}
-			if tc.preHotUpdate {
-				m.info.Capabilities = append(m.info.Capabilities, nodeproto.NodeHotUpdate)
-			}
-			m.info.Instance = &proto.NodeInstance{ID: "inst-old", PID: 100, StartedAt: time.Now().UTC()}
-			m.info.Runners = tc.preRunners
-			m.mu.Unlock()
-
-			if tc.confirmErr != nil {
-				orig := n.peer.OnRequest
-				n.peer.OnRequest = func(rctx context.Context, method string, params json.RawMessage) (any, error) {
-					if method == "node.update.confirm" {
-						return nil, tc.confirmErr
-					}
-					return orig(rctx, method, params)
-				}
-			}
-			n.hotCommit = func() {
 				m.mu.Lock()
-				defer m.mu.Unlock()
-				tc.afterCommit(m, n)
-			}
+				m.info.Protocol = nodeproto.Version
+				m.info.Capabilities = []string{nodeproto.Sessions, nodeproto.NodeUpdate, nodeproto.NodeInstance}
+				if tc.preHotUpdate {
+					m.info.Capabilities = append(m.info.Capabilities, nodeproto.NodeHotUpdate)
+				}
+				m.info.Instance = &proto.NodeInstance{ID: "inst-old", PID: 100, StartedAt: time.Now().UTC()}
+				m.info.Runners = tc.preRunners
+				m.mu.Unlock()
 
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
-			record := nodeDeployRecord{Target: h.hubVersion(), State: "queued"}
-			err := m.performRPCDeployment(ctx, bin, &record)
-			if err == nil {
-				t.Fatalf("expected confirmation to be withheld (%s), got nil", tc.wantWhyKey)
-			}
-			assertNotConfirmedReason(t, err, tc.wantWhyKey, tc.wantSubstrings...)
+				if tc.confirmErr != nil {
+					orig := n.peer.OnRequest
+					n.peer.OnRequest = func(rctx context.Context, method string, params json.RawMessage) (any, error) {
+						if method == "node.update.confirm" {
+							return nil, tc.confirmErr
+						}
+						return orig(rctx, method, params)
+					}
+				}
+				n.hotCommit = func() {
+					m.mu.Lock()
+					defer m.mu.Unlock()
+					tc.afterCommit(m, n)
+				}
 
-			n.mu.Lock()
-			confirms := n.confirms
-			n.mu.Unlock()
-			if confirms != 0 {
-				t.Fatalf("confirms = %d, want 0", confirms)
-			}
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				record := nodeDeployRecord{Target: h.hubVersion(), State: "queued"}
+				err := m.performRPCDeployment(ctx, bin, &record)
+				if err == nil {
+					t.Fatalf("expected confirmation to be withheld (%s), got nil", tc.wantWhyKey)
+				}
+				assertNotConfirmedReason(t, err, tc.wantWhyKey, tc.wantSubstrings...)
+
+				n.mu.Lock()
+				confirms := n.confirms
+				n.mu.Unlock()
+				if confirms != 0 {
+					t.Fatalf("confirms = %d, want 0", confirms)
+				}
+			})
 		})
 	}
 }

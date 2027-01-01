@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -81,128 +82,132 @@ func waitMachineFast(t *testing.T, m *Machine, within time.Duration, ok func(pro
 }
 
 func TestLinkedDeployLongDrainSucceedsWithoutNotConfirmed(t *testing.T) {
-	withShortDrainTimers(t, 250*time.Millisecond, 20*time.Millisecond, 400*time.Millisecond, 5*time.Second)
-	h, m, n, bin := linkedDeployFixture(t, kindLink)
-	h.opts.Store = newMemStore()
-	makeDrainCapable(m)
-	n.stayOld = true
-	n.committed = make(chan struct{})
+	synctest.Test(t, func(t *testing.T) {
+		withShortDrainTimers(t, 250*time.Millisecond, 20*time.Millisecond, 400*time.Millisecond, 5*time.Second)
+		h, m, n, bin := linkedDeployFixture(t, kindLink)
+		h.opts.Store = newMemStore()
+		makeDrainCapable(m)
+		n.stayOld = true
+		n.committed = make(chan struct{})
 
-	run, err := m.startRPCDeploymentRun(nodePackage{Version: h.hubVersion(), path: bin}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	outcome := make(chan error, 1)
-	go func() { outcome <- m.waitDeploy(ctx, run) }()
-
-	select {
-	case <-n.committed:
-	case <-ctx.Done():
-		t.Fatalf("commit did not arrive: %v", ctx.Err())
-	}
-	waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.Deploying && s.DeployPhase == "draining" })
-	if err := n.peer.NotifyContext(ctx, nodeproto.EventUpdateDraining, proto.NodeUpdateDraining{ID: "update-one", Target: "new-build"}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Drain well past the 250ms confirmation timeout (2.6x): must stay draining without not_confirmed.
-	if err := waitElapsed(ctx, 650*time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
-	if s := m.snapshot(); !s.Deploying || s.DeployPhase != "draining" || s.DeployError != "" {
-		t.Fatalf("snapshot during long drain = %+v, want draining without error", s)
-	}
-	n.mu.Lock()
-	if n.confirms != 0 {
-		n.mu.Unlock()
-		t.Fatalf("confirmed before handover: %d", n.confirms)
-	}
-	n.mu.Unlock()
-
-	// Announce handover/exec; Hub moves to confirming and starts the post-handover timer.
-	if err := n.peer.NotifyContext(ctx, nodeproto.EventRestarting, proto.NodeUpdateDraining{ID: "update-one", Target: "new-build"}); err != nil {
-		t.Fatal(err)
-	}
-	waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.DeployPhase == "confirming" })
-
-	m.mu.Lock()
-	m.info.Version = "new-build"
-	m.info.UpdateDraining = nil
-	m.mu.Unlock()
-
-	select {
-	case err := <-outcome:
+		run, err := m.startRPCDeploymentRun(nodePackage{Version: h.hubVersion(), path: bin}, nil)
 		if err != nil {
-			t.Fatalf("long drain deployment failed: %v", err)
+			t.Fatal(err)
 		}
-	case <-ctx.Done():
-		t.Fatalf("timed out waiting for deployment outcome: %v", ctx.Err())
-	}
-	if s := m.snapshot(); s.Deploying || s.DeployPhase != "" || s.DeployError != "" {
-		t.Fatalf("final snapshot = %+v", s)
-	}
-	var saved nodeDeployRecord
-	found, err := h.opts.Store.Setting(ctx, m.deployRecordKey(), &saved)
-	if err != nil || !found || saved.State != "succeeded" || saved.Phase != "" || saved.TransactionID != "" || saved.Error != "" {
-		t.Fatalf("saved record = %+v, found=%v, err=%v", saved, found, err)
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.commits != 1 || n.confirms != 1 {
-		t.Fatalf("commits=%d confirms=%d, want 1/1", n.commits, n.confirms)
-	}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		outcome := make(chan error, 1)
+		go func() { outcome <- m.waitDeploy(ctx, run) }()
+
+		select {
+		case <-n.committed:
+		case <-ctx.Done():
+			t.Fatalf("commit did not arrive: %v", ctx.Err())
+		}
+		waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.Deploying && s.DeployPhase == "draining" })
+		if err := n.peer.NotifyContext(ctx, nodeproto.EventUpdateDraining, proto.NodeUpdateDraining{ID: "update-one", Target: "new-build"}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Drain well past the 250ms confirmation timeout (2.6x): must stay draining without not_confirmed.
+		if err := waitElapsed(ctx, 650*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if s := m.snapshot(); !s.Deploying || s.DeployPhase != "draining" || s.DeployError != "" {
+			t.Fatalf("snapshot during long drain = %+v, want draining without error", s)
+		}
+		n.mu.Lock()
+		if n.confirms != 0 {
+			n.mu.Unlock()
+			t.Fatalf("confirmed before handover: %d", n.confirms)
+		}
+		n.mu.Unlock()
+
+		// Announce handover/exec; Hub moves to confirming and starts the post-handover timer.
+		if err := n.peer.NotifyContext(ctx, nodeproto.EventRestarting, proto.NodeUpdateDraining{ID: "update-one", Target: "new-build"}); err != nil {
+			t.Fatal(err)
+		}
+		waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.DeployPhase == "confirming" })
+
+		m.mu.Lock()
+		m.info.Version = "new-build"
+		m.info.UpdateDraining = nil
+		m.mu.Unlock()
+
+		select {
+		case err := <-outcome:
+			if err != nil {
+				t.Fatalf("long drain deployment failed: %v", err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for deployment outcome: %v", ctx.Err())
+		}
+		if s := m.snapshot(); s.Deploying || s.DeployPhase != "" || s.DeployError != "" {
+			t.Fatalf("final snapshot = %+v", s)
+		}
+		var saved nodeDeployRecord
+		found, err := h.opts.Store.Setting(ctx, m.deployRecordKey(), &saved)
+		if err != nil || !found || saved.State != "succeeded" || saved.Phase != "" || saved.TransactionID != "" || saved.Error != "" {
+			t.Fatalf("saved record = %+v, found=%v, err=%v", saved, found, err)
+		}
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if n.commits != 1 || n.confirms != 1 {
+			t.Fatalf("commits=%d confirms=%d, want 1/1", n.commits, n.confirms)
+		}
+	})
 }
 
 func TestLinkedDeployPostHandoverHangStillFailsNotConfirmed(t *testing.T) {
-	withShortDrainTimers(t, 200*time.Millisecond, 20*time.Millisecond, 400*time.Millisecond, 5*time.Second)
-	h, m, n, bin := linkedDeployFixture(t, kindLink)
-	h.opts.Store = newMemStore()
-	makeDrainCapable(m)
-	n.stayOld = true
+	synctest.Test(t, func(t *testing.T) {
+		withShortDrainTimers(t, 200*time.Millisecond, 20*time.Millisecond, 400*time.Millisecond, 5*time.Second)
+		h, m, n, bin := linkedDeployFixture(t, kindLink)
+		h.opts.Store = newMemStore()
+		makeDrainCapable(m)
+		n.stayOld = true
 
-	run, err := m.startRPCDeploymentRun(nodePackage{Version: h.hubVersion(), path: bin}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	outcome := make(chan error, 1)
-	go func() { outcome <- m.waitDeploy(ctx, run) }()
-
-	waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.DeployPhase == "draining" })
-	if err := waitElapsed(ctx, 500*time.Millisecond); err != nil {
-		t.Fatal(err)
-	}
-	if s := m.snapshot(); !s.Deploying || s.DeployPhase != "draining" {
-		t.Fatalf("left draining early: %+v", s)
-	}
-
-	handoverAt := time.Now()
-	if err := n.peer.NotifyContext(ctx, nodeproto.EventRestarting, proto.NodeUpdateDraining{ID: "update-one", Target: "new-build"}); err != nil {
-		t.Fatal(err)
-	}
-
-	wantErr := i18n.Err("devices-deploy.not_confirmed_why", i18n.Args{
-		"why": i18n.Err("devices-deploy.not_confirmed_version", i18n.Args{"version": "old-build", "target": "new-build"}),
-	}).Error()
-	select {
-	case err := <-outcome:
-		if err == nil || err.Error() != wantErr {
-			t.Fatalf("outcome = %v, want %q", err, wantErr)
+		run, err := m.startRPCDeploymentRun(nodePackage{Version: h.hubVersion(), path: bin}, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if elapsed := time.Since(handoverAt); elapsed < 150*time.Millisecond {
-			t.Fatalf("not_confirmed fired %s after handover, expected >= 150ms", elapsed)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		outcome := make(chan error, 1)
+		go func() { outcome <- m.waitDeploy(ctx, run) }()
+
+		waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.DeployPhase == "draining" })
+		if err := waitElapsed(ctx, 500*time.Millisecond); err != nil {
+			t.Fatal(err)
 		}
-	case <-ctx.Done():
-		t.Fatalf("waiting for not_confirmed: %v", ctx.Err())
-	}
-	var saved nodeDeployRecord
-	found, err := h.opts.Store.Setting(ctx, m.deployRecordKey(), &saved)
-	if err != nil || !found || saved.State != "failed" || saved.Error != wantErr {
-		t.Fatalf("saved record = %+v, found=%v, err=%v", saved, found, err)
-	}
+		if s := m.snapshot(); !s.Deploying || s.DeployPhase != "draining" {
+			t.Fatalf("left draining early: %+v", s)
+		}
+
+		handoverAt := time.Now()
+		if err := n.peer.NotifyContext(ctx, nodeproto.EventRestarting, proto.NodeUpdateDraining{ID: "update-one", Target: "new-build"}); err != nil {
+			t.Fatal(err)
+		}
+
+		wantErr := i18n.Err("devices-deploy.not_confirmed_why", i18n.Args{
+			"why": i18n.Err("devices-deploy.not_confirmed_version", i18n.Args{"version": "old-build", "target": "new-build"}),
+		}).Error()
+		select {
+		case err := <-outcome:
+			if err == nil || err.Error() != wantErr {
+				t.Fatalf("outcome = %v, want %q", err, wantErr)
+			}
+			if elapsed := time.Since(handoverAt); elapsed < 150*time.Millisecond {
+				t.Fatalf("not_confirmed fired %s after handover, expected >= 150ms", elapsed)
+			}
+		case <-ctx.Done():
+			t.Fatalf("waiting for not_confirmed: %v", ctx.Err())
+		}
+		var saved nodeDeployRecord
+		found, err := h.opts.Store.Setting(ctx, m.deployRecordKey(), &saved)
+		if err != nil || !found || saved.State != "failed" || saved.Error != wantErr {
+			t.Fatalf("saved record = %+v, found=%v, err=%v", saved, found, err)
+		}
+	})
 }
 
 func TestLinkedDeployDeadDisconnectDuringDrainSurfacesFailure(t *testing.T) {
@@ -361,95 +366,99 @@ func TestLinkedDeployHubRestartDuringDrainDoesNotMisclassifyRolledBack(t *testin
 			name = "auto-update-on"
 		}
 		t.Run(name, func(t *testing.T) {
-			withShortDrainTimers(t, 180*time.Millisecond, 20*time.Millisecond, 400*time.Millisecond, 5*time.Second)
+			synctest.Test(t, func(t *testing.T) {
+				withShortDrainTimers(t, 180*time.Millisecond, 20*time.Millisecond, 400*time.Millisecond, 5*time.Second)
+				h, m, n, _ := linkedDeployFixture(t, kindLink)
+				h.cfg.AutoUpdateNodes = autoUpdate
+				h.opts.Store = newMemStore()
+				makeDrainCapable(m)
+				m.mu.Lock()
+				m.info.Version = "old-build"
+				m.info.UpdateDraining = &proto.NodeUpdateDraining{ID: "update-one", Target: h.hubVersion()}
+				info := m.info
+				m.mu.Unlock()
+
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				if err := m.saveDeployRecord(ctx, nodeDeployRecord{
+					Target:        h.hubVersion(),
+					TransactionID: "update-one",
+					State:         "queued",
+					Phase:         "draining",
+					At:            time.Now().UTC(),
+				}); err != nil {
+					t.Fatal(err)
+				}
+
+				m.nodeUpdateConnected(ctx, m.peer, info)
+				waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.Deploying && s.DeployPhase == "draining" })
+				if s := m.snapshot(); s.DeployError != "" {
+					t.Fatalf("misclassified draining node after hub restart: %+v", s)
+				}
+				// Stay draining longer than confirmTimeout: must not fail or re-transfer.
+				if err := waitElapsed(ctx, 380*time.Millisecond); err != nil {
+					t.Fatal(err)
+				}
+				if s := m.snapshot(); !s.Deploying || s.DeployPhase != "draining" || s.DeployError != "" {
+					t.Fatalf("snapshot while resumed draining = %+v", s)
+				}
+
+				if err := n.peer.NotifyContext(ctx, nodeproto.EventRestarting, proto.NodeUpdateDraining{ID: "update-one", Target: h.hubVersion()}); err != nil {
+					t.Fatal(err)
+				}
+				waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.DeployPhase == "confirming" })
+				m.mu.Lock()
+				m.info.Version = h.hubVersion()
+				m.info.UpdateDraining = nil
+				m.mu.Unlock()
+
+				waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return !s.Deploying })
+				if s := m.snapshot(); s.DeployError != "" || s.DeployPhase != "" {
+					t.Fatalf("final snapshot = %+v", s)
+				}
+				var saved nodeDeployRecord
+				found, err := h.opts.Store.Setting(ctx, m.deployRecordKey(), &saved)
+				if err != nil || !found || saved.State != "succeeded" || saved.Error != "" {
+					t.Fatalf("saved record = %+v, found=%v, err=%v", saved, found, err)
+				}
+				n.mu.Lock()
+				defer n.mu.Unlock()
+				if n.begin != 0 || n.commits != 0 || n.confirms != 1 {
+					t.Fatalf("begin=%d commits=%d confirms=%d, want 0/0/1", n.begin, n.commits, n.confirms)
+				}
+			})
+		})
+	}
+
+	t.Run("without-draining-signal-still-reports-rolled-back", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
 			h, m, n, _ := linkedDeployFixture(t, kindLink)
-			h.cfg.AutoUpdateNodes = autoUpdate
 			h.opts.Store = newMemStore()
 			makeDrainCapable(m)
-			m.mu.Lock()
-			m.info.Version = "old-build"
-			m.info.UpdateDraining = &proto.NodeUpdateDraining{ID: "update-one", Target: h.hubVersion()}
-			info := m.info
-			m.mu.Unlock()
-
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			defer cancel()
+			ctx := t.Context()
 			if err := m.saveDeployRecord(ctx, nodeDeployRecord{
 				Target:        h.hubVersion(),
 				TransactionID: "update-one",
 				State:         "queued",
 				Phase:         "draining",
-				At:            time.Now().UTC(),
 			}); err != nil {
 				t.Fatal(err)
 			}
-
-			m.nodeUpdateConnected(ctx, m.peer, info)
-			waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.Deploying && s.DeployPhase == "draining" })
-			if s := m.snapshot(); s.DeployError != "" {
-				t.Fatalf("misclassified draining node after hub restart: %+v", s)
-			}
-			// Stay draining longer than confirmTimeout: must not fail or re-transfer.
-			if err := waitElapsed(ctx, 380*time.Millisecond); err != nil {
-				t.Fatal(err)
-			}
-			if s := m.snapshot(); !s.Deploying || s.DeployPhase != "draining" || s.DeployError != "" {
-				t.Fatalf("snapshot while resumed draining = %+v", s)
-			}
-
-			if err := n.peer.NotifyContext(ctx, nodeproto.EventRestarting, proto.NodeUpdateDraining{ID: "update-one", Target: h.hubVersion()}); err != nil {
-				t.Fatal(err)
-			}
-			waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return s.DeployPhase == "confirming" })
-			m.mu.Lock()
-			m.info.Version = h.hubVersion()
-			m.info.UpdateDraining = nil
-			m.mu.Unlock()
-
-			waitMachineFast(t, m, 2*time.Second, func(s proto.Machine) bool { return !s.Deploying })
-			if s := m.snapshot(); s.DeployError != "" || s.DeployPhase != "" {
-				t.Fatalf("final snapshot = %+v", s)
+			m.nodeUpdateConnected(ctx, m.peer, m.info)
+			if s := m.snapshot(); s.Deploying || !strings.Contains(s.DeployError, "\u56de\u6eda") {
+				t.Fatalf("expected rolled_back when UpdateDraining is absent, got %+v", s)
 			}
 			var saved nodeDeployRecord
 			found, err := h.opts.Store.Setting(ctx, m.deployRecordKey(), &saved)
-			if err != nil || !found || saved.State != "succeeded" || saved.Error != "" {
-				t.Fatalf("saved record = %+v, found=%v, err=%v", saved, found, err)
+			if err != nil || !found || saved.State != "failed" {
+				t.Fatalf("saved = %+v, found=%v, err=%v", saved, found, err)
 			}
 			n.mu.Lock()
 			defer n.mu.Unlock()
-			if n.begin != 0 || n.commits != 0 || n.confirms != 1 {
-				t.Fatalf("begin=%d commits=%d confirms=%d, want 0/0/1", n.begin, n.commits, n.confirms)
+			if n.begin != 0 {
+				t.Fatal("re-transferred after rollback")
 			}
 		})
-	}
-
-	t.Run("without-draining-signal-still-reports-rolled-back", func(t *testing.T) {
-		h, m, n, _ := linkedDeployFixture(t, kindLink)
-		h.opts.Store = newMemStore()
-		makeDrainCapable(m)
-		ctx := t.Context()
-		if err := m.saveDeployRecord(ctx, nodeDeployRecord{
-			Target:        h.hubVersion(),
-			TransactionID: "update-one",
-			State:         "queued",
-			Phase:         "draining",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		m.nodeUpdateConnected(ctx, m.peer, m.info)
-		if s := m.snapshot(); s.Deploying || !strings.Contains(s.DeployError, "回滚") {
-			t.Fatalf("expected rolled_back when UpdateDraining is absent, got %+v", s)
-		}
-		var saved nodeDeployRecord
-		found, err := h.opts.Store.Setting(ctx, m.deployRecordKey(), &saved)
-		if err != nil || !found || saved.State != "failed" {
-			t.Fatalf("saved = %+v, found=%v, err=%v", saved, found, err)
-		}
-		n.mu.Lock()
-		defer n.mu.Unlock()
-		if n.begin != 0 {
-			t.Fatal("re-transferred after rollback")
-		}
 	})
 }
 

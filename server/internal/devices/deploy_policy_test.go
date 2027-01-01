@@ -12,8 +12,8 @@ import (
 // Isolation must work for all six connections with usable packages present,
 // independently of package-directory containment or previous failed attempts.
 func TestHubOnlyPolicyDoesNotDeployNodes(t *testing.T) {
+	hubNodeBinary(t, "linux", "amd64", "new-build") // before fakeSSH: building it needs the go tool on PATH
 	calls := fakeSSH(t)
-	hubNodeBinary(t, "linux", "amd64", "new-build")
 	d := newTestDevices(t)
 	d.cfg.HubVersion = "new-build"
 	for _, id := range []string{"one", "two", "three", "four", "five", "six"} {

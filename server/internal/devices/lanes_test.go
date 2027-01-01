@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/netshape"
@@ -231,57 +232,61 @@ func TestNotesShareOneBudget(t *testing.T) {
 // A note waiting to be written closes the connection only once nothing it writes has gone through for noteStall: on a
 // framed connection a note can wait for credit while everything else goes on.
 func TestNoteStallIsNoProgressAtAll(t *testing.T) {
-	const noteStall = 300 * time.Millisecond // well over the writes' spacing, so a busy test machine does not look stalled
-	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
-	written := func() time.Time { return time.Unix(0, last.Load()) }
-	stalled := make(chan time.Time, 1)
-	start := time.Now()
-	w := watchNote(noteStall, written, func() bool { return false }, func() { stalled <- time.Now() })
-	defer w.stop()
-	moving := time.Now().Add(time.Second)
-	for time.Now().Before(moving) { // the connection keeps writing
+	synctest.Test(t, func(t *testing.T) {
+		const noteStall = 300 * time.Millisecond // well over the writes' spacing, so a busy test machine does not look stalled
+		var last atomic.Int64
 		last.Store(time.Now().UnixNano())
-		select {
+		written := func() time.Time { return time.Unix(0, last.Load()) }
+		stalled := make(chan time.Time, 1)
+		start := time.Now()
+		w := watchNote(noteStall, written, func() bool { return false }, func() { stalled <- time.Now() })
+		defer w.stop()
+		moving := time.Now().Add(time.Second)
+		for time.Now().Before(moving) { // the connection keeps writing
+			last.Store(time.Now().UnixNano())
+			select {
+			case at := <-stalled:
+				t.Fatalf("closed after %s while writes went through", at.Sub(start))
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		select { // then nothing goes through
 		case at := <-stalled:
-			t.Fatalf("closed after %s while writes went through", at.Sub(start))
-		case <-time.After(20 * time.Millisecond):
+			if idle := at.Sub(written()); idle < noteStall {
+				t.Fatalf("closed %s after the last write", idle)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("never closed once nothing went through")
 		}
-	}
-	select { // then nothing goes through
-	case at := <-stalled:
-		if idle := at.Sub(written()); idle < noteStall {
-			t.Fatalf("closed %s after the last write", idle)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("never closed once nothing went through")
-	}
+	})
 }
 
 // A note whose connection waits to be resumed is watched again once it is: a resume whose transport takes nothing
 // either still ends in a stall (#10829's review).
 func TestNoteStallWatchesOnAfterAResume(t *testing.T) {
-	const noteStall = 100 * time.Millisecond
-	var last atomic.Int64
-	last.Store(time.Now().UnixNano())
-	written := func() time.Time { return time.Unix(0, last.Load()) }
-	var lost atomic.Bool
-	lost.Store(true)
-	stalled := make(chan struct{}, 1)
-	w := watchNote(noteStall, written, lost.Load, func() { stalled <- struct{}{} })
-	defer w.stop()
-	select {
-	case <-stalled:
-		t.Fatal("stalled while the connection waited to be resumed")
-	case <-time.After(4 * noteStall):
-	}
-	last.Store(time.Now().UnixNano()) // resumed: it counts as a write, then nothing goes through
-	lost.Store(false)
-	select {
-	case <-stalled:
-	case <-time.After(3 * time.Second):
-		t.Fatal("not watched after the resume")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const noteStall = 100 * time.Millisecond
+		var last atomic.Int64
+		last.Store(time.Now().UnixNano())
+		written := func() time.Time { return time.Unix(0, last.Load()) }
+		var lost atomic.Bool
+		lost.Store(true)
+		stalled := make(chan struct{}, 1)
+		w := watchNote(noteStall, written, lost.Load, func() { stalled <- struct{}{} })
+		defer w.stop()
+		select {
+		case <-stalled:
+			t.Fatal("stalled while the connection waited to be resumed")
+		case <-time.After(4 * noteStall):
+		}
+		last.Store(time.Now().UnixNano()) // resumed: it counts as a write, then nothing goes through
+		lost.Store(false)
+		select {
+		case <-stalled:
+		case <-time.After(3 * time.Second):
+			t.Fatal("not watched after the resume")
+		}
+	})
 }
 
 // A computer whose framed connections keep ending on malformed frames (something between the ends changes the bytes)

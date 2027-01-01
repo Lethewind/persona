@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -251,110 +252,115 @@ func TestLargeNodeEventsDoNotKeepAStalledLinkOpen(t *testing.T) {
 // A pong that comes after its ping gave up still shows that the node got the ping (#8771): the next ping's timeout is
 // not a miss. Once nothing comes back any more, two silent pings after it close the connection as before.
 func TestLatePongKeepsTheConnection(t *testing.T) {
-	oldWait, oldWindow := pingWait, pingActivityWindow
-	pingWait, pingActivityWindow = 50*time.Millisecond, 500*time.Millisecond
-	t.Cleanup(func() { pingWait, pingActivityWindow = oldWait, oldWindow })
-	r, w := io.Pipe()
-	writes := &signalWriter{ch: make(chan string, 16)}
-	peer := rpc.New("h", writes)
-	serveDone := make(chan error, 1)
-	go func() { serveDone <- peer.Serve(context.Background(), r) }()
-	t.Cleanup(func() {
-		_ = w.Close()
-		_ = r.Close()
-		peer.Close(io.EOF)
+	synctest.Test(t, func(t *testing.T) {
+		oldWait, oldWindow := pingWait, pingActivityWindow
+		pingWait, pingActivityWindow = 50*time.Millisecond, 500*time.Millisecond
+		t.Cleanup(func() { pingWait, pingActivityWindow = oldWait, oldWindow })
+		r, w := io.Pipe()
+		writes := &signalWriter{ch: make(chan string, 16)}
+		peer := rpc.New("h", writes)
+		serveDone := make(chan error, 1)
+		go func() { serveDone <- peer.Serve(context.Background(), r) }()
+		t.Cleanup(func() {
+			_ = w.Close()
+			_ = r.Close()
+			peer.Close(io.EOF)
+			select {
+			case <-serveDone:
+			case <-time.After(time.Second):
+				t.Error("Serve did not stop")
+			}
+		})
+		d, _ := pingMachine(t, peer)
+		for i := 0; i < pingMissLimit+1; i++ {
+			d.measureNodes(context.Background())
+			var ping struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal([]byte(writes.wantPing(t)), &ping); err != nil || ping.ID == "" {
+				t.Fatalf("ping id: %q, %v", ping.ID, err)
+			}
+			assertPeerOpen(t, peer)
+			<-time.After(time.Nanosecond)                                          // on the bubble's clock nothing else puts the pong after the miss
+			writePingActivity(t, w, peer, `{"id":"`+ping.ID+`","result":{}}`+"\n") // its pong, after measureNodes gave up
+		}
+
+		// However long ago it came, the last pong answers the ping before the next one, which is not a miss; two more
+		// timeouts are.
+		<-time.After(pingActivityWindow + pingWait)
+		for i := 0; i <= pingMissLimit; i++ {
+			d.measureNodes(context.Background())
+			writes.wantPing(t)
+			if i < pingMissLimit {
+				assertPeerOpen(t, peer)
+			}
+		}
 		select {
-		case <-serveDone:
-		case <-time.After(time.Second):
-			t.Error("Serve did not stop")
+		case <-peer.Done():
+		default:
+			t.Fatal("silent connection stayed open after two more written ping timeouts")
 		}
 	})
-	d, _ := pingMachine(t, peer)
-	for i := 0; i < pingMissLimit+1; i++ {
-		d.measureNodes(context.Background())
-		var ping struct {
-			ID string `json:"id"`
-		}
-		if err := json.Unmarshal([]byte(writes.wantPing(t)), &ping); err != nil || ping.ID == "" {
-			t.Fatalf("ping id: %q, %v", ping.ID, err)
-		}
-		assertPeerOpen(t, peer)
-		writePingActivity(t, w, peer, `{"id":"`+ping.ID+`","result":{}}`+"\n") // its pong, after measureNodes gave up
-	}
-
-	// However long ago it came, the last pong answers the ping before the next one, which is not a miss; two more
-	// timeouts are.
-	<-time.After(pingActivityWindow + pingWait)
-	for i := 0; i <= pingMissLimit; i++ {
-		d.measureNodes(context.Background())
-		writes.wantPing(t)
-		if i < pingMissLimit {
-			assertPeerOpen(t, peer)
-		}
-	}
-	select {
-	case <-peer.Done():
-	default:
-		t.Fatal("silent connection stayed open after two more written ping timeouts")
-	}
 }
 
 // A large inbound frame can hold the node's pong behind it. Recent chunks from its middle count even when none arrive
 // during the ping itself; once the traffic stops, two silent written pings still close the connection.
 func TestPingTimeoutsDoNotCloseDuringLargeTransfer(t *testing.T) {
-	oldWait, oldWindow := pingWait, pingActivityWindow
-	pingWait, pingActivityWindow = 50*time.Millisecond, 500*time.Millisecond
-	t.Cleanup(func() { pingWait, pingActivityWindow = oldWait, oldWindow })
-	r, w := io.Pipe()
-	writes := &signalWriter{ch: make(chan string, 16)}
-	peer := rpc.New("h", writes)
-	serveDone := make(chan error, 1)
-	go func() { serveDone <- peer.Serve(context.Background(), r) }()
-	t.Cleanup(func() {
-		_ = w.Close()
-		_ = r.Close()
-		peer.Close(io.EOF)
-		select {
-		case <-serveDone:
-		case <-time.After(time.Second):
-			t.Error("Serve did not stop")
+	synctest.Test(t, func(t *testing.T) {
+		oldWait, oldWindow := pingWait, pingActivityWindow
+		pingWait, pingActivityWindow = 50*time.Millisecond, 500*time.Millisecond
+		t.Cleanup(func() { pingWait, pingActivityWindow = oldWait, oldWindow })
+		r, w := io.Pipe()
+		writes := &signalWriter{ch: make(chan string, 16)}
+		peer := rpc.New("h", writes)
+		serveDone := make(chan error, 1)
+		go func() { serveDone <- peer.Serve(context.Background(), r) }()
+		t.Cleanup(func() {
+			_ = w.Close()
+			_ = r.Close()
+			peer.Close(io.EOF)
+			select {
+			case <-serveDone:
+			case <-time.After(time.Second):
+				t.Error("Serve did not stop")
+			}
+		})
+		d, _ := pingMachine(t, peer)
+		head := `{"event":"file.chunk","params":"`
+		chunks := []string{
+			head,
+			// This read takes the open frame past the rpc middle-frame threshold (16 KiB): only a frame that big can
+			// genuinely hold the pong on the node's single writer, so only it counts while still arriving (#8771).
+			strings.Repeat("x", 16<<10+1024),
+			`the pong is still queued behind this frame; `,
+			`more bytes before another ping`,
 		}
-	})
-	d, _ := pingMachine(t, peer)
-	head := `{"event":"file.chunk","params":"`
-	chunks := []string{
-		head,
-		// This read takes the open frame past the rpc middle-frame threshold (16 KiB): only a frame that big can
-		// genuinely hold the pong on the node's single writer, so only it counts while still arriving (#8771).
-		strings.Repeat("x", 16<<10+1024),
-		`the pong is still queued behind this frame; `,
-		`more bytes before another ping`,
-	}
-	// The frame's first read could as well be a small line cut by the read boundary (#8771): only the reads after it,
-	// which go on with the frame without finishing it, are activity.
-	writeInput(t, w, chunks[0])
-	for i := 1; i <= pingMissLimit+1; i++ {
-		writePingActivity(t, w, peer, chunks[i])
-		d.measureNodes(context.Background())
-		writes.wantPing(t)
-		assertPeerOpen(t, peer)
-	}
-
-	// No more bytes arrive. Once the recent-activity window expires, this same peer is indistinguishable from a
-	// half-open link and must retain the original two-miss behavior.
-	<-time.After(pingActivityWindow + pingWait)
-	for i := 1; i <= pingMissLimit; i++ {
-		d.measureNodes(context.Background())
-		writes.wantPing(t)
-		if i < pingMissLimit {
+		// The frame's first read could as well be a small line cut by the read boundary (#8771): only the reads after it,
+		// which go on with the frame without finishing it, are activity.
+		writeInput(t, w, chunks[0])
+		for i := 1; i <= pingMissLimit+1; i++ {
+			writePingActivity(t, w, peer, chunks[i])
+			d.measureNodes(context.Background())
+			writes.wantPing(t)
 			assertPeerOpen(t, peer)
 		}
-	}
-	select {
-	case <-peer.Done():
-	default:
-		t.Fatal("silent connection stayed open after two more written ping timeouts")
-	}
+
+		// No more bytes arrive. Once the recent-activity window expires, this same peer is indistinguishable from a
+		// half-open link and must retain the original two-miss behavior.
+		<-time.After(pingActivityWindow + pingWait)
+		for i := 1; i <= pingMissLimit; i++ {
+			d.measureNodes(context.Background())
+			writes.wantPing(t)
+			if i < pingMissLimit {
+				assertPeerOpen(t, peer)
+			}
+		}
+		select {
+		case <-peer.Done():
+		default:
+			t.Fatal("silent connection stayed open after two more written ping timeouts")
+		}
+	})
 }
 
 // A relayed deadline is itself an inbound response. It must not refresh activity and prevent every later relayed
@@ -401,38 +407,42 @@ func TestMeasureNodesClosesAfterRelayedTimeoutsWithoutOtherTraffic(t *testing.T)
 // written at all. The writer is released at 70% of the budget: past the half that makes it "mostly delayed", with 30%
 // (300ms) of slack before the budget ends for a loaded runner to wake the test late; 90ms of 100ms left 10ms.
 func TestPingMostlyDelayedByWriterDoesNotCountAsMiss(t *testing.T) {
-	oldWait := pingWait
-	pingWait = time.Second
-	t.Cleanup(func() { pingWait = oldWait })
-	w := &delayWriter{uploads: make(chan chan struct{}, 16), pings: make(chan string, 16)}
-	peer := rpc.New("h", w)
-	d, _ := pingMachine(t, peer)
-	for i := 0; i < pingMissLimit+1; i++ {
-		runDelayedPing(t, d, peer, w, 700*time.Millisecond)
-		assertPeerOpen(t, peer)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		oldWait := pingWait
+		pingWait = time.Second
+		t.Cleanup(func() { pingWait = oldWait })
+		w := &delayWriter{uploads: make(chan chan struct{}, 16), pings: make(chan string, 16)}
+		peer := rpc.New("h", w)
+		d, _ := pingMachine(t, peer)
+		for i := 0; i < pingMissLimit+1; i++ {
+			runDelayedPing(t, d, peer, w, 700*time.Millisecond)
+			assertPeerOpen(t, peer)
+		}
+	})
 }
 
 // A brief queue is different: the ping was written with almost its whole response budget left, and a silent peer
 // must still close after two misses. An unbounded ErrWriteDelayed exemption would keep it open forever.
 func TestBrieflyDelayedPingStillClosesSilentPeer(t *testing.T) {
-	oldWait := pingWait
-	pingWait = 300 * time.Millisecond // room for a loaded runner to queue the ping and release the writer in time
-	t.Cleanup(func() { pingWait = oldWait })
-	w := &delayWriter{uploads: make(chan chan struct{}, 16), pings: make(chan string, 16)}
-	peer := rpc.New("h", w)
-	d, _ := pingMachine(t, peer)
-	for i := 1; i <= pingMissLimit; i++ {
-		runDelayedPing(t, d, peer, w, 0)
-		if i < pingMissLimit {
-			assertPeerOpen(t, peer)
+	synctest.Test(t, func(t *testing.T) {
+		oldWait := pingWait
+		pingWait = 300 * time.Millisecond // room for a loaded runner to queue the ping and release the writer in time
+		t.Cleanup(func() { pingWait = oldWait })
+		w := &delayWriter{uploads: make(chan chan struct{}, 16), pings: make(chan string, 16)}
+		peer := rpc.New("h", w)
+		d, _ := pingMachine(t, peer)
+		for i := 1; i <= pingMissLimit; i++ {
+			runDelayedPing(t, d, peer, w, 0)
+			if i < pingMissLimit {
+				assertPeerOpen(t, peer)
+			}
 		}
-	}
-	select {
-	case <-peer.Done():
-	default:
-		t.Fatal("silent peer stayed open after two briefly delayed but written pings")
-	}
+		select {
+		case <-peer.Done():
+		default:
+			t.Fatal("silent peer stayed open after two briefly delayed but written pings")
+		}
+	})
 }
 
 // The pre-existing not-written path is exercised through measureNodes too: only the upload reaches the writer, and
@@ -740,86 +750,90 @@ func (w *stuckWriter) writeCount() int {
 // the previous ping's late pong clears the next miss, so it is never closed as half-open. Once the pongs stop, two
 // misses in a row still close it.
 func TestLatePongsOnEveryCycleKeepTheConnection(t *testing.T) {
-	oldWait, oldInterval, oldWindow := pingWait, pingInterval, pingActivityWindow
-	pingWait, pingInterval, pingActivityWindow = 100*time.Millisecond, 600*time.Millisecond, 600*time.Millisecond
-	t.Cleanup(func() { pingWait, pingInterval, pingActivityWindow = oldWait, oldInterval, oldWindow })
-	var silent atomic.Bool
-	peer := pongNode(t, func() time.Duration {
-		if silent.Load() {
-			return -1
-		}
-		return 140 * time.Millisecond
-	})
-	d, _ := pingMachine(t, peer)
-	ctx, cancel := context.WithCancel(context.Background())
-	loopDone := make(chan struct{})
-	go func() {
-		defer close(loopDone)
-		d.measureLoop(ctx)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-loopDone
-	})
-	<-time.After(5*pingInterval + pingInterval/2) // five rounds, every pong late
-	assertPeerOpen(t, peer)
+	synctest.Test(t, func(t *testing.T) {
+		oldWait, oldInterval, oldWindow := pingWait, pingInterval, pingActivityWindow
+		pingWait, pingInterval, pingActivityWindow = 100*time.Millisecond, 600*time.Millisecond, 600*time.Millisecond
+		t.Cleanup(func() { pingWait, pingInterval, pingActivityWindow = oldWait, oldInterval, oldWindow })
+		var silent atomic.Bool
+		peer := pongNode(t, func() time.Duration {
+			if silent.Load() {
+				return -1
+			}
+			return 140 * time.Millisecond
+		})
+		d, _ := pingMachine(t, peer)
+		ctx, cancel := context.WithCancel(context.Background())
+		loopDone := make(chan struct{})
+		go func() {
+			defer close(loopDone)
+			d.measureLoop(ctx)
+		}()
+		t.Cleanup(func() {
+			cancel()
+			<-loopDone
+		})
+		<-time.After(5*pingInterval + pingInterval/2) // five rounds, every pong late
+		assertPeerOpen(t, peer)
 
-	silent.Store(true)
-	select {
-	case <-peer.Done():
-	case <-time.After(pingActivityWindow + time.Duration(pingMissLimit+2)*pingInterval):
-		t.Fatal("silent connection stayed open")
-	}
+		silent.Store(true)
+		select {
+		case <-peer.Done():
+		case <-time.After(pingActivityWindow + time.Duration(pingMissLimit+2)*pingInterval):
+			t.Fatal("silent connection stayed open")
+		}
+	})
 }
 
 // Pings go out one computer after another, so computers ahead of this one that start timing out push its next ping
 // later and later after the last (#10442). Its late pongs, each arriving after its ping gave up, still clear the next
 // miss however far apart its pings fall.
 func TestLatePongsCountWhenSlowMachinesAheadDelayThePing(t *testing.T) {
-	oldWait, oldInterval, oldWindow := pingWait, pingInterval, pingActivityWindow
-	pingWait, pingInterval, pingActivityWindow = 100*time.Millisecond, 600*time.Millisecond, 600*time.Millisecond
-	t.Cleanup(func() { pingWait, pingInterval, pingActivityWindow = oldWait, oldInterval, oldWindow })
-	d := newTestDevices(t)
-	var slowAhead atomic.Int32
-	for i := range 8 {
-		addPingMachine(d, fmt.Sprintf("ahead%d", i), pongNode(t, func() time.Duration {
-			if int32(i) < slowAhead.Load() {
-				return -1 // times out
-			}
-			return 0
-		}))
-	}
-	var silent atomic.Bool
-	target := pongNode(t, func() time.Duration {
-		if silent.Load() {
-			return -1
+	synctest.Test(t, func(t *testing.T) {
+		oldWait, oldInterval, oldWindow := pingWait, pingInterval, pingActivityWindow
+		pingWait, pingInterval, pingActivityWindow = 100*time.Millisecond, 600*time.Millisecond, 600*time.Millisecond
+		t.Cleanup(func() { pingWait, pingInterval, pingActivityWindow = oldWait, oldInterval, oldWindow })
+		d := newTestDevices(t)
+		var slowAhead atomic.Int32
+		for i := range 8 {
+			addPingMachine(d, fmt.Sprintf("ahead%d", i), pongNode(t, func() time.Duration {
+				if int32(i) < slowAhead.Load() {
+					return -1 // times out
+				}
+				return 0
+			}))
 		}
-		return 150 * time.Millisecond
+		var silent atomic.Bool
+		target := pongNode(t, func() time.Duration {
+			if silent.Load() {
+				return -1
+			}
+			return 150 * time.Millisecond
+		})
+		addPingMachine(d, "target", target)
+
+		// Rounds a pingInterval apart; 0, then 4, then 8 computers ahead time out, so the target's pings are about
+		// pingInterval + 4*pingWait apart, and each late pong arrives longer than pingActivityWindow before the next miss.
+		round := func(slow int32) {
+			slowAhead.Store(slow)
+			start := time.Now()
+			d.measureNodes(context.Background())
+			<-time.After(time.Until(start.Add(pingInterval)))
+		}
+		for _, slow := range []int32{0, 4, 8} {
+			round(slow)
+			assertPeerOpen(t, target)
+		}
+
+		silent.Store(true) // the last late pong clears one more miss, then two in a row close it
+		for range pingMissLimit + 1 {
+			round(0)
+		}
+		select {
+		case <-target.Done():
+		case <-time.After(time.Second):
+			t.Fatal("silent connection stayed open")
+		}
 	})
-	addPingMachine(d, "target", target)
-
-	// Rounds a pingInterval apart; 0, then 4, then 8 computers ahead time out, so the target's pings are about
-	// pingInterval + 4*pingWait apart, and each late pong arrives longer than pingActivityWindow before the next miss.
-	round := func(slow int32) {
-		slowAhead.Store(slow)
-		start := time.Now()
-		d.measureNodes(context.Background())
-		<-time.After(time.Until(start.Add(pingInterval)))
-	}
-	for _, slow := range []int32{0, 4, 8} {
-		round(slow)
-		assertPeerOpen(t, target)
-	}
-
-	silent.Store(true) // the last late pong clears one more miss, then two in a row close it
-	for range pingMissLimit + 1 {
-		round(0)
-	}
-	select {
-	case <-target.Done():
-	case <-time.After(time.Second):
-		t.Fatal("silent connection stayed open")
-	}
 }
 
 // pongNode is a node on a connection of its own that answers each ping after delay(), or never when that is below

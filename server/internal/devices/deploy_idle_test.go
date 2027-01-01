@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -364,46 +365,50 @@ func waitLines(logs *benchLog) []string {
 // no rate limit), never on every look, and how long it waited and on whom when it ends. A session is named by its id's
 // first characters, its agent, where it runs and why it holds the update; never its title or what it says.
 func TestWaitForIdleIsLogged(t *testing.T) {
-	ctx, shutdown := context.WithCancel(context.Background())
-	defer shutdown()
-	headless := proto.Session{SessionID: "0123456789abcdef", Agent: "claude", Title: "private title", LastText: "private text",
-		Cwd: "/home/someone/private", State: proto.StateWorking, Status: proto.StatusWorking}
-	_, m, n, calls, logs := idleLogMachine(t, ctx, []proto.Session{headless}, 0)
-	eventually(t, 5*time.Second, "the wait logged", func() bool { return len(waitLines(logs)) > 0 })
-	waitAskedAgain(t, n, calls)
-	lines := waitLines(logs)
-	if len(lines) != 1 || !strings.Contains(lines[0], "[box] update to build hub-build waits for idle") ||
-		!strings.Contains(lines[0], "1 session") || !strings.Contains(lines[0], "01234567 (claude, node, working)") {
-		t.Fatalf("the wait's first lines: %q", lines)
-	}
+	builtVersionedProgram(t, "personad", "linux", "amd64", "hub-build") // built out here: no go tool in the bubble
+	synctest.Test(t, func(t *testing.T) {
+		ctx, shutdown := context.WithCancel(context.Background())
+		defer shutdown()
+		headless := proto.Session{SessionID: "0123456789abcdef", Agent: "claude", Title: "private title", LastText: "private text",
+			Cwd: "/home/someone/private", State: proto.StateWorking, Status: proto.StatusWorking}
+		_, m, n, calls, logs := idleLogMachine(t, ctx, []proto.Session{headless}, 0)
+		eventually(t, 5*time.Second, "the wait logged", func() bool { return len(waitLines(logs)) > 0 })
+		waitAskedAgain(t, n, calls)
+		lines := waitLines(logs)
+		if len(lines) != 1 || !strings.Contains(lines[0], "[box] update to build hub-build waits for idle") ||
+			!strings.Contains(lines[0], "1 session") || !strings.Contains(lines[0], "01234567 (claude, node, working)") {
+			t.Fatalf("the wait's first lines: %q", lines)
+		}
 
-	asking := proto.Session{SessionID: "fedcba9876543210", Agent: "codex", SourceKind: "codex_app_server", State: proto.StateNeedsYou, PendingInteractions: 1}
-	n.setRows([]proto.Session{headless, asking})
-	eventually(t, 5*time.Second, "the change logged", func() bool { return len(waitLines(logs)) > 1 })
-	waitAskedAgain(t, n, calls)
-	lines = waitLines(logs)
-	if len(lines) != 2 || !strings.Contains(lines[1], "still waits for idle") || !strings.Contains(lines[1], "2 sessions") ||
-		!strings.Contains(lines[1], "fedcba98 (codex, codex_app_server, needs you)") {
-		t.Fatalf("after the holders changed: %q", lines)
-	}
+		asking := proto.Session{SessionID: "fedcba9876543210", Agent: "codex", SourceKind: "codex_app_server", State: proto.StateNeedsYou, PendingInteractions: 1}
+		n.setRows([]proto.Session{headless, asking})
+		eventually(t, 5*time.Second, "the change logged", func() bool { return len(waitLines(logs)) > 1 })
+		waitAskedAgain(t, n, calls)
+		lines = waitLines(logs)
+		if len(lines) != 2 || !strings.Contains(lines[1], "still waits for idle") || !strings.Contains(lines[1], "2 sessions") ||
+			!strings.Contains(lines[1], "fedcba98 (codex, codex_app_server, needs you)") {
+			t.Fatalf("after the holders changed: %q", lines)
+		}
 
-	shutdown()
-	eventually(t, 5*time.Second, "the run ended", func() bool {
-		deploying, _, _, _ := deployState(m)
-		return !deploying
-	})
-	lines = waitLines(logs)
-	if len(lines) != 3 || !strings.Contains(lines[2], "stopped waiting for idle after ") || !strings.Contains(lines[2], "context canceled") ||
-		!strings.Contains(lines[2], "01234567 (claude, node, working)") || !strings.Contains(lines[2], "fedcba98") {
-		t.Fatalf("after the hub stopped: %q", lines)
-	}
-	for _, l := range logs.since(0) {
-		for _, private := range []string{"private", "0123456789abcdef"} {
-			if strings.Contains(l, private) {
-				t.Fatalf("the log names %q: %s", private, l)
+		synctest.Wait() // the wait is between two looks: a look the stop cuts short would be what held it last
+		shutdown()
+		eventually(t, 5*time.Second, "the run ended", func() bool {
+			deploying, _, _, _ := deployState(m)
+			return !deploying
+		})
+		lines = waitLines(logs)
+		if len(lines) != 3 || !strings.Contains(lines[2], "stopped waiting for idle after ") || !strings.Contains(lines[2], "context canceled") ||
+			!strings.Contains(lines[2], "01234567 (claude, node, working)") || !strings.Contains(lines[2], "fedcba98") {
+			t.Fatalf("after the hub stopped: %q", lines)
+		}
+		for _, l := range logs.since(0) {
+			for _, private := range []string{"private", "0123456789abcdef"} {
+				if strings.Contains(l, private) {
+					t.Fatalf("the log names %q: %s", private, l)
+				}
 			}
 		}
-	}
+	})
 }
 
 // What holds the wait changes as often as it likes: the log says so at most once every deployIdleLogEvery. The line

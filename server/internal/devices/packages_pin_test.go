@@ -43,7 +43,7 @@ func releaseFiles(t *testing.T, m update.Manifest, plat string, build []byte) ma
 func TestNodePackageDownloadKeepsToTheRelease(t *testing.T) {
 	plat := otherOS + "-" + otherArch
 	name := "personad-" + plat + ".gz"
-	full := updatetest.Program(t, "personad", otherOS, otherArch)
+	full := builtProgram(t, "personad", otherOS, otherArch)
 	build, err := os.ReadFile(full)
 	if err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestNodePackageDownloadKeepsToTheRelease(t *testing.T) {
 func TestNodePackageGitHubDownloadUsesReleaseTag(t *testing.T) {
 	plat := otherOS + "-" + otherArch
 	name := "personad-" + plat + ".gz"
-	full := updatetest.Program(t, "personad", otherOS, otherArch)
+	full := builtProgram(t, "personad", otherOS, otherArch)
 	build, err := os.ReadFile(full)
 	if err != nil {
 		t.Fatal(err)

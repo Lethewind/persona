@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -162,77 +163,85 @@ func TestACallThatNeverWentOutSaysSo(t *testing.T) {
 		return d, m, &attempts
 	}
 	t.Run("refused as restarting until the retries ran out", func(t *testing.T) {
-		old := reloadRetryBudget
-		reloadRetryBudget = 250 * time.Millisecond
-		t.Cleanup(func() { reloadRetryBudget = old })
-		d, m, attempts := restarting(t)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, err := d.CallNode(ctx, m.cfg.ID, "session.send", json.RawMessage(`{"session_id":"example-session"}`))
-		if !errors.Is(err, rpc.ErrNotSent) || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || attempts.Load() < 2 {
-			t.Fatalf("a send the node refused as restarting until the retries ran out: %v (attempts %d, caller %v), want a deadline marked not sent",
-				err, attempts.Load(), ctx.Err())
-		}
+		synctest.Test(t, func(t *testing.T) {
+			old := reloadRetryBudget
+			reloadRetryBudget = 250 * time.Millisecond
+			t.Cleanup(func() { reloadRetryBudget = old })
+			d, m, attempts := restarting(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_, err := d.CallNode(ctx, m.cfg.ID, "session.send", json.RawMessage(`{"session_id":"example-session"}`))
+			if !errors.Is(err, rpc.ErrNotSent) || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil || attempts.Load() < 2 {
+				t.Fatalf("a send the node refused as restarting until the retries ran out: %v (attempts %d, caller %v), want a deadline marked not sent",
+					err, attempts.Load(), ctx.Err())
+			}
+		})
 	})
 	t.Run("refused as restarting until the caller's wait ran out", func(t *testing.T) {
-		// The next try is a minute away: the caller's wait runs out while the manager waits for it, never while a try
-		// is out, however slowly the first refusal comes back within that wait.
-		old := reloadRetryEvery
-		reloadRetryEvery = time.Minute
-		t.Cleanup(func() { reloadRetryEvery = old })
-		d, m, attempts := restarting(t)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		_, err := d.CallNode(ctx, m.cfg.ID, "session.send", json.RawMessage(`{"session_id":"example-session"}`))
-		if !errors.Is(err, rpc.ErrNotSent) || !errors.Is(err, context.DeadlineExceeded) || attempts.Load() != 1 {
-			t.Fatalf("a send the node refused as restarting until the wait ran out: %v (attempts %d), want a deadline marked not sent after one refusal",
-				err, attempts.Load())
-		}
+		synctest.Test(t, func(t *testing.T) {
+			// The next try is a minute away: the caller's wait runs out while the manager waits for it, never while a try
+			// is out, however slowly the first refusal comes back within that wait.
+			old := reloadRetryEvery
+			reloadRetryEvery = time.Minute
+			t.Cleanup(func() { reloadRetryEvery = old })
+			d, m, attempts := restarting(t)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			_, err := d.CallNode(ctx, m.cfg.ID, "session.send", json.RawMessage(`{"session_id":"example-session"}`))
+			if !errors.Is(err, rpc.ErrNotSent) || !errors.Is(err, context.DeadlineExceeded) || attempts.Load() != 1 {
+				t.Fatalf("a send the node refused as restarting until the wait ran out: %v (attempts %d), want a deadline marked not sent after one refusal",
+					err, attempts.Load())
+			}
+		})
 	})
 	t.Run("waited for the resident handover", func(t *testing.T) {
-		d := newTestDevices(t)
-		m := newMachine(d, MachineConfig{ID: "example-machine"})
-		d.addEntry(m)
-		m.mu.Lock()
-		m.warmUntil, m.warmed = time.Now().Add(5*time.Second), make(chan struct{})
-		m.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-		defer cancel()
-		_, err := d.CallNode(ctx, m.cfg.ID, "session.send", json.RawMessage(`{"session_id":"example-session"}`))
-		if !errors.Is(err, rpc.ErrNotSent) || !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("a send that waited for the handover until its wait ran out: %v, want a deadline marked not sent", err)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			d := newTestDevices(t)
+			m := newMachine(d, MachineConfig{ID: "example-machine"})
+			d.addEntry(m)
+			m.mu.Lock()
+			m.warmUntil, m.warmed = time.Now().Add(5*time.Second), make(chan struct{})
+			m.mu.Unlock()
+			ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+			defer cancel()
+			_, err := d.CallNode(ctx, m.cfg.ID, "session.send", json.RawMessage(`{"session_id":"example-session"}`))
+			if !errors.Is(err, rpc.ErrNotSent) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("a send that waited for the handover until its wait ran out: %v, want a deadline marked not sent", err)
+			}
+		})
 	})
 	t.Run("dropped once it went out", func(t *testing.T) {
-		d := newTestDevices(t)
-		m := newMachine(d, MachineConfig{ID: "example-machine", Kind: "ssh"})
-		m.dialNode = func(ctx context.Context) (net.Conn, error) {
-			a, b := net.Pipe()
-			peer := rpc.New("n", b)
-			peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-				switch method {
-				case "node.info":
-					return proto.NodeInfo{Version: "test"}, nil
-				case "sessions.list":
-					return map[string]any{"sessions": []proto.Session{}}, nil
-				case "session.send":
-					_ = b.Close() // it may have been typed: the connection goes before the answer
-					return nil, rpc.ErrClosed
+		synctest.Test(t, func(t *testing.T) {
+			d := newTestDevices(t)
+			m := newMachine(d, MachineConfig{ID: "example-machine", Kind: "ssh"})
+			m.dialNode = func(ctx context.Context) (net.Conn, error) {
+				a, b := net.Pipe()
+				peer := rpc.New("n", b)
+				peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+					switch method {
+					case "node.info":
+						return proto.NodeInfo{Version: "test"}, nil
+					case "sessions.list":
+						return map[string]any{"sessions": []proto.Session{}}, nil
+					case "session.send":
+						_ = b.Close() // it may have been typed: the connection goes before the answer
+						return nil, rpc.ErrClosed
+					}
+					return map[string]any{"ok": true}, nil
 				}
-				return map[string]any{"ok": true}, nil
+				go func() { _ = peer.Serve(ctx, b); _ = b.Close() }()
+				return a, nil
 			}
-			go func() { _ = peer.Serve(ctx, b); _ = b.Close() }()
-			return a, nil
-		}
-		d.addEntry(m)
-		runMachine(t, m)
-		eventually(t, time.Second, "node ready", func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.online })
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, err := d.CallNode(ctx, m.cfg.ID, "session.send", json.RawMessage(`{"session_id":"example-session"}`))
-		if err == nil || errors.Is(err, rpc.ErrNotSent) {
-			t.Fatalf("a send dropped once it went out: %v, want an error not marked not sent", err)
-		}
+			d.addEntry(m)
+			runMachine(t, m)
+			eventually(t, time.Second, "node ready", func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.online })
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err := d.CallNode(ctx, m.cfg.ID, "session.send", json.RawMessage(`{"session_id":"example-session"}`))
+			if err == nil || errors.Is(err, rpc.ErrNotSent) {
+				t.Fatalf("a send dropped once it went out: %v, want an error not marked not sent", err)
+			}
+		})
 	})
 }
 

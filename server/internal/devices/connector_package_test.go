@@ -55,7 +55,7 @@ func sameFile(t *testing.T, path, from string) bool {
 // binary) and its build info says that platform and the connector; anything else there is passed over, so the
 // release's can be used instead. The node binary dir goes first, then the bundled one.
 func TestConnectorPackageOwnBuild(t *testing.T) {
-	link := updatetest.Program(t, programConnector, otherOS, otherArch)
+	link := builtProgram(t, programConnector, otherOS, otherArch)
 	ctx := context.Background()
 
 	t.Run("the hub's version", func(t *testing.T) {
@@ -93,9 +93,9 @@ func TestConnectorPackageOwnBuild(t *testing.T) {
 		notGo := filepath.Join(t.TempDir(), "script")
 		_ = os.WriteFile(notGo, []byte("#!/bin/sh\nexit 0\n"), 0o755)
 		for name, build := range map[string]string{
-			"darwin/arm64": updatetest.Program(t, programConnector, "darwin", "arm64"),
-			"persona-node": updatetest.Program(t, nodeproto.ProgramPersonaNode, otherOS, otherArch),
-			"personad":     updatetest.Program(t, nodeproto.ProgramPersonad, otherOS, otherArch),
+			"darwin/arm64": builtProgram(t, programConnector, "darwin", "arm64"),
+			"persona-node": builtProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch),
+			"personad":     builtProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch),
 			"not Go":       notGo,
 		} {
 			d, dir, _ := packageDevices(t, "v2", "")
@@ -108,9 +108,9 @@ func TestConnectorPackageOwnBuild(t *testing.T) {
 		plat := otherOS + "-" + otherArch
 		site := newFakeRelease(t)
 		site.publish(t, "v2", overlapping("v2", 2), false, map[string]string{
-			"personad-" + plat: updatetest.Program(t, nodeproto.ProgramPersonad, otherOS, otherArch), programConnector + "-" + plat: link})
+			"personad-" + plat: builtProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch), programConnector + "-" + plat: link})
 		d, dir, _ := packageDevices(t, "v2", site.srv.URL)
-		mislaid := putConnector(t, dir, updatetest.Program(t, programConnector, "darwin", "arm64"), "v2")
+		mislaid := putConnector(t, dir, builtProgram(t, programConnector, "darwin", "arm64"), "v2")
 		path, _, err := d.connectorPackage(ctx, otherOS, otherArch)
 		if err != nil || path == mislaid || !sameFile(t, path, link) {
 			t.Fatalf("the release's was not fetched: %s %v", path, err)
@@ -119,8 +119,8 @@ func TestConnectorPackageOwnBuild(t *testing.T) {
 }
 
 func TestConnectorPackageOwnBuildKeepsHubEdition(t *testing.T) {
-	full := updatetest.VersionedProgram(t, programConnector, otherOS, otherArch, "v2")
-	core := updatetest.CoreProgram(t, programConnector, otherOS, otherArch, "v2")
+	full := builtVersionedProgram(t, programConnector, otherOS, otherArch, "v2")
+	core := builtCoreProgram(t, programConnector, otherOS, otherArch, "v2")
 	for _, tc := range []struct {
 		name    string
 		manager nodeproto.Edition
@@ -152,8 +152,8 @@ func TestConnectorPackageOwnBuildKeepsHubEdition(t *testing.T) {
 // to a manager started since.
 func TestConnectorPackageFromTheRelease(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	full := updatetest.Program(t, nodeproto.ProgramPersonad, otherOS, otherArch)
-	link := updatetest.Program(t, programConnector, otherOS, otherArch)
+	full := builtProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch)
+	link := builtProgram(t, programConnector, otherOS, otherArch)
 	ctx := context.Background()
 	site := newFakeRelease(t)
 	site.publish(t, "v2", overlapping("v2", 2), false, map[string]string{"personad-" + plat: full, programConnector + "-" + plat: link})
@@ -206,10 +206,10 @@ func mustRead(t *testing.T, path string) []byte {
 // connector beside it.
 func TestConnectorPackageFromAFlatReleaseSource(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	link := updatetest.Program(t, programConnector, otherOS, otherArch)
+	link := builtProgram(t, programConnector, otherOS, otherArch)
 	site := newFakeRelease(t)
 	site.publish(t, "v2", overlapping("v2", 2), true, map[string]string{
-		"personad-" + plat: updatetest.Program(t, nodeproto.ProgramPersonad, otherOS, otherArch), programConnector + "-" + plat: link})
+		"personad-" + plat: builtProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch), programConnector + "-" + plat: link})
 	site.flatten("v2")
 	d, _, _ := packageDevices(t, "v2", site.srv.URL)
 	path, version, err := d.connectorPackage(context.Background(), otherOS, otherArch)
@@ -227,8 +227,8 @@ func TestConnectorPackageFromAFlatReleaseSource(t *testing.T) {
 // says the platform and the connector; one that does not is not kept.
 func TestFetchedConnectorIsChecked(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	full := updatetest.Program(t, nodeproto.ProgramPersonad, otherOS, otherArch)
-	link := updatetest.Program(t, programConnector, otherOS, otherArch)
+	full := builtProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch)
+	link := builtProgram(t, programConnector, otherOS, otherArch)
 	for _, tc := range []struct {
 		name  string
 		build string               // what is served as persona-link-<plat>
@@ -237,8 +237,8 @@ func TestFetchedConnectorIsChecked(t *testing.T) {
 		{"size", link, func(f *update.File) { f.Size-- }},
 		{"sha256", link, func(f *update.File) { f.SHA256 = strings.Repeat("0", 64) }},
 		{"binary_sha256", link, func(f *update.File) { f.BinarySHA256 = strings.Repeat("0", 64) }},
-		{"platform", updatetest.Program(t, programConnector, "darwin", "arm64"), nil},
-		{"persona-node", updatetest.Program(t, nodeproto.ProgramPersonaNode, otherOS, otherArch), nil},
+		{"platform", builtProgram(t, programConnector, "darwin", "arm64"), nil},
+		{"persona-node", builtProgram(t, nodeproto.ProgramPersonaNode, otherOS, otherArch), nil},
 		{"personad", full, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -280,7 +280,7 @@ func TestFetchedConnectorOfThisPlatformRuns(t *testing.T) {
 			"\tif len(os.Args) > 2 && os.Args[1] == \"version\" && os.Args[2] == \"-v\" {\n\t\tfmt.Println(\""+version+"\")\n"+
 			"\t\tfmt.Println(\"channel release, build 7\")\n\t}\n}\n")
 	}
-	full := updatetest.Program(t, nodeproto.ProgramPersonad, "", "")
+	full := builtProgram(t, nodeproto.ProgramPersonad, "", "")
 	for _, tc := range []struct {
 		says string
 		ok   bool
@@ -299,8 +299,8 @@ func TestFetchedConnectorOfThisPlatformRuns(t *testing.T) {
 // is not "none".
 func TestNoConnector(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	full := updatetest.Program(t, nodeproto.ProgramPersonad, otherOS, otherArch)
-	link := updatetest.Program(t, programConnector, otherOS, otherArch)
+	full := builtProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch)
+	link := builtProgram(t, programConnector, otherOS, otherArch)
 	ctx := context.Background()
 	none := func(t *testing.T, d *Devices, goos, arch string) {
 		t.Helper()
@@ -373,8 +373,8 @@ func TestNoConnector(t *testing.T) {
 // connector's lookup, remembered beside the node builds', changes nothing of theirs.
 func TestConnectorIsNotANodeBuild(t *testing.T) {
 	plat := otherOS + "-" + otherArch
-	full := updatetest.Program(t, nodeproto.ProgramPersonad, otherOS, otherArch)
-	link := updatetest.Program(t, programConnector, otherOS, otherArch)
+	full := builtProgram(t, nodeproto.ProgramPersonad, otherOS, otherArch)
+	link := builtProgram(t, programConnector, otherOS, otherArch)
 	ctx := context.Background()
 	d, dir, _ := packageDevices(t, "v2", "")
 	personad := filepath.Join(dir, "personad-"+plat)

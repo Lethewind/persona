@@ -219,6 +219,8 @@ type lsOptions struct {
 	setup func(h *lsHarness)
 }
 
+// Each harness has a manager, a home and processes of its own and touches nothing process-wide, so the tests that wait
+// out a link or a hub run in parallel.
 func newLSHarness(t *testing.T, o lsOptions) *lsHarness {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -689,6 +691,7 @@ func TestLinkSwitchProbeRefusals(t *testing.T) {
 // A node service there already is the computer's: the probe passes on it alone (no node program needed) and records
 // it, so a rollback never removes it.
 func TestLinkSwitchProbeTakesANodeService(t *testing.T) {
+	t.Parallel()
 	h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) {
 		_ = os.Remove(filepath.Join(h.binOf, "personad"))
 		mustWrite(t, filepath.Join(h.units, compat.DaemonBinary+"-node.service"), "legacy unit", 0o644)
@@ -783,8 +786,10 @@ func TestLinkSwitchBeginRefused(t *testing.T) {
 // only what this switch set up is removed (the node service there was none of, Persona Link), then the computer is
 // back over ssh. A node service the computer had is kept.
 func TestLinkSwitchRollsBackOnlyWhatItSetUp(t *testing.T) {
+	t.Parallel()
 	for _, hadNode := range []bool{false, true} {
 		t.Run(fmt.Sprintf("node service before %t", hadNode), func(t *testing.T) {
+			t.Parallel()
 			h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) {
 				mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644)
 				if hadNode {
@@ -834,6 +839,7 @@ func TestLinkSwitchRollsBackOnlyWhatItSetUp(t *testing.T) {
 
 // The installer says it worked but the link never connects: link_timeout, rolled back.
 func TestLinkSwitchLinkTimeout(t *testing.T) {
+	t.Parallel()
 	h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) { mustWrite(t, filepath.Join(h.home, ".no-connect"), "", 0o644) }})
 	h.start()
 	rec := h.finished()
@@ -848,6 +854,7 @@ func TestLinkSwitchLinkTimeout(t *testing.T) {
 // A rollback that cannot be shown to have worked says so, with the cause it rolled back for: the hub never answers
 // end, the computer keeps what the switch set up, or it does not come back over ssh.
 func TestLinkSwitchRollbackUnconfirmed(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name  string
 		setup func(h *lsHarness)
@@ -857,6 +864,7 @@ func TestLinkSwitchRollbackUnconfirmed(t *testing.T) {
 		{"ssh fails for the uninstall", func(h *lsHarness) { h.force["uninstall"] = 255 }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) {
 				mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644)
 				c.setup(h)
@@ -1296,8 +1304,10 @@ func TestLinkSwitchEndAnswers(t *testing.T) {
 // A hub that will never take the rollback (no_machine: the computer moved to another manager; invalid_params) is
 // asked once; the computer keeps its Persona Link (the hub may still have it on kind link), failed and unconfirmed.
 func TestLinkSwitchRollbackRefusedByTheHub(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{"invalid_params", devicewire.LinkSwitchCodeNoMachine} {
 		t.Run(code, func(t *testing.T) {
+			t.Parallel()
 			h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) { mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644) }})
 			h.hub.endCode = code
 			h.start()
@@ -1357,6 +1367,7 @@ func (h *lsHarness) waitEnds(n int) {
 // touched until it answers: the switch stays rolling_back, Persona Link in place. Then only what the switch set up
 // goes. A manager that stops meanwhile leaves it rolling_back, and one that resumes it keeps asking the same way.
 func TestLinkSwitchRollbackWaitsForTheHub(t *testing.T) {
+	t.Parallel()
 	check := func(h *lsHarness) {
 		h.t.Helper()
 		h.waitEnds(12) // 20 ms doubling to 200 ms: past the longest wait several times
@@ -1384,12 +1395,14 @@ func TestLinkSwitchRollbackWaitsForTheHub(t *testing.T) {
 		}
 	}
 	t.Run("running", func(t *testing.T) {
+		t.Parallel()
 		h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) { mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644) }})
 		h.hub.endHeld.Store(true)
 		h.start()
 		check(h)
 	})
 	t.Run("the manager stops", func(t *testing.T) {
+		t.Parallel()
 		h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) { mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644) }})
 		h.hub.endHeld.Store(true)
 		h.start()
@@ -1403,6 +1416,7 @@ func TestLinkSwitchRollbackWaitsForTheHub(t *testing.T) {
 		}
 	})
 	t.Run("resumed after a restart", func(t *testing.T) {
+		t.Parallel()
 		h := newLSHarness(t, lsOptions{kind: kindLink, setup: func(h *lsHarness) { h.installed() }})
 		sum, _ := fileSHA256(h.pkg)
 		h.hub.endHeld.Store(true)
@@ -1416,6 +1430,7 @@ func TestLinkSwitchRollbackWaitsForTheHub(t *testing.T) {
 		}
 	})
 	t.Run("ended before the restart", func(t *testing.T) {
+		t.Parallel()
 		h := newLSHarness(t, lsOptions{kind: kindLink, setup: func(h *lsHarness) { h.installed() }})
 		sum, _ := fileSHA256(h.pkg)
 		_ = h.store.PutSetting(context.Background(), linkSwitchKey("box"), linkSwitchRecord{Operation: "ls_1", MachineID: "box",
@@ -1440,6 +1455,7 @@ func TestLinkSwitchRollbackWaitsForTheHub(t *testing.T) {
 // A success the hub does not take at once stays succeeded, and end(succeeded) is asked again in the background
 // until it does, and again after a restart while the record says it did not.
 func TestLinkSwitchSuccessEndIsAskedUntilTaken(t *testing.T) {
+	t.Parallel()
 	t.Run("running", func(t *testing.T) {
 		h := newLSHarness(t, lsOptions{})
 		h.hub.endHeld.Store(true)
@@ -1650,6 +1666,7 @@ func TestLinkSwitchRefusesUnsafePermissions(t *testing.T) {
 // no link can come, so the rollback starts without waiting for one. One that paired, or whose ssh failed, may still
 // connect and is waited for.
 func TestLinkSwitchInstallerThatNeverPairedFailsAtOnce(t *testing.T) {
+	t.Parallel()
 	// The cases that wait sit out the link's whole time; the ones that must not are given one far longer than the
 	// switch takes up to its rollback (probe, staging, the installer: real processes a loaded runner can take
 	// seconds for), so "it did not wait" is told from "it waited" without timing how fast the machine is (#18703).
@@ -1668,6 +1685,7 @@ func TestLinkSwitchInstallerThatNeverPairedFailsAtOnce(t *testing.T) {
 		{"the installer, after pairing", func(h *lsHarness) { mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644) }, true, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			connect := connect
 			if !c.wait {
 				connect = never
@@ -1708,6 +1726,7 @@ func TestLinkSwitchInstallerThatNeverPairedFailsAtOnce(t *testing.T) {
 // by a rollback: found by the probe, found by the install just before the installer ran (it appeared since), or
 // marked on the computer by that install when the manager's record lost it (a restart).
 func TestLinkSwitchRollbackKeepsANodeServiceThatWasThere(t *testing.T) {
+	t.Parallel()
 	unit := func(h *lsHarness) string { return filepath.Join(h.units, "personad-node.service") }
 	for _, c := range []struct {
 		name  string
@@ -1724,6 +1743,7 @@ func TestLinkSwitchRollbackKeepsANodeServiceThatWasThere(t *testing.T) {
 		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) {
 				mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644)
 				c.setup(h)
@@ -1742,6 +1762,7 @@ func TestLinkSwitchRollbackKeepsANodeServiceThatWasThere(t *testing.T) {
 		})
 	}
 	t.Run("marked on the computer, lost by the record", func(t *testing.T) {
+		t.Parallel()
 		h := newLSHarness(t, lsOptions{kind: kindLink})
 		sum, _ := fileSHA256(h.pkg)
 		op := "ls_00112233aabbccdd"
@@ -1813,6 +1834,7 @@ func TestLinkSwitchNeverRollsBackASuccess(t *testing.T) {
 
 // The installer is bounded inside the install run (`timeout`), so it never runs on past it into the rollback.
 func TestLinkSwitchInstallerIsBounded(t *testing.T) {
+	t.Parallel()
 	if !strings.Contains(lsInstallScript("ls_1", "", 150*time.Second), "timeout 150 ") {
 		t.Errorf("the default install is not bounded at 150 s: %s", lsInstallScript("ls_1", "", 150*time.Second))
 	}
@@ -1955,6 +1977,7 @@ func TestLinkSwitchSuccessRemovesWhatItStaged(t *testing.T) {
 // until EndGiveUp from the first ask, counted across a restart. Either fails as hub_unanswered, the computer left as
 // it is (it may still be set to Persona Link), and a node update may start again.
 func TestLinkSwitchRollbackHubUnanswered(t *testing.T) {
+	t.Parallel()
 	left := func(h *lsHarness) {
 		h.t.Helper()
 		if slices.Contains(h.whats(), "uninstall") || !h.exists(".persona/link.json") || !h.exists(".persona/bin/persona-link") {
@@ -1974,6 +1997,7 @@ func TestLinkSwitchRollbackHubUnanswered(t *testing.T) {
 		}
 	}
 	t.Run("the hub does not know end", func(t *testing.T) {
+		t.Parallel()
 		h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) { mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644) }})
 		h.hub.endCode = "unknown_method"
 		h.start()
@@ -1984,6 +2008,7 @@ func TestLinkSwitchRollbackHubUnanswered(t *testing.T) {
 		left(h)
 	})
 	t.Run("the hub never answers", func(t *testing.T) {
+		t.Parallel()
 		h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) {
 			mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644)
 			h.d.switches.times.EndGiveUp = 700 * time.Millisecond
@@ -2001,6 +2026,7 @@ func TestLinkSwitchRollbackHubUnanswered(t *testing.T) {
 		left(h)
 	})
 	t.Run("a restart keeps when it began asking", func(t *testing.T) {
+		t.Parallel()
 		const giveUp = 3 * time.Second
 		h := newLSHarness(t, lsOptions{kind: kindLink, setup: func(h *lsHarness) {
 			h.installed()
@@ -2028,6 +2054,7 @@ func TestLinkSwitchRollbackHubUnanswered(t *testing.T) {
 // A rollback the hub took for a computer that is another manager's now (rolled_back_gone): what this switch set up is
 // removed as after {}, and there is no wait for the computer over ssh, which is that manager's to connect.
 func TestLinkSwitchRollbackOfAComputerGone(t *testing.T) {
+	t.Parallel()
 	h := newLSHarness(t, lsOptions{setup: func(h *lsHarness) { mustWrite(t, filepath.Join(h.home, ".fail-install"), "", 0o644) }})
 	h.hub.endCode = devicewire.LinkSwitchCodeRolledBackGone
 	h.start()

@@ -16,7 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/update/updatetest"
 )
 
 // A machine that comes back on another node build is sent this hub's build (deploy.go updateOnConnect): scripts/deploy
@@ -118,7 +117,7 @@ func connectMachine(t *testing.T, d *Devices, cfg MachineConfig, n *buildNode) *
 func hubNodeBinary(t *testing.T, goos, arch, version string) {
 	t.Helper()
 	dir := t.TempDir()
-	copyFile(t, updatetest.VersionedProgram(t, "personad", goos, arch, version), filepath.Join(dir, "personad-"+goos+"-"+arch))
+	copyFile(t, builtVersionedProgram(t, "personad", goos, arch, version), filepath.Join(dir, "personad-"+goos+"-"+arch))
 	t.Setenv("PERSONA_NODE_BINARIES", dir)
 }
 
