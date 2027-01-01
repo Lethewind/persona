@@ -17,6 +17,7 @@ import { afterPaintTag, bootTag } from "./src/lib/sw-routes";
 import { clientKeys, earlyEntries, i18nCatalogs, i18nTestCatalogs, moduleIds, namespaceModule, startupEntries } from "./i18n-catalogs";
 import { earlyEntryIds, holdLazyImports } from "./hold-lazy-imports";
 import { pageTokensPlugin } from "./page-tokens";
+import { reactModules } from "./react-modules";
 import { thirdPartyLicenses } from "./third-party-licenses";
 import { compatBootstrap } from "./compat-bootstrap";
 import { testCompileCacheEnv, testWorkerLimit } from "./test-scheduling";
@@ -249,7 +250,7 @@ function startupPreload(idle: Set<string>): Plugin {
         const main = new Set([ctx.chunk.fileName, ...ctx.chunk.imports]);
         // main, what it imports statically and their CSS: the page's own tags (Vite preloads the whole static closure)
         const entry = group([ctx.chunk], new Set());
-        const shared = group(["/react-dom/client.js", "/src/lib/pwa.ts"].map(find), main);
+        const shared = group([find("/react-dom/client.js")], main);
         const page = (roots: string[]) => group(roots.map(find), new Set([...main, ...shared]));
         const files: PreloadFiles = {
           entry: entry.filter((file) => file.endsWith(".js")),
@@ -495,7 +496,6 @@ function matchDomainViewShared(id: string): string | null {
 }
 
 const SHARED_STRICT_PROTECTED_ROOTS = [
-  src("lib/pwa.ts"),
   src("lib/back-close.ts"),
   src("lib/error-reports-start.ts"),
   ...(CORE_ONLY ? [] : standalonePages().map((p) => src(`modules/${p.module}/standalone.tsx`))),
@@ -513,7 +513,7 @@ const SHARED_PROTECTED_DYNAMIC_ROOTS = [
 
 export default defineConfig({
   // Under Vitest the catalogs reach the tests' module runner as files it reads (web/i18n-catalogs.ts, the file form).
-  plugins: [coreOnly(), testWorkerLimit(), katexFonts, environment.VITEST ? i18nTestCatalogs : i18nCatalogs, pageTokensPlugin, react(), tailwindcss(), adminFallback, showcaseImages, startupPreload(IDLE_PAGES), holdLazyImports, classicWorker, buildStamp, thirdPartyLicenses, browserExtensionAsset(),
+  plugins: [coreOnly(), reactModules, testWorkerLimit(), katexFonts, environment.VITEST ? i18nTestCatalogs : i18nCatalogs, pageTokensPlugin, react(), tailwindcss(), adminFallback, showcaseImages, startupPreload(IDLE_PAGES), holdLazyImports, classicWorker, buildStamp, thirdPartyLicenses, browserExtensionAsset(),
     compatBootstrap(fileURLToPath(new URL("./public/compatibility-bootstrap.js", import.meta.url))), lazyPreloads.plugin, sourceOffsets()],
   // Text size (src/lib/text-scale.ts): font sizes become calc(size * var(--text-scale, 1)), after Tailwind wrote them.
   // Group-has selectors in a shape Chrome can narrow (src/lib/has-selectors.ts).
@@ -591,6 +591,8 @@ export default defineConfig({
           standalone: STANDALONE_CHUNK,
           mermaid: normalizePath(fileURLToPath(import.meta.resolve("mermaid"))),
           named: {
+            // Vite adds its modulepreload polyfill to both HTML entries: 670 B, too small to compress in a chunk of its own.
+            "entry-shared": ["\0vite/modulepreload-polyfill.js"],
             "agent-embed": [src("ui/ReplyBlocks.tsx"), src("lib/agent-embed.ts")],
             // What the picture viewer, the image editor, the file panel's pictures and the enlarged diagram share (#42282):
             // 2 KB in the chunk that was there for image-fit alone. One more chunk is one more entry in app-first's

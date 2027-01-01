@@ -24,6 +24,7 @@
     "hold-lazy-imports.ts",
     "i18n-catalogs.ts",
     "page-tokens.ts",
+    "react-modules.ts",
     "source-offsets.ts",
     "test-scheduling.ts",
     "third-party-licenses.ts",

@@ -13,9 +13,6 @@ import { holdGate } from "../hold-lazy-imports";
 const SRC_DIR = dirname(fileURLToPath(import.meta.url));
 const MAIN_PATH = resolve(SRC_DIR, "main.tsx");
 
-/** Relative imports allowed to run concurrently with startI18n()/initI18n(): verified below to be catalog-free. */
-const ALLOWED_PARALLEL_LOCAL_IMPORTS = new Set(["./lib/pwa"]);
-
 function parseFile(filePath: string): ts.SourceFile {
   return ts.createSourceFile(filePath, readFileSync(filePath, "utf8"), ts.ScriptTarget.Latest, true, filePath.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
 }
@@ -123,7 +120,7 @@ describe("main.tsx i18n startup ordering", () => {
     return match;
   };
 
-  it("only imports catalog-free modules alongside startI18n/initI18n", () => {
+  it("imports no module of the app alongside startI18n/initI18n", () => {
     const awaited = findI18nPromiseAll();
     expect(awaited, "expected main.tsx to await Promise.all([startI18n/initI18n, ...])").not.toBeNull();
     const arrayArg = ((awaited!.expression as ts.CallExpression).arguments[0]) as ts.ArrayLiteralExpression;
@@ -137,15 +134,13 @@ describe("main.tsx i18n startup ordering", () => {
       }
     }
 
-    expect(parallelLocals).not.toContain("./lib/back-close");
-    for (const spec of parallelLocals) {
-      expect(ALLOWED_PARALLEL_LOCAL_IMPORTS, `unexpected local import in parallel with startI18n: ${spec}`).toContain(spec);
-      const entry = resolveLocalModule(MAIN_PATH, spec);
-      expect(entry, `could not resolve ${spec} from main.tsx`).not.toBeNull();
-      const closure = [...staticClosure(entry!)];
-      const forbidden = closure.filter((f) => /\/(?:i18n\/index\.ts|lib\/state-labels\.ts|lib\/agent-filter\.ts|App\.tsx)$/.test(f));
-      expect(forbidden, `${spec} must not transitively import i18n or app modules`).toEqual([]);
-    }
+    expect(parallelLocals).toEqual([]);
+  });
+
+  it("runs lib/pwa from the entry, ahead of the strings, so it reads none", () => {
+    const pwa = resolve(SRC_DIR, "lib/pwa.ts");
+    expect(staticClosure(MAIN_PATH)).toContain(pwa);
+    expect(staticClosure(pwa)).not.toContain(resolve(SRC_DIR, "i18n/index.ts"));
   });
 
   it("awaits ./lib/back-close after startI18n/initI18n resolves and before reading routes or mounting App", () => {

@@ -9,6 +9,7 @@ import "./styles.css";
 import { applyLook } from "./ui/look";
 import { logCaughtError } from "./lib/caught-error";
 import { bufferEarlyErrors, discardEarlyErrors } from "./lib/error-hook";
+import { startPWA } from "./lib/pwa";
 import { recoverStartup } from "./lib/startup-recovery";
 import { reloadIfStaleBuild } from "./lib/chunk-recovery";
 import { deferMainRestCatalog } from "./lib/first-screen-gate";
@@ -59,10 +60,9 @@ try {
   startEarlyReads();
   // app-first includes modules that call t() at evaluation time, including via back-close.
   // Preload the bytes in HTML but evaluate only after the startup catalog is ready.
-  const [, showPage, { startPWA }] = await Promise.all([
+  const [, showPage] = await Promise.all([
     import.meta.env.DEV ? initI18n() : startI18n(undefined, deferMainRestCatalog),
     shellCommit,
-    import("./lib/pwa"),
   ]);
   boot.__personaBootProgress?.("routes");
   startPWA();

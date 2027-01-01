@@ -487,7 +487,8 @@ its imports by hash, so the first screen came out about 155 KB over `FIRST_SCREE
 uses the module graph to define the following groups for Rolldown's `output.codeSplitting`.
 
 - After excluding service worker dependencies and modules assigned to `modules-standalone`, `entry-shared` holds
-  the static dependencies of `main.tsx` that the admin page also loads, and `entry-first` holds the rest.
+  the static dependencies of `main.tsx` that the admin page also loads and Vite's modulepreload polyfill, and
+  `entry-first` holds the rest.
 - `app-first`: what App and its theme provider load at start, beyond what an entry (main, the admin page, the service
   worker, the font loader) has already loaded;
 - one chunk per page loaded at idle (`lazyPage(…, { idle: true })`, which `startup-preload` finds while it
@@ -5135,7 +5136,7 @@ How narrow screens (below `lg`) and touch screens work; wide desktop screens sta
 Conventions (languages, fallback, glossary) are in [i18n.md](../protocol/i18n.md). How the web app does it:
 
 - **Loading**: `main.tsx` / `admin/main.tsx` first `await initI18n()` (in the build, `main.tsx` awaits `startI18n()`, below) to load the current language's strings, then dynamically import the remaining modules, so `t()` works even at module top level.
-  In `main.tsx`, React, `react-dom/client`, and `lib/pwa` don't call `t()`, so they load in parallel with the strings; the App still runs only after the strings are ready.
+  In `main.tsx`, React, `react-dom/client`, and `lib/pwa` don't call `t()`, so they are static imports that run before the strings are ready; the App still runs only after the strings are ready.
   At build time, the `startup-preload` plugin in `vite.config.ts` inserts an inline script immediately after the boot guard in the client's `index.html`. The preceding `<base>` resolves asset URLs against the hub's base path. The page draws the shell, activates the module entry from the `boot-assets` template and then links the stylesheet, so it cannot block the preload.
   On open it immediately issues `modulepreload` (download only, no execution) for the current language's strings (same rules as `preferredLanguage`), React, and the App (`ScreenView` for the live view `/screen/<machine>`) plus their static dependencies,
   so a cold start doesn't wait for one import to download before starting the next (measured at 150 ms RTT, 1.6 Mbps, gzip: the sign-in page appears in about 3.6 s instead of about 4.0 s).
