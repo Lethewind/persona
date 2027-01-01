@@ -31,13 +31,16 @@ var (
 	files    map[string]map[string]any // file name → its JSON
 	loadErr  error
 	patterns sync.Map // pattern → *regexp.Regexp
+	// definitions holds every definition by its name, which no two files share.
+	// Filled with files, read-only after.
+	definitions map[string]refTarget
 	// refs holds what resolve answers for every $ref the schemas carry, keyed by
 	// the ref and the file it stands in. Filled once with files, read-only after,
-	// so no lock: a view visits the same handful of refs once per component.
+	// so no lock.
 	refs map[refSite]refTarget
-	// siblings holds, for each schema node with a $ref, its other keywords
-	// but description (refSiblings). Filled with refs, read-only after.
-	siblings map[unsafe.Pointer]map[string]any
+	// links holds where check goes from each schema node that has a $ref or an
+	// x-discriminator. Filled with refs, read-only after.
+	links map[unsafe.Pointer]nodeLinks
 	// present holds, for each schema node of the loaded schemas (and each
 	// refSiblings rest), which keywords check reads it has. Filled with refs,
 	// read-only after.
@@ -108,6 +111,46 @@ func keywordsIn(s map[string]any) keywords {
 	return k
 }
 
+// nodeLinks is where check goes from a schema node: to what its $ref names and
+// then to its other keywords, or to the oneOf branch its x-discriminator picks.
+// The branches of a node with a $ref are those of rest, a node of its own.
+type nodeLinks struct {
+	target   refTarget
+	rest     map[string]any            // refSiblings
+	variants map[string]map[string]any // x-discriminator value to branch
+}
+
+// linksOf is the links of s, from links for the loaded schemas.
+func linksOf(s map[string]any, here string) nodeLinks {
+	if l, ok := links[mapKey(s)]; ok {
+		return l
+	}
+	return linksIn(s, here)
+}
+
+func linksIn(s map[string]any, here string) nodeLinks {
+	var l nodeLinks
+	if ref, ok := s["$ref"].(string); ok {
+		l.target.schema, l.target.file = resolve(ref, here)
+		l.rest = refSiblings(s)
+		return l
+	}
+	if disc, ok := s["x-discriminator"].(string); ok {
+		l.variants = map[string]map[string]any{}
+		for _, o := range asList(s["oneOf"]) {
+			option := o.(map[string]any)
+			ref, _ := option["$ref"].(string)
+			target, _ := resolve(ref, here)
+			props, _ := target["properties"].(map[string]any)
+			d, _ := props[disc].(map[string]any)
+			if tag, ok := d["const"].(string); ok {
+				l.variants[tag] = option
+			}
+		}
+	}
+	return l
+}
+
 type refSite struct{ ref, here string }
 
 type refTarget struct {
@@ -135,8 +178,16 @@ func loadSchemas() {
 		}
 		files[e.Name()] = doc
 	}
+	definitions = map[string]refTarget{}
+	for name, doc := range files {
+		for def, node := range defs(doc) {
+			if s, ok := node.(map[string]any); ok {
+				definitions[def] = refTarget{schema: s, file: name}
+			}
+		}
+	}
 	refs = map[refSite]refTarget{}
-	siblings = map[unsafe.Pointer]map[string]any{}
+	links = map[unsafe.Pointer]nodeLinks{}
 	present = map[unsafe.Pointer]keywords{}
 	for name, doc := range files {
 		collectRefs(doc, name)
@@ -149,12 +200,7 @@ func loadSchemas() {
 func collectRefs(node any, here string) {
 	switch value := node.(type) {
 	case map[string]any:
-		present[mapKey(value)] = keywordsIn(value)
-		if _, ok := value["$ref"].(string); ok {
-			rest := refSiblingsOf(value)
-			siblings[mapKey(value)] = rest
-			present[mapKey(rest)] = keywordsIn(rest)
-		}
+		collectNode(value, here)
 		for key, member := range value {
 			if key == "$ref" {
 				if ref, ok := member.(string); ok {
@@ -175,18 +221,22 @@ func collectRefs(node any, here string) {
 	}
 }
 
-// refSiblings is the keywords of s other than $ref and description, which the
-// value must hold to as well as to what $ref names. Those of the loaded
-// schemas were found once by collectRefs; a node they do not carry is read
-// here.
-func refSiblings(s map[string]any) map[string]any {
-	if rest, ok := siblings[mapKey(s)]; ok {
-		return rest
+// collectNode fills present and links for s, and for its refSiblings, which
+// check visits as a node.
+func collectNode(s map[string]any, here string) {
+	present[mapKey(s)] = keywordsIn(s)
+	l := linksIn(s, here)
+	if l.rest != nil || l.variants != nil {
+		links[mapKey(s)] = l
 	}
-	return refSiblingsOf(s)
+	if len(l.rest) > 0 {
+		collectNode(l.rest, here)
+	}
 }
 
-func refSiblingsOf(s map[string]any) map[string]any {
+// refSiblings is the keywords of s other than $ref and description, which the
+// value must hold to as well as to what $ref names.
+func refSiblings(s map[string]any) map[string]any {
 	rest := map[string]any{}
 	for k, x := range s {
 		if k != "$ref" && k != "description" {
@@ -234,15 +284,13 @@ func Validate(def string, v any) error {
 	if loadErr != nil {
 		return loadErr
 	}
-	for name, doc := range files {
-		if s, ok := defs(doc)[def].(map[string]any); ok {
-			c := checker{}
-			c.check(s, v, name)
-			if len(c.errs) > 0 {
-				return &ValidationError{Def: def, Errors: c.errs}
-			}
-			return nil
+	if d, ok := definitions[def]; ok {
+		c := checker{}
+		c.check(d.schema, v, d.file)
+		if len(c.errs) > 0 {
+			return &ValidationError{Def: def, Errors: c.errs}
 		}
+		return nil
 	}
 	return fmt.Errorf("no definition %s in schema/extension", def)
 }
@@ -335,7 +383,8 @@ func (c *checker) full() bool { return c.fails || len(c.errs) >= errorsMost }
 // failed reports whether anything was added.
 func (c *checker) failed() bool { return c.fails || len(c.errs) > 0 }
 
-// trialOf is a checker for one branch, at c's location.
+// trialOf is a checker for branches, at c's location. A branch leaves only fails
+// behind, so the next one may reuse it with fails cleared.
 func (c *checker) trialOf() checker { return checker{path: c.path, trial: true, keys: c.keys} }
 
 func (c *checker) checkAt(s map[string]any, v any, here string, next step) {
@@ -378,15 +427,15 @@ func (c *checker) check(s map[string]any, v any, here string) {
 		return
 	}
 	kw := keywordsOf(s)
-	if ref, ok := member(s, kw, kwRef, "$ref").(string); ok {
-		target, f := resolve(ref, here)
-		if target == nil {
-			c.add("the schema has no %s", ref)
+	if kw&kwRef != 0 {
+		l := linksOf(s, here)
+		if l.target.schema == nil {
+			c.add("the schema has no %s", s["$ref"])
 			return
 		}
-		c.check(target, v, f)
-		if rest := refSiblings(s); len(rest) > 0 {
-			c.check(rest, v, here)
+		c.check(l.target.schema, v, l.target.file)
+		if len(l.rest) > 0 {
+			c.check(l.rest, v, here)
 		}
 		return
 	}
@@ -397,8 +446,9 @@ func (c *checker) check(s map[string]any, v any, here string) {
 	}
 	if anyOf, ok := member(s, kw, kwAnyOf, "anyOf").([]any); ok {
 		passing := false
+		sub := c.trialOf()
 		for _, option := range anyOf {
-			sub := c.trialOf()
+			sub.fails = false
 			sub.check(option.(map[string]any), v, here)
 			if !sub.failed() {
 				passing = true
@@ -419,29 +469,19 @@ func (c *checker) check(s map[string]any, v any, here string) {
 	if one, ok := member(s, kw, kwOneOf, "oneOf").([]any); ok {
 		if disc, ok := s["x-discriminator"].(string); ok {
 			obj, _ := v.(map[string]any)
-			tag := obj[disc]
-			matched := false
-			for _, o := range one {
-				option := o.(map[string]any)
-				ref, _ := option["$ref"].(string)
-				target, _ := resolve(ref, here)
-				props, _ := target["properties"].(map[string]any)
-				d, _ := props[disc].(map[string]any)
-				if tag != nil && d["const"] == tag {
-					// Check the complete branch, including overlays next to its $ref.
-					c.check(option, v, here)
-					matched = true
-					break
-				}
-			}
-			if !matched {
-				c.add("no variant with %s %s", disc, show(tag))
+			tag, _ := obj[disc].(string)
+			option, ok := linksOf(s, here).variants[tag]
+			if !ok {
+				c.add("no variant with %s %s", disc, show(obj[disc]))
 				return
 			}
+			// Check the complete branch, including overlays next to its $ref.
+			c.check(option, v, here)
 		} else {
 			passing := 0
+			sub := c.trialOf()
 			for _, o := range one {
-				sub := c.trialOf()
+				sub.fails = false
 				sub.check(o.(map[string]any), v, here)
 				if !sub.failed() {
 					passing++
@@ -453,8 +493,9 @@ func (c *checker) check(s map[string]any, v any, here string) {
 		}
 		// All oneOf forms also retain their sibling type/properties constraints.
 	}
-	if t, ok := member(s, kw, kwType, "type").(string); ok && !isType(t, v) {
-		c.add("not of type %s", t)
+	typ := member(s, kw, kwType, "type")
+	if t, ok := typ.(string); ok && !isType(t, v) {
+		c.add("not of type %s", typ) // not t: converting it to any allocates, in a trial for nothing
 		return
 	}
 	if want := member(s, kw, kwConst, "const"); kw&kwConst != 0 && !equal(v, want) {

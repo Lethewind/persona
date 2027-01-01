@@ -72,10 +72,8 @@ func validateWire(def string, raw json.RawMessage) error {
 	if loadErr != nil {
 		return loadErr
 	}
-	for name, doc := range files {
-		if s, ok := defs(doc)[def].(map[string]any); ok {
-			return Validate(def, readNulls(s, v, name))
-		}
+	if d, ok := definitions[def]; ok {
+		return Validate(def, readNulls(d.schema, v, d.file))
 	}
 	return fmt.Errorf("no definition %s in schema/extension", def)
 }
