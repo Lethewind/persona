@@ -287,15 +287,15 @@ function directoryWorkspace(paths: readonly (string | undefined)[], workspaces: 
     if (!cwd) continue;
     const depth = depths?.[index];
     const candidates = workspaces.filter((w) => {
-      const path = catalogPath(w.cwd);
+      const path = workspacePath(w);
       if (!path || !within(cwd, path)) return false;
       if (boundProject) return true;
       if (depth !== undefined && depthOf(cwd) - depthOf(path) > depth) return false;
       const below = cwd === path ? "" : cwd.slice(path.length + (path.endsWith("/") ? 0 : 1));
       return !WORKTREE_SEGMENTS.some(([marker]) => below.startsWith(marker.slice(1)));
     });
-    const length = Math.max(0, ...candidates.map((w) => catalogPath(w.cwd).length));
-    const deepest = candidates.filter((w) => catalogPath(w.cwd).length === length);
+    const length = Math.max(0, ...candidates.map((w) => workspacePath(w).length));
+    const deepest = candidates.filter((w) => workspacePath(w).length === length);
     if (deepest.length === 1) return deepest[0];
     if (deepest.length > 1) return undefined;
   }
@@ -308,6 +308,14 @@ export function hasWorkspacePin(s: Session, catalog: readonly HostWorkspace[], m
   return workspacePin(sessionWorkspace(s, catalog, manager)) !== undefined;
 }
 const catalogPath = (value?: string) => directoryKey(value ?? "") ?? pathKey(value);
+// An Agent its host did not place is matched by folder against every workspace on its computer. A workspace is replaced, never
+// edited, so the path kept for one stays true.
+const workspacePaths = new WeakMap<HostWorkspace, string>();
+function workspacePath(w: HostWorkspace): string {
+  let path = workspacePaths.get(w);
+  if (path === undefined) workspacePaths.set(w, path = catalogPath(w.cwd));
+  return path;
+}
 /** Whether `path` is `dir` or below it, both already normalized by catalogPath. */
 const within = withinPath;
 /** How many folders deep a path normalized by catalogPath is: 0 at the root. */
@@ -403,14 +411,16 @@ function catalogRepos(sessions: Session[], machineId: string, options: RepoCatal
     });
   }
   const loose: Session[] = [];
+  const placed = new Map<Session, HostWorkspace | undefined>();
   for (const s of sessions) {
     const w = repositoryWorkspace(s, inventory, options.manager);
+    placed.set(s, w);
     const node = w && nodes.get(keyOf(w));
     if (node) node.sessions.push(s); else loose.push(s);
   }
   for (const s of options.navigationSessions ?? sessions) {
     if (!listed(s) || s.machine_id !== machineId) continue;
-    const w = repositoryWorkspace(s, inventory, options.manager);
+    const w = placed.has(s) ? placed.get(s) : repositoryWorkspace(s, inventory, options.manager);
     if (w) nodes.get(keyOf(w))?.directSessions!.push(s);
   }
   const parentOf = (node: RepoWorktree) => {
