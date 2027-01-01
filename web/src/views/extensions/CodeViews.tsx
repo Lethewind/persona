@@ -3,7 +3,7 @@
 // comment box at any line, hidden lines to show: DiffReview.tsx), a discussion and a comment box with its buttons. What they send goes
 // through `act` (ViewBody's onAct): the action with the values it carries and the component's own (a path, a line, the
 // text typed). Logic in lib/code-view.ts; how a section holds them is ViewBody.tsx.
-import { Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { NativeMediaContext } from "./native-media";
 import type { Avatar as WireAvatar } from "../../lib/extension-wire";
 import { When } from "../../ui/When";
@@ -339,7 +339,7 @@ function copy(text: string) {
 const WRAP_KEY = "persona.code.wrap";
 
 /** The text with the spans found marked (the one gone to stronger), over its highlighting. */
-function Found({ tokens, text, spans, current }: { tokens?: Token[] | null; text: string; spans?: Span[]; current: boolean }) {
+const Found = memo(function Found({ tokens, text, spans, current }: { tokens?: Token[] | null; text: string; spans?: Span[]; current: boolean }) {
   if (!spans?.length) return <Tokens tokens={tokens} text={text} />;
   return (
     <>
@@ -356,7 +356,7 @@ function Found({ tokens, text, spans, current }: { tokens?: Token[] | null; text
       )}
     </>
   );
-}
+});
 
 /**
  * A file: line numbers, highlighting, the highlighted lines, and the rest to load when it was cut. To read it: find
