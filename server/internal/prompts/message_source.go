@@ -113,7 +113,7 @@ func sourceMetadata(text string) (source *proto.MessageSource, found bool) {
 	if meta.Author == "user" || meta.Kind == "" {
 		return nil, found
 	}
-	return &meta.MessageSource, true
+	return new(meta.MessageSource), true // not &meta.MessageSource: that allocates meta for texts without a source too
 }
 
 func readSourceMetadata(text string) (messageSourceMetadata, bool) {
