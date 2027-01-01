@@ -7,7 +7,7 @@
 // alongside running/starting (matching the Progress tray's `runningCount`), and parked, externally
 // waiting, review, shelved, finished, or untouched manual to-dos stay quiet.
 import { t } from "../i18n";
-import { decisionLaterKey, directUserInteraction, entryStatus, isInternalPrerequisiteHandoff, taskAwaitsDecision, taskRequestRouting, unmetPrerequisiteIds, visibleWaitingParent } from "./assistant-entries";
+import { decisionLaterKey, directUserInteraction, entryStatus, isInternalPrerequisiteHandoff, taskAwaitsDecision, taskHomes, taskRequestRouting, unmetPrerequisiteIds, visibleWaitingParent } from "./assistant-entries";
 import type { ConversationTray } from "./conversation-tray-wire";
 import type { LeaderCounts } from "./direction-names";
 import { directionExecuting, directionTreeReadState, hasConversationHomes, leaderDirections, secretaryDirection, taskAgents, type Direction, type DirectionAgent, type DirectionTask, type DirectionTree } from "./direction-tree";
@@ -798,7 +798,8 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
   const lookup = withInteractionLookup(input.lookup ?? makeSessionLookup([...sessions]), interactions, deferred);
   const directAsks = interactions.filter(directUserInteraction);
 
-  const todosById = new Map(todos.map((td) => [td.id, td]));
+  const homes = taskHomes(todos, interactions);
+  const todosById = homes.byId;
   const suppressedRollup = suppressedStepRollups(todos, lookup);
   const openOf = openByView(todos);
   const superseded = supersededFailedStarts(todos, now);
@@ -899,7 +900,7 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
     const node = treeNodes.get(convId);
     const candidates = tasksByConv.get(convId) ?? [];
     const convTodos = candidates.flatMap((c) => (c.todo ? [c.todo] : []));
-    const { requestsFor, homeOf } = taskRequestRouting(convTodos, interactions, lookup, convId, undefined, todos);
+    const { requestsFor, homeOf } = taskRequestRouting(convTodos, interactions, lookup, convId, undefined, homes);
     const directAgents = new Set<string>();
     const foldedElsewhere = new Set<string>();
     for (const ix of directAsks) {

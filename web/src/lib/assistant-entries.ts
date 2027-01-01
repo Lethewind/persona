@@ -241,44 +241,44 @@ export function directUserInteraction(ix: Interaction): boolean {
   );
 }
 
-/** A request's task home is shared by Needs you and the decision pager. `todos`: the conversation's tasks; `allTodos`:
- *  every loaded one, which tells whether the task a session is tied to has ended. */
-export function taskRequestRouting(todos: readonly Todo[], interactions: readonly Interaction[], lookup: SessionLookup, conversation: string, conversationMachine?: string, allTodos?: readonly Todo[]) {
-  const activeAgents = (todo: Todo) => (todo.done_at ? [] : (todo.agents ?? []).filter((a) => !a.released_at));
-  const homeAgents = (todo: Todo) => {
-    if (todo.done_at) return [];
+/** These tasks by id, and the first open one that lists each Agent. The sidebar routes every conversation against all
+ *  loaded tasks, so it builds this once for them. */
+export function taskHomes(todos: readonly Todo[], interactions: readonly Interaction[]) {
+  const byId = new Map(todos.map((td) => [td.id, td]));
+  const byAgent = new Map<string, string>();
+  for (const todo of todos) {
+    if (todo.done_at) continue;
     const linked = linkedParkInteraction(todo, interactions);
-    return (todo.agents ?? []).filter((a) => !a.released_at ||
-      (linked !== undefined && a.machine_id === linked.machine_id && a.session_id === linked.session_id));
-  };
+    for (const a of todo.agents ?? []) {
+      if (a.released_at && !(linked && a.machine_id === linked.machine_id && a.session_id === linked.session_id)) continue;
+      const k = pairKey(a.machine_id, a.session_id);
+      if (!byAgent.has(k)) byAgent.set(k, todo.id);
+    }
+  }
+  return { byId, byAgent };
+}
+
+/** A request's task home is shared by Needs you and the decision pager. `todos`: the conversation's tasks; `all`: the
+ *  homes of every loaded one, for Agents these tasks do not list and to tell whether a session's tied task has ended. */
+export function taskRequestRouting(todos: readonly Todo[], interactions: readonly Interaction[], lookup: SessionLookup, conversation: string, conversationMachine?: string, all = taskHomes(todos, interactions)) {
+  const activeAgents = (todo: Todo) => (todo.done_at ? [] : (todo.agents ?? []).filter((a) => !a.released_at));
   // One home per request (docs/design/DESIGN_SYSTEM.md 4.8): an Agent several of these tasks list asks under one of them,
   // the task the hub ties its session to (`todo`), else the first that lists it. The others neither repeat its cards nor
   // wait on the user for them; they are in progress.
-  const allById = new Map((allTodos ?? todos).map((td) => [td.id, td]));
-  const listing = new Map<string, string[]>();
-  const list = (rows: readonly Todo[]) => {
-    for (const todo of rows) for (const a of homeAgents(todo)) {
-      const k = pairKey(a.machine_id, a.session_id);
-      const ids = listing.get(k) ?? [];
-      if (!ids.includes(todo.id)) listing.set(k, [...ids, todo.id]);
-    }
-  };
-  list(todos);
   // A conversation can itself be the Agent of another conversation's task (a task conversation). Its workers' requests
   // still belong to its own tasks, so only an Agent these tasks list takes the requests folded under it.
-  const parents = new Set(listing.keys());
-  if (allTodos) list(allTodos);
+  const { byId: tasksById, byAgent: parents } = taskHomes(todos, interactions);
+  const listedBy = (k: string) => parents.get(k) ?? all.byAgent.get(k);
   const homeOf = (mid: string, sid: string): string | undefined => {
     const tied = lookup(mid, sid)?.todo?.id?.trim();
     if (tied) {
-      const tiedTodo = allById.get(tied);
+      const tiedTodo = all.byId.get(tied);
       if (!tiedTodo || !isClosedTodo(tiedTodo)) return tied;
     }
-    return listing.get(pairKey(mid, sid))?.[0];
+    return listedBy(pairKey(mid, sid));
   };
   const asksOf = new Map<string, Interaction[]>();
   const asksByKey = new Map<string, Interaction[]>();
-  const tasksById = new Map(todos.map((todo) => [todo.id, todo]));
   const formerFolds = new Set<string>();
   const conversationKey = conversationMachine ? pairKey(conversationMachine, conversation) : undefined;
   for (const ix of [...interactions].sort((a, b) => byTime(a.created_at, b.created_at) || a.id.localeCompare(b.id))) {
@@ -299,7 +299,7 @@ export function taskRequestRouting(todos: readonly Todo[], interactions: readonl
       ? quietOwnerRequestSupervisor(task) : undefined;
     if (task && supervisor && supervisor !== conversation && foldedUnderConversation) formerFolds.add(task.id);
     const toSupervisor = supervisor === conversation && ix.folded_under !== conversation;
-    const key = (foldedUnderConversation || toSupervisor) && !parents.has(home) && listing.has(origin) ? origin : home;
+    const key = (foldedUnderConversation || toSupervisor) && !parents.has(home) && listedBy(origin) ? origin : home;
     asksByKey.set(key, [...(asksByKey.get(key) ?? []), ix]);
     // Public/display map keyed as before for callers that name a request home in text form.
     const displayKey = key === origin ? `${ix.machine_id}/${ix.session_id}` : homeKey(ix);
@@ -445,7 +445,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
   const { asksByKey, requestsFor, formerFold } = taskRequestRouting(slots.flatMap((card) => {
     const todo = card.todo_id ? byTodo.get(card.todo_id) : undefined;
     return todo ? [todo] : [];
-  }), interactions, lookup, conversation, conversationMachine, todos);
+  }), interactions, lookup, conversation, conversationMachine, taskHomes(todos, interactions));
   for (const card of slots) {
     const sourceTodo = card.todo_id ? byTodo.get(card.todo_id) : undefined;
     // a plan task with no to-do yet is its plan's row (below); a to-do the hub no longer sends is finished

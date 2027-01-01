@@ -1,4 +1,4 @@
-import { directUserInteraction, taskRequestRouting, type AssistantEntriesInput } from "./assistant-entries";
+import { directUserInteraction, taskHomes, taskRequestRouting, type AssistantEntriesInput } from "./assistant-entries";
 import { rowKey } from "./child-sessions";
 import { childCards } from "./folded-rows";
 import { sameManager } from "./manager-choice";
@@ -40,7 +40,7 @@ function routedTaskRequests(input: TaskDecisionInput) {
   const workers = new Set(folded.filter((ix) => !ix.delegating && !directUserInteraction(ix)).map((ix) => rowKey(ix.machine_id, ix.session_id)));
   const previous = workers.size ? todos.filter((todo) => !taskInConversation(todo, conversation) &&
     ownerRequestElsewhere(todo, conversation) && todo.agents?.some((a) => !a.released_at && workers.has(rowKey(a.machine_id, a.session_id)))) : [];
-  const { requestsFor, formerFold } = taskRequestRouting([...scopedTasks, ...previous], interactions, lookup, conversation, input.conversationMachine, todos);
+  const { requestsFor, formerFold } = taskRequestRouting([...scopedTasks, ...previous], interactions, lookup, conversation, input.conversationMachine, taskHomes(todos, interactions));
   return [
     ...scopedTasks.map((todo) => ({
       todo, asks: requestsFor(todo).asks, handedOff: formerFold(todo) || ownerRequestElsewhere(todo, conversation, main === conversation),
