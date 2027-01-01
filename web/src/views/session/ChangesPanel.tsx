@@ -157,7 +157,8 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
     [publicPlacements, narrow],
   );
   const split = diffMode === "split" && roomy;
-  const shown = scope === "session" ? all : resolvingCall ? candidates : exchange ? [exchange] : [];
+  const only = useMemo(() => (exchange ? [exchange] : []), [exchange]);
+  const shown = scope === "session" ? all : resolvingCall ? candidates : only;
   const edits = useMemo(() => {
     const out: ChangeEdit[] = [];
     for (const segment of shown) {

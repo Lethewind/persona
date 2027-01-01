@@ -188,12 +188,12 @@ export function presentAction(use: Item): ActionPresentation {
 
 // ── diffs ──
 
-/** A line diff of an edit's old and new text (lib/compare.ts's Myers diff); too big to diff: all out, all in. Its
+/** A line diff of an edit's old and new text (lib/compare.ts's Myers diff); empty side or too big: all out, all in. Its
  *  lines are lib/turn-changes.ts editLines' (a final newline ends the last line where both sides allow it), which the
  *  changed-files card and the hub's folds count the same way. */
 export function lineDiff(oldText: string, newText: string): Op[] {
   const [a, b] = editLines(oldText, newText);
-  return diffLines(a, b) ?? [...a.map((text) => ({ kind: "del" as const, text })), ...b.map((text) => ({ kind: "add" as const, text }))];
+  return (a.length && b.length && diffLines(a, b)) || [...a.map((text) => ({ kind: "del" as const, text })), ...b.map((text) => ({ kind: "add" as const, text }))];
 }
 
 /** An edit's changes, one diff per change (MultiEdit has several; Write is all new). */

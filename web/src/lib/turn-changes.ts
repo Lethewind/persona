@@ -82,7 +82,7 @@ export function editDistance(a: readonly string[], b: readonly string[], limit =
 /** The lines added and removed between two texts, as their line diff draws them. */
 export function lineCounts(oldText: string, newText: string): Counts {
   const [a, b] = editLines(oldText, newText);
-  const d = editDistance(a, b);
+  const d = a.length && b.length ? editDistance(a, b) : null;
   return d === null ? { add: b.length, del: a.length } : { add: (b.length - a.length + d) / 2, del: (a.length - b.length + d) / 2 };
 }
 
