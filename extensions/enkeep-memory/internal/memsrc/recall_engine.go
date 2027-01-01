@@ -1007,11 +1007,11 @@ func ExtractRecallMatchText(buf []string, e *entry.Entry, src *RecallSource, it 
 type recallTokenSet struct {
 	tokens       [64]string
 	needBoundary [64]bool
-	asciiFirst   [256]uint64
-	asciiSecond  [256]uint64
+	first        [256]uint64
+	second       [256]uint64
 	hasASCII     bool
-	nonASCIIIdx  [64]uint8
-	nonASCIIN    int
+	nonASCII     uint64  // terms compared byte for byte, without ASCII case folding
+	keyEnd       [64]int // where the two table bytes of a non-ASCII term end
 }
 
 func (s *recallTokenSet) add(idx int, tokLower string) {
@@ -1020,15 +1020,30 @@ func (s *recallTokenSet) add(idx int, tokLower string) {
 		return
 	}
 	s.tokens[idx] = tokLower
+	bit := uint64(1) << uint(idx)
 	if !isAllASCII(tokLower) {
-		s.nonASCIIIdx[s.nonASCIIN] = uint8(idx)
-		s.nonASCIIN++
+		s.nonASCII |= bit
+		// Key the term on the end of its last non-ASCII rune. Up to 64 CJK runes share their first two bytes, and an
+		// ASCII tail would match all over English text.
+		end := len(tokLower)
+		for tokLower[end-1] < 0x80 {
+			end--
+		}
+		if tokLower[end-2] >= 0xC0 { // a two-byte rune such as an accented letter is frequent in its own language: pair it with a neighbor
+			if end > 2 {
+				end--
+			} else if end < len(tokLower) {
+				end++
+			}
+		}
+		s.keyEnd[idx] = end
+		s.first[tokLower[end-2]] |= bit
+		s.second[tokLower[end-1]] |= bit
 		return
 	}
 	s.hasASCII = true
 	s.needBoundary[idx] = len(tokLower) <= 3 && isPureASCIIWord(tokLower)
-	bit := uint64(1) << uint(idx)
-	for pos, tbl := range [2]*[256]uint64{&s.asciiFirst, &s.asciiSecond} {
+	for pos, tbl := range [2]*[256]uint64{&s.first, &s.second} {
 		b := tokLower[pos]
 		tbl[b] |= bit
 		if b >= 'a' && b <= 'z' {
@@ -1039,31 +1054,38 @@ func (s *recallTokenSet) add(idx int, tokLower string) {
 
 func (s *recallTokenSet) matchSlice(texts []string, matched uint64) uint64 {
 	for _, hay := range texts {
-		if len(hay) < 2 {
-			continue
-		}
-		if s.hasASCII {
-			for i, limit := 0, len(hay)-2; i <= limit; i++ {
-				for m := s.asciiFirst[hay[i]] & s.asciiSecond[hay[i+1]] &^ matched; m != 0; m &= m - 1 {
-					idx := bits.TrailingZeros64(m)
-					tok := s.tokens[idx]
-					end := i + len(tok)
-					if end > len(hay) {
-						continue
-					}
-					if s.needBoundary[idx] && ((i > 0 && isRecallASCIIAlphaNum(hay[i-1])) || (end < len(hay) && isRecallASCIIAlphaNum(hay[end]))) {
-						continue
-					}
-					if hasPrefixASCIIFold(hay[i+2:], tok[2:]) {
-						matched |= uint64(1) << uint(idx)
-					}
+		if !s.hasASCII { // strings.Contains skips through long ASCII texts far faster than a table scan
+			for m := s.nonASCII &^ matched; m != 0; m &= m - 1 {
+				if strings.Contains(hay, s.tokens[bits.TrailingZeros64(m)]) {
+					matched |= m & -m
 				}
 			}
+			continue
 		}
-		for k := 0; k < s.nonASCIIN; k++ {
-			idx := int(s.nonASCIIIdx[k])
-			if bit := uint64(1) << uint(idx); matched&bit == 0 && strings.Contains(hay, s.tokens[idx]) {
-				matched |= bit
+		for i, limit := 0, len(hay)-2; i <= limit; i++ {
+			hits := s.first[hay[i]] & s.second[hay[i+1]] &^ matched
+			if hits == 0 {
+				continue
+			}
+			for m := hits & s.nonASCII; m != 0; m &= m - 1 {
+				idx := bits.TrailingZeros64(m)
+				if start := i + 2 - s.keyEnd[idx]; start >= 0 && strings.HasPrefix(hay[start:], s.tokens[idx]) {
+					matched |= m & -m
+				}
+			}
+			for m := hits &^ s.nonASCII; m != 0; m &= m - 1 {
+				idx := bits.TrailingZeros64(m)
+				tok := s.tokens[idx]
+				end := i + len(tok)
+				if end > len(hay) {
+					continue
+				}
+				if s.needBoundary[idx] && ((i > 0 && isRecallASCIIAlphaNum(hay[i-1])) || (end < len(hay) && isRecallASCIIAlphaNum(hay[end]))) {
+					continue
+				}
+				if hasPrefixASCIIFold(hay[i+2:], tok[2:]) {
+					matched |= m & -m
+				}
 			}
 		}
 	}
