@@ -283,7 +283,7 @@ export function FilesPanel({
   });
   const selecting = selection?.scope === ops.scope;
   const selected = selecting ? selection.items : new Map<string, OpTarget>();
-  const rowOps: RowOps = {
+  const rowOps = useMemo<RowOps>(() => ({
     selecting,
     isSelected: (p) => selected.has(p),
     toggle: (x) => {
@@ -295,7 +295,7 @@ export function FilesPanel({
       });
     },
     menu: (x, at, open) => setRowMenu({ scope: ops.scope, x, at, open }),
-  };
+  }), [selecting, selection, ops.scope]);
   const onSelectEscape = useCallback((e: { key: string; defaultPrevented: boolean; isComposing?: boolean; keyCode?: number; target: EventTarget | null; preventDefault(): void; stopPropagation(): void }) => {
     if (!selecting || e.key !== "Escape" || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
     const panel = splitContainerRef.current?.closest("[data-side-panel]");

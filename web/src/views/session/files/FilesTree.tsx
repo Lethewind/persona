@@ -2,17 +2,18 @@
 // ignores dimmed. Listings are fetched folder by folder when one opens, kept in a small cache (lib/files-tree.ts) and
 // kept fresh while the panel shows them (lib/fs-live.ts). The open folders are remembered per session. Pictures,
 // PDFs, videos and documents show the machine's thumbnail instead of their glyph (#2907, lib/file-thumbs.ts).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, enc, errorText, isAbort } from "../../../lib/api";
 import { t } from "../../../i18n";
 import { entryPayload, ENTRY_DRAG_TYPE } from "../../../lib/entry-drag";
 import { FILE_THUMB_FEATURE, markThumbFailed, thumbFailed, thumbSlots, thumbSrc } from "../../../lib/file-thumbs";
-import { type FsEntry, type FsListing, type GitStatus } from "../../../lib/files";
+import { type FsListing, type GitStatus } from "../../../lib/files";
 import { thumbable } from "../../../lib/file-panels";
 import { markFor } from "../../../lib/git-marks";
 import { ancestorKeysOfKey, listingCache, pruneRowsToTouched, sameTreePath, toggleExpanded, treePathKey, treeRows, visibleDirs, withExpanded, type Listed, type TreeRow } from "../../../lib/files-tree";
 import { keepOpen, keptOpen } from "../../../lib/panel-memory";
 import { hubHas, useStore } from "../../../lib/store";
+import { sameValue } from "../../../lib/stable-lines";
 import { useFsLive } from "../../../lib/use-fs-live";
 import { activityTint, type FileActivity } from "../../../lib/file-activity";
 import { ActivityDot } from "../activity-dot";
@@ -21,6 +22,7 @@ import { Icon } from "../../../ui/icons";
 import { SignedImg } from "../../../ui/SignedImg";
 import { scrollBehavior } from "../../../ui/stream/motion";
 import { RowCheck, rowClick, RowEnd, rowFrameProps, type OpTarget, type RowOps } from "./FileOps";
+import { fileKinds } from "./file-glyph";
 import { Empty, FileGlyph, GitBadge, GitDot } from "./parts";
 
 export function FilesTree({
@@ -226,11 +228,9 @@ export function FilesTree({
     for (const d of c.dirs) if (visible.includes(d)) fetchDir(d);
   });
 
-  const toggle = (dir: string) =>
-    setOpenState((cur) => ({
-      scope: openScope,
-      dirs: toggleExpanded(cur.scope === openScope ? cur.dirs : withExpanded(keptOpen(mid, sid), reveal), dir),
-    }));
+  const toggle = useCallback((dir: string) => setOpenState((cur) => ({ ...cur, dirs: toggleExpanded(cur.dirs, dir) })), []);
+  // A table of icons that failed to load is asked for again as the tree renders: its rows may not (onDemand).
+  fileKinds.useModule(rows.some((r) => r.kind === "entry" && !r.entry.dir));
   const treeRef = useRef<HTMLDivElement>(null);
   const lastScrolledPath = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -265,7 +265,7 @@ export function FilesTree({
   return (
     <div ref={treeRef} role="tree" aria-label={t("files-tree.tree")} className="px-1.5 py-1" style={{ animation: "fade-in 160ms ease-out both" }}>
       {rows.map((r) => (
-        <Row key={r.key} r={r} mid={mid} cwd={cwd} thumbs={thumbs} git={git} activity={r.kind === "entry" ? activityByPath?.get(treePathKey(r.path)) : undefined} active={r.kind === "entry" && !r.entry.dir && sameTreePath(activePath, r.path)} onToggle={toggle} onOpenFile={onOpenFile} onRetry={fetchDir} ops={rowOps} />
+        <Row key={r.key} r={r} mid={mid} thumb={thumbs && r.kind === "entry" && !r.entry.dir && thumbable(r.entry.name, r.entry.size) ? thumbSrc(mid, r.path, cwd, THUMB_PX, r.entry.size, r.entry.mtime) : undefined} mark={r.kind === "entry" ? markFor(git, r.path, r.entry.dir) : null} activity={r.kind === "entry" ? activityByPath?.get(treePathKey(r.path)) : undefined} active={r.kind === "entry" && !r.entry.dir && sameTreePath(activePath, r.path)} onToggle={toggle} onOpenFile={onOpenFile} onRetry={fetchDir} ops={rowOps} />
       ))}
     </div>
   );
@@ -274,12 +274,13 @@ export function FilesTree({
 /** Where a row's content starts: 8px inset plus 12px per depth level (shared with ChangesPanel). */
 const indent = (depth: number, extra = 0) => ({ paddingLeft: `${8 + depth * 12 + extra}px` });
 
-function Row({
+/** Drawn again only when its props differ by value. The panel renders with every update of a running chat, a tree can have
+ *  thousands of rows, and treeRows or a folder listed again makes equal rows and entries anew. */
+const Row = memo(function Row({
   r,
   mid,
-  cwd,
-  thumbs,
-  git,
+  thumb,
+  mark,
   activity,
   active,
   onToggle,
@@ -289,10 +290,10 @@ function Row({
 }: {
   r: TreeRow;
   mid: string;
-  cwd: string;
-  /** The hub can ask the machine for thumbnails (`file_thumb`). */
-  thumbs: boolean;
-  git: GitStatus | null;
+  /** The address of its thumbnail, when the hub can ask the machine for one (`file_thumb`). */
+  thumb?: string;
+  /** Its letter in the Git status (lib/git-marks.ts). */
+  mark: string | null;
   /** Session read/write/commit activity for this file row, when the transcript has it. */
   activity?: FileActivity;
   active: boolean;
@@ -334,8 +335,6 @@ function Row({
     );
   }
   const e = r.entry;
-  // a lookup in the status's index, not a scan of every changed file per row (lib/git-marks.ts)
-  const mark = markFor(git, r.path, e.dir);
   const hidden = e.name.startsWith(".");
   const x: OpTarget = { path: r.path, name: e.name, dir: e.dir };
   const open = () => (e.dir ? onToggle(r.path) : onOpenFile(r.path));
@@ -370,7 +369,7 @@ function Row({
       >
         {e.dir ? <Icon name={r.expanded ? "chevron" : "chevronRight"} size={12} stroke={2.2} className="shrink-0 text-ink-3" /> : <span aria-hidden className="size-3 shrink-0" />}
         <span className={cx("flex shrink-0", e.ignored && "opacity-50")}>
-          {thumbs && !e.dir && thumbable(e.name, e.size) ? <ThumbGlyph mid={mid} cwd={cwd} path={r.path} entry={e} /> : <FileGlyph name={e.name} dir={e.dir} size={14} />}
+          {thumb ? <ThumbGlyph src={thumb} name={e.name} /> : <FileGlyph name={e.name} dir={e.dir} size={14} />}
         </span>
         <span className={cx("truncate", active || picked ? "font-medium text-ink" : e.ignored ? "text-ink-3" : hidden ? "text-ink-2" : "text-ink")}>{e.name}</span>
         {e.symlink && <Icon name="link" size={11} className="shrink-0 text-ink-3" />}
@@ -381,14 +380,13 @@ function Row({
       <RowEnd ops={ops} x={x} open={open} />
     </div>
   );
-}
+}, sameValue);
 
 /** A row's thumbnail: 64px from the machine (sharp at 3x), drawn a little larger than the glyph without moving the
  *  name. The glyph shows until the picture has loaded, and stays when the machine cannot draw one. */
 const THUMB_PX = 64;
 
-function ThumbGlyph({ mid, cwd, path, entry }: { mid: string; cwd: string; path: string; entry: FsEntry }) {
-  const src = thumbSrc(mid, path, cwd, THUMB_PX, entry.size, entry.mtime);
+function ThumbGlyph({ src, name }: { src: string; name: string }) {
   const box = useRef<HTMLSpanElement>(null);
   const [asked, setAsked] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -435,7 +433,7 @@ function ThumbGlyph({ mid, cwd, path, entry }: { mid: string; cwd: string; path:
   return (
     <span ref={box} className="relative flex size-4 shrink-0 items-center justify-center" data-file-thumb={loaded ? "shown" : failed ? "failed" : "waiting"}>
       <span className={cx("flex transition-opacity duration-150", loaded && "opacity-0")}>
-        <FileGlyph name={entry.name} />
+        <FileGlyph name={name} />
       </span>
       {asked && !failed && (
         <SignedImg
