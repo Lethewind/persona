@@ -64,20 +64,25 @@ func decodeMessage(event string, raw []byte, p *dataMsg) bool {
 }
 
 func decodePayload(event string, raw []byte, p *dataMsg) bool {
-	rest, ok := bytes.CutPrefix(raw, []byte(`{"id":"`))
-	end := bytes.IndexByte(rest, '"')
-	if !ok || end < 0 {
+	body, quoted := bytes.CutSuffix(raw, []byte(`"}`))
+	rest, ok := bytes.CutPrefix(body, []byte(`{"id":"`))
+	id, fields, _ := bytes.Cut(rest, []byte(`"`))
+	data, found := bytes.CutPrefix(fields, []byte(`,"data":"`))
+	if !ok { // the hub relays a tunnel's data with the members in name order
+		rest, ok = bytes.CutPrefix(body, []byte(`{"data":"`))
+		data, id, found = bytes.Cut(rest, []byte(`","id":"`))
+	}
+	if !ok {
 		return false
 	}
-	id, fields := rest[:end], rest[end+1:]
 	for _, c := range id {
-		if c < ' ' || c >= 0x7f || c == '\\' {
+		if c < ' ' || c >= 0x7f || c == '"' || c == '\\' {
 			return false
 		}
 	}
 	if event == EventAck {
 		v, ok := bytes.CutPrefix(fields, []byte(`,"n":`))
-		if !ok || len(v) < 2 || v[0] < '1' || v[0] > '9' || v[len(v)-1] != '}' {
+		if quoted || !ok || len(v) < 2 || v[0] < '1' || v[0] > '9' || v[len(v)-1] != '}' {
 			return false
 		}
 		n, err := strconv.Atoi(string(v[:len(v)-1]))
@@ -86,12 +91,7 @@ func decodePayload(event string, raw []byte, p *dataMsg) bool {
 		}
 		p.N = n
 	} else {
-		data, ok := bytes.CutPrefix(fields, []byte(`,"data":"`))
-		if !ok || len(data) < 2 || data[len(data)-1] != '}' || bytes.IndexByte(data, '"') != len(data)-2 {
-			return false
-		}
-		data = data[:len(data)-2]
-		if bytes.IndexByte(data, '\\') >= 0 {
+		if !quoted || !found || bytes.IndexByte(data, '"') >= 0 {
 			return false
 		}
 		var buf []byte
