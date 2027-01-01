@@ -15,6 +15,7 @@ import (
 )
 
 func TestUnconfirmedUpdateCrashKeepsConfirmWatchdog(t *testing.T) {
+	t.Parallel()
 	restored := make(chan int64, 2)
 	var te *testEdge
 	te = startEdge(t, "v1", func(o *Options) {

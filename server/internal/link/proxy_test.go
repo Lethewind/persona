@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -43,6 +44,7 @@ const (
 type connectProxy struct {
 	url      string // with the credentials
 	upstream atomic.Value
+	dial     func(addr string) (net.Conn, error)
 	refuse   atomic.Int32 // a status to answer CONNECT with instead
 	reset    atomic.Bool  // answer 200, then reset the connection
 	connects atomic.Int32
@@ -53,7 +55,7 @@ type connectProxy struct {
 
 func newConnectProxy(t testing.TB, upstream string, cert *tls.Certificate) *connectProxy {
 	t.Helper()
-	p := &connectProxy{}
+	p := &connectProxy{dial: func(addr string) (net.Conn, error) { return net.DialTimeout("tcp", addr, 3*time.Second) }}
 	p.upstream.Store(upstream)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(p.serve))
 	if cert != nil {
@@ -64,16 +66,24 @@ func newConnectProxy(t testing.TB, upstream string, cert *tls.Certificate) *conn
 	}
 	t.Cleanup(func() {
 		srv.Close()
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		for _, c := range p.conns {
-			_ = c.Close()
-		}
+		p.drop()
 	})
-	u, _ := url.Parse(srv.URL)
+	p.at(srv.URL)
+	return p
+}
+
+func (p *connectProxy) at(raw string) {
+	u, _ := url.Parse(raw)
 	u.User = url.UserPassword(proxyUser, proxySecret)
 	p.url = u.String()
-	return p
+}
+
+func (p *connectProxy) drop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, c := range p.conns {
+		_ = c.Close()
+	}
 }
 
 func (p *connectProxy) serve(w http.ResponseWriter, r *http.Request) {
@@ -93,7 +103,7 @@ func (p *connectProxy) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "refused", int(code))
 		return
 	}
-	up, err := net.DialTimeout("tcp", p.upstream.Load().(string), 3*time.Second)
+	up, err := p.dial(p.upstream.Load().(string))
 	if err != nil {
 		http.Error(w, "upstream", http.StatusBadGateway)
 		return
@@ -466,11 +476,13 @@ func TestProxyFailuresNameNeitherTheProxyNorItsCredentials(t *testing.T) {
 // after dialTimeout and closes the connection, also once the request itself was given up.
 func TestProxyStallingInsideTheTunnelIsClosed(t *testing.T) {
 	testkit.Slow(t, "waits out the 8 s dialTimeout")
-	t.Parallel() // waits out dialTimeout alongside the direct route's test
-	hub, closed := silentHub(t)
-	proxy := newConnectProxy(t, hub, nil)
-	c := &Config{Machine: "laptop", FP: "any", Token: "jd_x", Proxy: proxy.url, Endpoints: []Endpoint{{URL: unroutable, Kind: "ipv4"}}}
-	requireStalledHandshakeClosed(t, closed, func(ctx context.Context) error { _, err := dialProxy(ctx, c); return err })
+	synctest.Test(t, func(t *testing.T) {
+		network := newMemoryNetwork(t)
+		closed := network.silentHub(memoryHub)
+		proxy := network.connectProxy("192.0.2.30:3128", memoryHub)
+		c := &Config{Machine: "laptop", FP: "any", Token: "jd_x", Proxy: proxy.url, Endpoints: []Endpoint{{URL: unroutable, Kind: "ipv4"}}}
+		requireStalledHandshakeClosed(t, closed, func(ctx context.Context) error { _, err := dialProxy(ctx, c); return err })
+	})
 }
 
 // A direct candidate whose hub takes the connection and never answers the TLS hello is closed the same way (#11028):
@@ -478,30 +490,11 @@ func TestProxyStallingInsideTheTunnelIsClosed(t *testing.T) {
 // transport dials under a context a given-up request does not end.
 func TestDirectStalledHandshakeIsClosed(t *testing.T) {
 	testkit.Slow(t, "waits out the 8 s dialTimeout")
-	t.Parallel()
-	hub, closed := silentHub(t)
-	c := &Config{Machine: "laptop", FP: "any", Token: "jd_x", Endpoints: []Endpoint{{URL: "https://" + hub, Kind: "lan"}}}
-	requireStalledHandshakeClosed(t, closed, func(ctx context.Context) error { _, err := dialVia(ctx, c, c.Endpoints, nil); return err })
-}
-
-// silentHub takes one connection and reads it without ever answering: a hub, or whatever a tunnel reaches, whose TLS
-// never starts. closed is closed once the other side closes the connection.
-func silentHub(t *testing.T) (string, <-chan struct{}) {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	requireNoError(t, err)
-	t.Cleanup(func() { l.Close() })
-	closed := make(chan struct{})
-	go func() {
-		c, err := l.Accept()
-		if err != nil {
-			return
-		}
-		_, _ = io.Copy(io.Discard, c) // reads the ClientHello, answers nothing, until the other side closes
-		close(closed)
-		c.Close()
-	}()
-	return l.Addr().String(), closed
+	synctest.Test(t, func(t *testing.T) {
+		closed := newMemoryNetwork(t).silentHub(memoryHub)
+		c := &Config{Machine: "laptop", FP: "any", Token: "jd_x", Endpoints: []Endpoint{{URL: "https://" + memoryHub, Kind: "lan"}}}
+		requireStalledHandshakeClosed(t, closed, func(ctx context.Context) error { _, err := dialVia(ctx, c, c.Endpoints, nil); return err })
+	})
 }
 
 // requireStalledHandshakeClosed gives try a second, which a silent hub uses up, and then wants the stalled connection

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/netshape"
@@ -260,20 +261,22 @@ func TestResumeKeepsCallsAndEventsExactlyOnce(t *testing.T) {
 
 // A second cut while the first resume is writing again what was lost: the next resume takes it from where that one got.
 func TestResumeAgainDuringAResume(t *testing.T) {
-	const events = 2000
-	var received eventSequence
-	l := newResumeLink(t, netshape.Config{Rate: 4_000_000, Delay: 20 * time.Millisecond, Queue: 256 << 10}, 10*time.Second, true, true, func(h, n *Peer) {
-		h.OnEvent = received.record(0, nil)
+	synctest.Test(t, func(t *testing.T) {
+		const events = 2000
+		var received eventSequence
+		l := newResumeLink(t, netshape.Config{Rate: 4_000_000, Delay: 20 * time.Millisecond, Queue: 256 << 10}, 10*time.Second, true, true, func(h, n *Peer) {
+			h.OnEvent = received.record(0, nil)
+		})
+		go sendEvents(l.n, "bulk.event", events, func(int) string { return strings.Repeat("y", 4000) })
+		eventually(t, func() bool { return received.count() > 200 })
+		l.cutAndWait()
+		requireOK(t, l.resume())
+		l.cut() // at once: what the first resume wrote again is on its way, partly
+		l.waitLost()
+		requireOK(t, l.resume())
+		eventually(t, func() bool { return received.count() >= events })
+		received.verify(t, 1, events)
 	})
-	go sendEvents(l.n, "bulk.event", events, func(int) string { return strings.Repeat("y", 4000) })
-	eventually(t, func() bool { return received.count() > 200 })
-	l.cutAndWait()
-	requireOK(t, l.resume())
-	l.cut() // at once: what the first resume wrote again is on its way, partly
-	l.waitLost()
-	requireOK(t, l.resume())
-	eventually(t, func() bool { return received.count() >= events })
-	received.verify(t, 1, events)
 }
 
 // Not resumed within the window: the peer closes as a connection always did, its calls dropped.
@@ -419,24 +422,26 @@ func TestStaleHeartbeatCannotLoseResumedTransport(t *testing.T) {
 }
 
 func TestResumeLosesASilentTransport(t *testing.T) {
-	resumeTimings(t, 300*time.Millisecond, 20*time.Millisecond, allAckDelay)
-	l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, nil)
-	<-time.After(3 * resumeStale) // quiet: nothing waits to be acknowledged
-	require(t, !l.h.Lost() && !l.n.Lost(), "a quiet transport was lost")
-	l.silence()
-	call := make(chan error, 1)
-	go func() {
-		ctx := testTimeout(t, 10*time.Second)
-		call <- l.h.Call(ctx, "echo", nil, nil)
-	}()
-	receiveWithin(t, l.hLost, 5*time.Second, "the silent transport was never lost")
-	l.mu.Lock()
-	oldA, oldB := l.a, l.b
-	l.mu.Unlock()
-	oldA.Close() // as the manager does when told
-	requireOK(t, l.resume())
-	oldB.Close() // as the resident node does once a resume took its connection over
-	requireOK(t, <-call)
+	synctest.Test(t, func(t *testing.T) {
+		resumeTimings(t, 300*time.Millisecond, 20*time.Millisecond, allAckDelay)
+		l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, nil)
+		<-time.After(3 * resumeStale) // quiet: nothing waits to be acknowledged
+		require(t, !l.h.Lost() && !l.n.Lost(), "a quiet transport was lost")
+		l.silence()
+		call := make(chan error, 1)
+		go func() {
+			ctx := testTimeout(t, 10*time.Second)
+			call <- l.h.Call(ctx, "echo", nil, nil)
+		}()
+		receiveWithin(t, l.hLost, 5*time.Second, "the silent transport was never lost")
+		l.mu.Lock()
+		oldA, oldB := l.a, l.b
+		l.mu.Unlock()
+		oldA.Close() // as the manager does when told
+		requireOK(t, l.resume())
+		oldB.Close() // as the resident node does once a resume took its connection over
+		requireOK(t, <-call)
+	})
 }
 
 func TestResumeDropsFramesReadTwice(t *testing.T) {
@@ -506,11 +511,13 @@ func TestResumeWritesAgainFromWhatWasRead(t *testing.T) {
 }
 
 func TestResumeKeptGoesOnceRead(t *testing.T) {
-	l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, nil)
-	for i := range 50 {
-		requireOK(t, l.n.Notify("ev", map[string]int{"i": i}))
-	}
-	eventually(t, func() bool { return l.n.LaneStats().Kept == 0 })
+	synctest.Test(t, func(t *testing.T) {
+		l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, nil)
+		for i := range 50 {
+			requireOK(t, l.n.Notify("ev", map[string]int{"i": i}))
+		}
+		eventually(t, func() bool { return l.n.LaneStats().Kept == 0 })
+	})
 }
 
 func TestResumeWhileTheReaderIsBusy(t *testing.T) {
@@ -573,30 +580,32 @@ type failingWriter struct{}
 func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("the new transport failed") }
 
 func TestResumeBusyReaderIsNotSilence(t *testing.T) {
-	resumeTimings(t, 200*time.Millisecond, 20*time.Millisecond, 20*time.Millisecond)
-	hold, busy, asked := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, func(h, n *Peer) {
-		h.OnEvent = func(string, json.RawMessage) {
-			close(busy)
-			<-hold
+	synctest.Test(t, func(t *testing.T) {
+		resumeTimings(t, 200*time.Millisecond, 20*time.Millisecond, 20*time.Millisecond)
+		hold, busy, asked := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, func(h, n *Peer) {
+			h.OnEvent = func(string, json.RawMessage) {
+				close(busy)
+				<-hold
+			}
+			n.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
+				close(asked)
+				<-hold
+				return map[string]any{}, nil
+			}
+		})
+		requireOK(t, l.n.Notify("ev", map[string]int{"i": 1}))
+		<-busy                                                                                  // the hub's read loop is held from here on
+		call := async(func() error { return l.h.Call(context.Background(), "echo", nil, nil) }) // kept until an acknowledgement is read
+		<-asked
+		<-time.After(5 * resumeStale)
+		require(t, !l.h.lw.oldestKept().IsZero(), "the call was acknowledged: the hub's read loop was not busy")
+		if l.h.Lost() || l.n.Lost() {
+			t.Fatalf("a transport lost while its read loop was busy with a line: hub %t, node %t", l.h.Lost(), l.n.Lost())
 		}
-		n.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
-			close(asked)
-			<-hold
-			return map[string]any{}, nil
-		}
+		close(hold)
+		requireOK(t, <-call)
 	})
-	requireOK(t, l.n.Notify("ev", map[string]int{"i": 1}))
-	<-busy                                                                                  // the hub's read loop is held from here on
-	call := async(func() error { return l.h.Call(context.Background(), "echo", nil, nil) }) // kept until an acknowledgement is read
-	<-asked
-	<-time.After(5 * resumeStale)
-	require(t, !l.h.lw.oldestKept().IsZero(), "the call was acknowledged: the hub's read loop was not busy")
-	if l.h.Lost() || l.n.Lost() {
-		t.Fatalf("a transport lost while its read loop was busy with a line: hub %t, node %t", l.h.Lost(), l.n.Lost())
-	}
-	close(hold)
-	requireOK(t, <-call)
 }
 
 func TestResumeHeldReaderLearnsAtOnce(t *testing.T) {
@@ -621,28 +630,30 @@ func TestResumeHeldReaderLearnsAtOnce(t *testing.T) {
 }
 
 func TestResumeSlowReadLoopIsNotSilence(t *testing.T) {
-	resumeTimings(t, 1500*time.Millisecond, 20*time.Millisecond, allAckDelay)
-	const events = 10
-	var handled atomic.Int32
-	l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, func(h, n *Peer) {
-		h.OnEvent = func(string, json.RawMessage) {
-			time.Sleep(400 * time.Millisecond) // sleep-ok: a handler holding the read loop, well under resumeStale
-			handled.Add(1)
+	synctest.Test(t, func(t *testing.T) {
+		resumeTimings(t, 1500*time.Millisecond, 20*time.Millisecond, allAckDelay)
+		const events = 10
+		var handled atomic.Int32
+		l := newResumeLink(t, netshape.Config{}, 5*time.Second, true, true, func(h, n *Peer) {
+			h.OnEvent = func(string, json.RawMessage) {
+				time.Sleep(400 * time.Millisecond) // sleep-ok: a handler holding the read loop, well under resumeStale
+				handled.Add(1)
+			}
+		})
+		for i := range events {
+			requireOK(t, l.n.Notify("ev", map[string]int{"i": i}))
 		}
+		deadline := time.Now().Add(10 * time.Second)
+		for handled.Load() < events && time.Now().Before(deadline) {
+			select {
+			case err := <-l.nLost:
+				t.Fatalf("lost after %d of %d slow lines (%v): %v", handled.Load(), events, events*400*time.Millisecond, err)
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		require(t, handled.Load() >= events, "the lines were not all handled")
+		require(t, !l.n.Lost() && !l.h.Lost(), "a side took the transport for silent")
 	})
-	for i := range events {
-		requireOK(t, l.n.Notify("ev", map[string]int{"i": i}))
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for handled.Load() < events && time.Now().Before(deadline) {
-		select {
-		case err := <-l.nLost:
-			t.Fatalf("lost after %d of %d slow lines (%v): %v", handled.Load(), events, events*400*time.Millisecond, err)
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
-	require(t, handled.Load() >= events, "the lines were not all handled")
-	require(t, !l.n.Lost() && !l.h.Lost(), "a side took the transport for silent")
 }
 
 type failAfterWriteConn struct {

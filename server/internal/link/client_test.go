@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -109,35 +110,37 @@ func TestBackoffStaysWithinItsBounds(t *testing.T) {
 }
 
 func TestRaceStartsInTurnAndKeepsTheFirstThatWorks(t *testing.T) {
-	eps := []Endpoint{{URL: "https://a", Kind: "lan"}, {URL: "https://b", Kind: "ipv6"}, {URL: "https://c", Kind: "name"}}
-	start := time.Now()
-	got, ep, err := race(context.Background(), eps, func(ctx context.Context, ep Endpoint) (string, error) {
-		if ep.URL == "https://a" { // the LAN address of a network this laptop is not on: hangs
-			<-ctx.Done()
-			return "", ctx.Err()
+	synctest.Test(t, func(t *testing.T) {
+		eps := []Endpoint{{URL: "https://a", Kind: "lan"}, {URL: "https://b", Kind: "ipv6"}, {URL: "https://c", Kind: "name"}}
+		start := time.Now()
+		got, ep, err := race(context.Background(), eps, func(ctx context.Context, ep Endpoint) (string, error) {
+			if ep.URL == "https://a" { // the LAN address of a network this laptop is not on: hangs
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			return ep.URL, nil
+		}, func(string) {})
+		requireThat(t, err == nil && got == "https://b" && ep.URL == "https://b", "%v %s %+v", err, got, ep)
+		took := time.Since(start)
+		requireThat(t, took == stagger, "took %s: b starts one stagger after a, and a hanging does not hold it up", took)
+		// The LAN answers last but answers: the winner is kept, the latecomer closed.
+		var dropped atomic.Int32
+		got, _, _ = race(context.Background(), eps[:2], func(ctx context.Context, ep Endpoint) (string, error) {
+			if ep.URL == "https://a" {
+				time.Sleep(stagger + 100*time.Millisecond)
+			}
+			return ep.URL, nil
+		}, func(string) { dropped.Add(1) })
+		requireThat(t, got == "https://b", "winner %s", got)
+		eventually(t, func() bool { return dropped.Load() == 1 })
+		_, _, err = race(context.Background(), eps[:2], func(ctx context.Context, ep Endpoint) (string, error) {
+			return "", &httpError{status: http.StatusUnauthorized}
+		}, func(string) {})
+		var he *httpError
+		if !errors.As(err, &he) || he.status != http.StatusUnauthorized || !strings.Contains(summary(err), "\u5185\u7f51 a\uff1aPersona \u670d\u52a1\u5668\u56de\u4e86 HTTP 401") {
+			t.Fatalf("joined error %v / %q", err, summary(err))
 		}
-		return ep.URL, nil
-	}, func(string) {})
-	requireThat(t, err == nil && got == "https://b" && ep.URL == "https://b", "%v %s %+v", err, got, ep)
-	took := time.Since(start)
-	requireThat(t, took >= stagger && took <= stagger+200*time.Millisecond, "took %s: b starts one stagger after a, and a hanging does not hold it up", took)
-	// The LAN answers last but answers: the winner is kept, the latecomer closed.
-	var dropped atomic.Int32
-	got, _, _ = race(context.Background(), eps[:2], func(ctx context.Context, ep Endpoint) (string, error) {
-		if ep.URL == "https://a" {
-			time.Sleep(stagger + 100*time.Millisecond)
-		}
-		return ep.URL, nil
-	}, func(string) { dropped.Add(1) })
-	requireThat(t, got == "https://b", "winner %s", got)
-	eventually(t, func() bool { return dropped.Load() == 1 })
-	_, _, err = race(context.Background(), eps[:2], func(ctx context.Context, ep Endpoint) (string, error) {
-		return "", &httpError{status: http.StatusUnauthorized}
-	}, func(string) {})
-	var he *httpError
-	if !errors.As(err, &he) || he.status != http.StatusUnauthorized || !strings.Contains(summary(err), "内网 a：Persona 服务器回了 HTTP 401") {
-		t.Fatalf("joined error %v / %q", err, summary(err))
-	}
+	})
 }
 
 func eventually(t *testing.T, ok func() bool) {
@@ -171,8 +174,21 @@ func fakeHub(t *testing.T, serve func(*websocket.Conn)) (*httptest.Server, *atom
 
 // fakeHubHello is fakeHub whose serve gets the hello too.
 func fakeHubHello(t *testing.T, serve func(*websocket.Conn, Message)) (*httptest.Server, *atomic.Int32) {
+	handler, n := fakeHubHandler(serve)
+	srv := httptest.NewTLSServer(handler)
+	t.Cleanup(srv.Close)
+	return srv, n
+}
+
+// memoryFakeHub is fakeHub on a memoryNetwork, for a test in a synctest bubble.
+func memoryFakeHub(t *testing.T, serve func(*websocket.Conn)) (*httptest.Server, *atomic.Int32) {
+	handler, n := fakeHubHandler(func(c *websocket.Conn, _ Message) { serve(c) })
+	return memoryServer(t, handler), n
+}
+
+func fakeHubHandler(serve func(*websocket.Conn, Message)) (http.Handler, *atomic.Int32) {
 	var n atomic.Int32
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != Path || r.Header.Get("Authorization") != "Bearer jd_x" {
 			http.Error(w, "no", http.StatusUnauthorized)
 			return
@@ -188,9 +204,7 @@ func fakeHubHello(t *testing.T, serve func(*websocket.Conn, Message)) (*httptest
 		}
 		n.Add(1)
 		serve(c, hello)
-	}))
-	t.Cleanup(srv.Close)
-	return srv, &n
+	}), &n
 }
 
 func runAgainst(t *testing.T, srv *httptest.Server, token string, o Options) chan Status {
@@ -222,11 +236,13 @@ func waitFor(t *testing.T, ch chan Status, ok func(Status) bool) Status {
 }
 
 func TestLinkNoticesAHubThatStoppedAnswering(t *testing.T) {
-	srv, _ := fakeHub(t, func(c *websocket.Conn) { time.Sleep(time.Minute) }) // never reads again: no pongs
-	ch := runAgainst(t, srv, "jd_x", Options{PingEvery: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond})
-	waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Kind == "lan" && s.Address == srv.URL })
-	s := waitFor(t, ch, inState("waiting"))
-	requireThat(t, strings.Contains(s.Error, "心跳") && s.Retry != nil, "status %+v", s)
+	synctest.Test(t, func(t *testing.T) {
+		srv, _ := memoryFakeHub(t, func(*websocket.Conn) { <-t.Context().Done() }) // never reads again: no pongs
+		ch := runAgainst(t, srv, "jd_x", Options{PingEvery: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond})
+		waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Kind == "lan" && s.Address == srv.URL })
+		s := waitFor(t, ch, inState("waiting"))
+		requireThat(t, strings.Contains(s.Error, "\u5fc3\u8df3") && s.Retry != nil, "status %+v", s)
+	})
 }
 
 // A heartbeat a hub sets is brought into range; half of one, or nonsense, is none (the caller keeps its own).
@@ -265,35 +281,39 @@ func TestPingTimesKeepsAHubsHeartbeatInRange(t *testing.T) {
 // The hub's heartbeat (endpoints) replaces this side's on the link, either way, without reconnecting.
 func TestLinkFollowsTheHubsHeartbeat(t *testing.T) {
 	t.Run("shorter", func(t *testing.T) {
-		srv, _ := fakeHub(t, func(c *websocket.Conn) {
-			_ = c.Write(context.Background(), websocket.MessageText, []byte(`{"type":"endpoints","ping_ms":50,"ping_timeout_ms":50}`))
-			time.Sleep(time.Minute) // never reads again: no pongs
+		synctest.Test(t, func(t *testing.T) {
+			srv, _ := memoryFakeHub(t, func(c *websocket.Conn) {
+				_ = c.Write(context.Background(), websocket.MessageText, []byte(`{"type":"endpoints","ping_ms":50,"ping_timeout_ms":50}`))
+				<-t.Context().Done() // never reads again: no pongs
+			})
+			ch := runAgainst(t, srv, "jd_x", Options{}) // 10 s and 5 s: the link would stay 15 s
+			waitFor(t, ch, inState("connected"))
+			start := time.Now()
+			s := waitFor(t, ch, inState("waiting"))
+			if !strings.Contains(s.Error, "\u5fc3\u8df3") || time.Since(start) > 5*time.Second {
+				t.Fatalf("after %s: %+v", time.Since(start), s)
+			}
 		})
-		ch := runAgainst(t, srv, "jd_x", Options{}) // 10 s and 5 s: the link would stay 15 s
-		waitFor(t, ch, inState("connected"))
-		start := time.Now()
-		s := waitFor(t, ch, inState("waiting"))
-		if !strings.Contains(s.Error, "心跳") || time.Since(start) > 5*time.Second {
-			t.Fatalf("after %s: %+v", time.Since(start), s)
-		}
 	})
 	t.Run("longer", func(t *testing.T) {
-		srv, _ := fakeHub(t, func(c *websocket.Conn) {
-			_ = c.Write(context.Background(), websocket.MessageText, []byte(`{"type":"endpoints","ping_ms":60000,"ping_timeout_ms":60000}`))
-			time.Sleep(time.Minute) // no pongs: a slow link's, as far as this side can tell
-		})
-		// Options' first ping would be due after a second and give up 50 ms later; the hub's is a minute away.
-		ch := runAgainst(t, srv, "jd_x", Options{PingEvery: time.Second, PingTimeout: 50 * time.Millisecond})
-		waitFor(t, ch, inState("connected"))
-		hold := time.After(2500 * time.Millisecond)
-		for {
-			select {
-			case s := <-ch:
-				requireThat(t, s.State == "connected", "dropped despite the hub's longer heartbeat: %+v", s)
-			case <-hold:
-				return
+		synctest.Test(t, func(t *testing.T) {
+			srv, _ := memoryFakeHub(t, func(c *websocket.Conn) {
+				_ = c.Write(context.Background(), websocket.MessageText, []byte(`{"type":"endpoints","ping_ms":60000,"ping_timeout_ms":60000}`))
+				<-t.Context().Done() // no pongs: a slow link's, as far as this side can tell
+			})
+			// Options' first ping would be due after a second and give up 50 ms later; the hub's is a minute away.
+			ch := runAgainst(t, srv, "jd_x", Options{PingEvery: time.Second, PingTimeout: 50 * time.Millisecond})
+			waitFor(t, ch, inState("connected"))
+			hold := time.After(2500 * time.Millisecond)
+			for {
+				select {
+				case s := <-ch:
+					requireThat(t, s.State == "connected", "dropped despite the hub's longer heartbeat: %+v", s)
+				case <-hold:
+					return
+				}
 			}
-		}
+		})
 	})
 }
 
@@ -319,31 +339,32 @@ func TestRefusedLinkRetriesWhenLinkJSONChangedMeanwhile(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			path := newConfigPath(t)
-			var mu sync.Mutex
-			var tokens []string
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			synctest.Test(t, func(t *testing.T) {
+				path := newConfigPath(t)
+				var mu sync.Mutex
+				var tokens []string
+				srv := memoryServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					mu.Lock()
+					tokens = append(tokens, r.Header.Get("Authorization"))
+					first := len(tokens) == 1
+					mu.Unlock()
+					if !first {
+						http.Error(w, "no", http.StatusUnauthorized)
+						return
+					}
+					// Paired again while this attempt is under way: the old credential is the one refused.
+					if err := Update(path, func(c *Config) error { c.Token = "jd_new"; return nil }); err != nil {
+						t.Error(err)
+					}
+					tc.refuse(w, r)
+				}))
+				ch := runAgainst(t, srv, "jd_x", Options{Path: path})
+				waitFor(t, ch, inState("refused"))
+				eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(tokens) >= 2 })
 				mu.Lock()
-				tokens = append(tokens, r.Header.Get("Authorization"))
-				first := len(tokens) == 1
-				mu.Unlock()
-				if !first {
-					http.Error(w, "no", http.StatusUnauthorized)
-					return
-				}
-				// Paired again while this attempt is under way: the old credential is the one refused.
-				if err := Update(path, func(c *Config) error { c.Token = "jd_new"; return nil }); err != nil {
-					t.Error(err)
-				}
-				tc.refuse(w, r)
-			}))
-			t.Cleanup(srv.Close)
-			ch := runAgainst(t, srv, "jd_x", Options{Path: path})
-			waitFor(t, ch, inState("refused"))
-			eventually(t, func() bool { mu.Lock(); defer mu.Unlock(); return len(tokens) >= 2 })
-			mu.Lock()
-			defer mu.Unlock()
-			requireThat(t, tokens[0] == "Bearer jd_x" && tokens[1] == "Bearer jd_new", "attempts carried %q", tokens)
+				defer mu.Unlock()
+				requireThat(t, tokens[0] == "Bearer jd_x" && tokens[1] == "Bearer jd_new", "attempts carried %q", tokens)
+			})
 		})
 	}
 }
@@ -363,19 +384,21 @@ func TestRedialConnectsAgainAtOnce(t *testing.T) {
 
 // A ping that is out (a slow link's heartbeat may wait a long time for its pong) does not hold up "Reconnect now".
 func TestRedialDoesNotWaitForAPingThatIsOut(t *testing.T) {
-	srv, n := fakeHub(t, func(c *websocket.Conn) {
-		_ = c.Write(context.Background(), websocket.MessageText, []byte(`{"type":"endpoints","ping_ms":50,"ping_timeout_ms":60000}`))
-		time.Sleep(time.Minute) // never reads: the ping stays out
+	synctest.Test(t, func(t *testing.T) {
+		srv, n := memoryFakeHub(t, func(c *websocket.Conn) {
+			_ = c.Write(context.Background(), websocket.MessageText, []byte(`{"type":"endpoints","ping_ms":50,"ping_timeout_ms":60000}`))
+			<-t.Context().Done() // never reads: the ping stays out
+		})
+		redial := make(chan struct{}, 1)
+		ch := runAgainst(t, srv, "jd_x", Options{Redial: redial})
+		waitFor(t, ch, inState("connected"))
+		time.Sleep(300 * time.Millisecond) // the hub's first ping went 50 ms after its endpoints
+		asked := time.Now()
+		redial <- struct{}{}
+		eventually(t, func() bool { return n.Load() == 2 })
+		took := time.Since(asked)
+		requireThat(t, took <= 2*time.Second, "connected again %s after asking", took)
 	})
-	redial := make(chan struct{}, 1)
-	ch := runAgainst(t, srv, "jd_x", Options{Redial: redial})
-	waitFor(t, ch, inState("connected"))
-	time.Sleep(300 * time.Millisecond) // the hub's first ping went 50 ms after its endpoints
-	asked := time.Now()
-	redial <- struct{}{}
-	eventually(t, func() bool { return n.Load() == 2 })
-	took := time.Since(asked)
-	requireThat(t, took <= 2*time.Second, "connected again %s after asking", took)
 }
 
 func sendJSON(t *testing.T, c *websocket.Conn, raw string) {
@@ -389,73 +412,74 @@ func sendJSON(t *testing.T, c *websocket.Conn, raw string) {
 // as Reconnect now ends it and comes back with the new credential. An endpoints message, which rewrites link.json with
 // the same pairing, leaves the link alone.
 func TestLinkFollowsANewPairingWhileConnected(t *testing.T) {
-	type linkSeen struct {
-		auth  string
-		ended chan struct{}
-	}
-	links := make(chan linkSeen, 8)
-	var srv *httptest.Server
-	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		if r.URL.Path != Path || (auth != "Bearer jd_x" && auth != "Bearer jd_new") {
-			http.Error(w, "no", http.StatusUnauthorized)
-			return
+	synctest.Test(t, func(t *testing.T) {
+		type linkSeen struct {
+			auth  string
+			ended chan struct{}
 		}
-		c, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer c.CloseNow()
-		if _, _, err := c.Read(r.Context()); err != nil { // the hello
-			return
-		}
-		seen := linkSeen{auth, make(chan struct{})}
-		links <- seen
-		sendJSON(t, c, `{"type":"endpoints","endpoints":[{"url":"`+srv.URL+`","kind":"lan"}],"hub_name":"home"}`)
-		for {
-			if _, _, err := c.Read(context.Background()); err != nil {
-				close(seen.ended)
+		links := make(chan linkSeen, 8)
+		var srv *httptest.Server
+		srv = memoryServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			auth := r.Header.Get("Authorization")
+			if r.URL.Path != Path || (auth != "Bearer jd_x" && auth != "Bearer jd_new") {
+				http.Error(w, "no", http.StatusUnauthorized)
 				return
 			}
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer c.CloseNow()
+			if _, _, err := c.Read(r.Context()); err != nil { // the hello
+				return
+			}
+			seen := linkSeen{auth, make(chan struct{})}
+			links <- seen
+			sendJSON(t, c, `{"type":"endpoints","endpoints":[{"url":"`+srv.URL+`","kind":"lan"}],"hub_name":"home"}`)
+			for {
+				if _, _, err := c.Read(context.Background()); err != nil {
+					close(seen.ended)
+					return
+				}
+			}
+		}))
+		path := newConfigPath(t)
+		ch := runAgainst(t, srv, "jd_x", Options{Path: path})
+		next := func(within time.Duration) linkSeen {
+			t.Helper()
+			select {
+			case l := <-links:
+				return l
+			case <-time.After(within):
+				t.Fatalf("no new link within %s", within)
+				return linkSeen{}
+			}
 		}
-	}))
-	t.Cleanup(srv.Close)
-	path := newConfigPath(t)
-	ch := runAgainst(t, srv, "jd_x", Options{Path: path})
-	next := func(within time.Duration) linkSeen {
-		t.Helper()
+		first := next(10 * time.Second)
+		requireEqual(t, first.auth, "Bearer jd_x")
+		waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "home" })
+		if c, err := Read(path); err != nil || c.HubName != "home" {
+			t.Fatalf("link.json %+v %v", c, err)
+		}
+		// link.json was rewritten with the same pairing: looking at it (every pairCheck) must not end the link.
 		select {
 		case l := <-links:
-			return l
-		case <-time.After(within):
-			t.Fatalf("no new link within %s", within)
-			return linkSeen{}
+			t.Fatalf("reconnected (%q) after an endpoints message", l.auth)
+		case <-time.After(pairCheck + time.Second):
 		}
-	}
-	first := next(10 * time.Second)
-	requireEqual(t, first.auth, "Bearer jd_x")
-	waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "home" })
-	if c, err := Read(path); err != nil || c.HubName != "home" {
-		t.Fatalf("link.json %+v %v", c, err)
-	}
-	// link.json was rewritten with the same pairing: looking at it (every pairCheck) must not end the link.
-	select {
-	case l := <-links:
-		t.Fatalf("reconnected (%q) after an endpoints message", l.auth)
-	case <-time.After(pairCheck + time.Second):
-	}
-	paired := time.Now()
-	requireNoError(t, Update(path, func(c *Config) error { c.Token = "jd_new"; return nil }))
-	second := next(5 * time.Second)
-	requireEqual(t, second.auth, "Bearer jd_new")
-	took := time.Since(paired)
-	requireThat(t, took <= pairCheck+2*time.Second, "moved to the new pairing %s after it was written", took)
-	select { // the hub sees it end as it does after Reconnect now
-	case <-first.ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the old link is still up")
-	}
-	waitFor(t, ch, inState("connected"))
+		paired := time.Now()
+		requireNoError(t, Update(path, func(c *Config) error { c.Token = "jd_new"; return nil }))
+		second := next(5 * time.Second)
+		requireEqual(t, second.auth, "Bearer jd_new")
+		took := time.Since(paired)
+		requireThat(t, took <= pairCheck+2*time.Second, "moved to the new pairing %s after it was written", took)
+		select { // the hub sees it end as it does after Reconnect now
+		case <-first.ended:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the old link is still up")
+		}
+		waitFor(t, ch, inState("connected"))
+	})
 }
 
 func TestLinkKeepsWhatTheHubSaysItIs(t *testing.T) {
@@ -683,42 +707,43 @@ func TestReporterDeliversInOrder(t *testing.T) {
 // status says the node is offline with "context canceled".
 func TestLinkDroppedWhileOpeningAStreamLeavesTheNodeAlone(t *testing.T) {
 	node := newFakeNode(t)
-	asked := make(chan struct{}, 1)
-	var links atomic.Int32
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer jd_x" {
-			http.Error(w, "no", http.StatusUnauthorized)
-			return
-		}
-		if r.URL.Path == StreamPath { // never answers: the link drops while the stream waits
-			asked <- struct{}{}
-			<-r.Context().Done()
-			return
-		}
-		c, err := websocket.Accept(w, r, nil)
-		if err != nil {
-			return
-		}
-		defer c.CloseNow()
-		if _, _, err := c.Read(r.Context()); err != nil { // hello
-			return
-		}
-		if links.Add(1) == 1 {
-			sendJSON(t, c, `{"type":"open","id":"s1"}`)
-			<-asked
-			return // drops the link
-		}
-		drainTestLink(context.Background(), c)
-	}))
-	t.Cleanup(srv.Close)
-	ch := runAgainst(t, srv, "jd_x", Options{Target: node.path})
-	connected := 0
-	waitFor(t, ch, func(s Status) bool {
-		checkThat(t, s.Node != "offline" && s.NodeError == "", "status %+v", s)
-		if s.State == "connected" {
-			connected++
-		}
-		return connected == 2 // linked again: the first link's stream was long called off
+	synctest.Test(t, func(t *testing.T) {
+		asked := make(chan struct{}, 1)
+		var links atomic.Int32
+		srv := memoryServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer jd_x" {
+				http.Error(w, "no", http.StatusUnauthorized)
+				return
+			}
+			if r.URL.Path == StreamPath { // never answers: the link drops while the stream waits
+				asked <- struct{}{}
+				<-r.Context().Done()
+				return
+			}
+			c, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer c.CloseNow()
+			if _, _, err := c.Read(r.Context()); err != nil { // hello
+				return
+			}
+			if links.Add(1) == 1 {
+				sendJSON(t, c, `{"type":"open","id":"s1"}`)
+				<-asked
+				return // drops the link
+			}
+			drainTestLink(context.Background(), c)
+		}))
+		ch := runAgainst(t, srv, "jd_x", Options{Target: node.path})
+		connected := 0
+		waitFor(t, ch, func(s Status) bool {
+			checkThat(t, s.Node != "offline" && s.NodeError == "", "status %+v", s)
+			if s.State == "connected" {
+				connected++
+			}
+			return connected == 2 // linked again: the first link's stream was long called off
+		})
 	})
 }
 
@@ -759,12 +784,13 @@ type hubLink struct {
 }
 
 // pairingHub takes links with jd_x or jd_new from any computer and hands each to the test on links after sending it
-// greet's message (none when greet is nil); dialing, when set, runs before the n-th link is accepted.
+// greet's message (none when greet is nil); dialing, when set, runs before the n-th link is accepted. It serves on a
+// memoryNetwork: call it in a synctest bubble.
 func pairingHub(t *testing.T, greet func(srv *httptest.Server) string, dialing func(n int)) (*httptest.Server, chan hubLink) {
 	links := make(chan hubLink, 8)
 	var n atomic.Int32
 	var srv *httptest.Server
-	srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = memoryServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		auth := r.Header.Get("Authorization")
 		if r.URL.Path != Path || (auth != "Bearer jd_x" && auth != "Bearer jd_new") {
 			http.Error(w, "no", http.StatusUnauthorized)
@@ -794,7 +820,6 @@ func pairingHub(t *testing.T, greet func(srv *httptest.Server) string, dialing f
 			}
 		}
 	}))
-	t.Cleanup(srv.Close)
 	return srv, links
 }
 
@@ -820,15 +845,17 @@ func TestLinkMovesToAPairingItFindsWhileWritingLinkJSON(t *testing.T) {
 		{"renamed", `{"type":"renamed","id":"r1","machine_name":"desk"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, links := pairingHub(t, endpointsOf, nil)
-			path := newConfigPath(t)
-			ch := runAgainst(t, srv, "jd_x", Options{Path: path, PairCheck: time.Hour})
-			first := nextLink(t, links, 10*time.Second)
-			waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "home" })
-			requireNoError(t, Update(path, func(c *Config) error { c.Token = "jd_new"; return nil }))
-			sendJSON(t, first.conn, tc.msg)
-			requireEqual(t, nextLink(t, links, pairCheck+3*time.Second).auth, "Bearer jd_new")
-			linkEnds(t, first, 5*time.Second)
+			synctest.Test(t, func(t *testing.T) {
+				srv, links := pairingHub(t, endpointsOf, nil)
+				path := newConfigPath(t)
+				ch := runAgainst(t, srv, "jd_x", Options{Path: path, PairCheck: time.Hour})
+				first := nextLink(t, links, 10*time.Second)
+				waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "home" })
+				requireNoError(t, Update(path, func(c *Config) error { c.Token = "jd_new"; return nil }))
+				sendJSON(t, first.conn, tc.msg)
+				requireEqual(t, nextLink(t, links, pairCheck+3*time.Second).auth, "Bearer jd_new")
+				linkEnds(t, first, 5*time.Second)
+			})
 		})
 	}
 }
@@ -845,48 +872,54 @@ func TestLinkFollowsANewPairingWithTheSameToken(t *testing.T) {
 		{"trust", func(c *Config) { c.Trust = TrustSystem }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, links := pairingHub(t, endpointsOf, nil)
-			path := newConfigPath(t)
-			ch := runAgainst(t, srv, "jd_x", Options{Path: path})
-			first := nextLink(t, links, 10*time.Second)
-			waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "home" })
-			requireNoError(t, Update(path, func(c *Config) error { tc.change(c); return nil }))
-			linkEnds(t, first, pairCheck+3*time.Second)
-			if tc.name == "machine" {
-				requireEqual(t, nextLink(t, links, 5*time.Second).machine, "desk")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				srv, links := pairingHub(t, endpointsOf, nil)
+				path := newConfigPath(t)
+				ch := runAgainst(t, srv, "jd_x", Options{Path: path})
+				first := nextLink(t, links, 10*time.Second)
+				waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "home" })
+				requireNoError(t, Update(path, func(c *Config) error { tc.change(c); return nil }))
+				linkEnds(t, first, pairCheck+3*time.Second)
+				if tc.name == "machine" {
+					requireEqual(t, nextLink(t, links, 5*time.Second).machine, "desk")
+				}
+			})
 		})
 	}
 }
 
 // A pairing written while the link was being dialed counts: the link's first look at link.json compares it.
 func TestLinkFollowsAPairingWrittenWhileItDialed(t *testing.T) {
-	path := newConfigPath(t)
-	srv, links := pairingHub(t, nil, func(n int) {
-		if n == 1 {
-			if err := Update(path, func(c *Config) error { c.Token = "jd_new"; return nil }); err != nil {
-				t.Error(err)
+	synctest.Test(t, func(t *testing.T) {
+		path := newConfigPath(t)
+		srv, links := pairingHub(t, nil, func(n int) {
+			if n == 1 {
+				if err := Update(path, func(c *Config) error { c.Token = "jd_new"; return nil }); err != nil {
+					t.Error(err)
+				}
 			}
-		}
+		})
+		_ = runAgainst(t, srv, "jd_x", Options{Path: path})
+		requireEqual(t, nextLink(t, links, 10*time.Second).auth, "Bearer jd_x")
+		requireEqual(t, nextLink(t, links, pairCheck+3*time.Second).auth, "Bearer jd_new")
 	})
-	_ = runAgainst(t, srv, "jd_x", Options{Path: path})
-	requireEqual(t, nextLink(t, links, 10*time.Second).auth, "Bearer jd_x")
-	requireEqual(t, nextLink(t, links, pairCheck+3*time.Second).auth, "Bearer jd_new")
 }
 
 // The link's own writes to link.json (the hub's addresses and names) are no reason to come back early: a link that
 // wrote them and was then replaced (4001) waits replaceWait, not just until the next look at link.json.
 func TestLinkThatWroteLinkJSONKeepsItsWait(t *testing.T) {
-	srv, links := pairingHub(t, endpointsOf, nil)
-	ch := runAgainst(t, srv, "jd_x", Options{})
-	first := nextLink(t, links, 10*time.Second)
-	waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "home" })
-	_ = first.conn.Close(CloseReplaced, "replaced")
-	select {
-	case l := <-links:
-		t.Fatalf("came back (%q) before replaceWait", l.auth)
-	case <-time.After(pairCheck + 2*time.Second):
-	}
+	synctest.Test(t, func(t *testing.T) {
+		srv, links := pairingHub(t, endpointsOf, nil)
+		ch := runAgainst(t, srv, "jd_x", Options{})
+		first := nextLink(t, links, 10*time.Second)
+		waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "home" })
+		_ = first.conn.Close(CloseReplaced, "replaced")
+		select {
+		case l := <-links:
+			t.Fatalf("came back (%q) before replaceWait", l.auth)
+		case <-time.After(replaceWait - time.Second):
+		}
+	})
 }
 
 func newConfigPath(t *testing.T) string { return filepath.Join(t.TempDir(), "link.json") }

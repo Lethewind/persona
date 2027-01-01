@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/netshape"
@@ -416,38 +417,40 @@ func TestLanesUpgradeWithTrafficInFlight(t *testing.T) {
 
 // Over a framed connection a short call is answered while a long answer of the bulk lane is still on its way.
 func TestLanesShortCallPassesBulk(t *testing.T) {
-	link := netshape.Config{Rate: 64 << 10, Delay: 20 * time.Millisecond} // 64 KiB a second each way
-	a, b := netshape.Pipe(link, link)
-	h, n := New("h", a), New("n", b)
-	h.EnableLanes(testControl, testBulk)
-	n.EnableLanes(testControl, testBulk)
-	big := strings.Repeat("c", 250_000)
-	n.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-		if method == "file.chunk" {
-			return map[string]string{"data": big}, nil
+	synctest.Test(t, func(t *testing.T) {
+		link := netshape.Config{Rate: 64 << 10, Delay: 20 * time.Millisecond} // 64 KiB a second each way
+		a, b := netshape.Pipe(link, link)
+		h, n := New("h", a), New("n", b)
+		h.EnableLanes(testControl, testBulk)
+		n.EnableLanes(testControl, testBulk)
+		big := strings.Repeat("c", 250_000)
+		n.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+			if method == "file.chunk" {
+				return map[string]string{"data": big}, nil
+			}
+			return map[string]bool{"ok": true}, nil
 		}
-		return map[string]bool{"ok": true}, nil
-	}
-	serveDuplex(t, h, a, n, b)
-	requireOK(t, h.UpgradeLanes(context.Background()))
-	chunk := make(chan error, 1)
-	go func() {
-		var out map[string]string
-		chunk <- h.Call(context.Background(), "file.chunk", map[string]any{}, &out)
-	}()
-	eventually(t, func() bool { return n.LaneStats().Lanes[LaneBulk].SentFrames > 0 }) // the answer is under way
-	start := time.Now()
-	ctx := testTimeout(t, 4*time.Second)
-	requireOK(t, h.Call(ctx, "ping", map[string]any{}, nil))
-	if took := time.Since(start); took > 2*time.Second {
-		t.Fatalf("ping took %s behind a bulk answer", took)
-	}
-	select {
-	case err := <-chunk:
-		t.Fatalf("the bulk answer finished first (%v): the test proves nothing", err)
-	default:
-	}
-	requireOK(t, <-chunk)
+		serveDuplex(t, h, a, n, b)
+		requireOK(t, h.UpgradeLanes(context.Background()))
+		chunk := make(chan error, 1)
+		go func() {
+			var out map[string]string
+			chunk <- h.Call(context.Background(), "file.chunk", map[string]any{}, &out)
+		}()
+		eventually(t, func() bool { return n.LaneStats().Lanes[LaneBulk].SentFrames > 0 }) // the answer is under way
+		start := time.Now()
+		ctx := testTimeout(t, 4*time.Second)
+		requireOK(t, h.Call(ctx, "ping", map[string]any{}, nil))
+		if took := time.Since(start); took > 2*time.Second {
+			t.Fatalf("ping took %s behind a bulk answer", took)
+		}
+		select {
+		case err := <-chunk:
+			t.Fatalf("the bulk answer finished first (%v): the test proves nothing", err)
+		default:
+		}
+		requireOK(t, <-chunk)
+	})
 }
 
 // LineFilter rewrites what goes out and LineWritten sees what was meant, framed or not.

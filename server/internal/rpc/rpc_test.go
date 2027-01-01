@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -571,30 +572,32 @@ func TestCloseWakesWritersWaitingBehindStuckWrite(t *testing.T) {
 }
 
 func TestCancelReachesTheHandler(t *testing.T) {
-	hub, node := pair(t)
-	node.Cancels = map[string]bool{"wait": true}
-	ended := make(chan string, 2)
-	hub.OnRequest = func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
-		select {
-		case <-ctx.Done():
-			ended <- method + " cancelled"
-		case <-time.After(300 * time.Millisecond):
-			ended <- method + " ran on"
+	synctest.Test(t, func(t *testing.T) {
+		hub, node := pair(t)
+		node.Cancels = map[string]bool{"wait": true}
+		ended := make(chan string, 2)
+		hub.OnRequest = func(ctx context.Context, method string, _ json.RawMessage) (any, error) {
+			select {
+			case <-ctx.Done():
+				ended <- method + " cancelled"
+			case <-time.After(300 * time.Millisecond):
+				ended <- method + " ran on"
+			}
+			return nil, nil
 		}
-		return nil, nil
-	}
-	for _, method := range []string{"wait", "other"} {
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		requireErrorIs(t, node.Call(ctx, method, nil, nil), context.DeadlineExceeded)
-		cancel()
-		select {
-		case got := <-ended:
-			want := map[string]string{"wait": "wait cancelled", "other": "other ran on"}[method]
-			require(t, got == want, "got %q, want %q", got, want)
-		case <-time.After(2 * time.Second):
-			t.Fatalf("%s: the handler never ended", method)
+		for _, method := range []string{"wait", "other"} {
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			requireErrorIs(t, node.Call(ctx, method, nil, nil), context.DeadlineExceeded)
+			cancel()
+			select {
+			case got := <-ended:
+				want := map[string]string{"wait": "wait cancelled", "other": "other ran on"}[method]
+				require(t, got == want, "got %q, want %q", got, want)
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s: the handler never ended", method)
+			}
 		}
-	}
+	})
 }
 
 func TestConnContextOutlivesTheRequest(t *testing.T) {

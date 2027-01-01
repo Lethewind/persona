@@ -413,6 +413,7 @@ func TestSlotAsksForTheSwitch(t *testing.T) {
 
 // An update not confirmed in time goes back to what RestoreUpdate says.
 func TestUnconfirmedUpdateGoesBack(t *testing.T) {
+	t.Parallel()
 	restored := make(chan int64, 1)
 	var attempts, restores atomic.Int32
 	var te *testEdge
@@ -576,6 +577,7 @@ func superviseUpdate(t *testing.T, wait time.Duration, restore func(int64, error
 
 // A crashed slot restarts on the other slot name.
 func TestCrashedSlotStartsAgain(t *testing.T) {
+	t.Parallel()
 	te := startEdge(t, "v1", nil)
 	before := strings.Fields(te.waitFor("v1"))[1]
 	_, _ = te.get("/crash")
@@ -716,6 +718,7 @@ func tcpPair(t *testing.T) (*net.TCPConn, *net.TCPConn) {
 
 // A failed restoration leaves the install journal in control of recovery.
 func TestUpdateRestoreFailureStopsEdge(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"activation-slot", "activation-control", "confirmation"} {
 		t.Run(mode, func(t *testing.T) {
 			failure := errors.New("fixture recovery preimage missing")

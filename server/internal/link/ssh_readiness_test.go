@@ -52,7 +52,8 @@ func TestSSHLifecycleReadinessObservesInitialHubMessages(t *testing.T) {
 // connection held immediately before its initial writes. The old readiness gate kills that connection; the corrected
 // gate recognizes that its messages are still pending and lets the normal reconnect, mode-switch and unpair checks run.
 func TestSSHReconnectInitialWriteBoundary(t *testing.T) {
-	t.Setenv(standInSSHAbortiveCloseEnv, "1")
+	ssh := newParallelSSHHarness(t)
+	ssh.setAbortiveClose()
 	var firstConn atomic.Uint64
 	secondConnected := make(chan Status, 1)
 	var secondOnce sync.Once
@@ -98,5 +99,5 @@ func TestSSHReconnectInitialWriteBoundary(t *testing.T) {
 			secondOnce.Do(func() { secondConnected <- s })
 		}
 	}
-	testSSHReconnectLifecycle(t, beforeInitialWrites, onStatus)
+	testSSHReconnectLifecycle(t, ssh, beforeInitialWrites, onStatus)
 }

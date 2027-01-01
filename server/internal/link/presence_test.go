@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -62,42 +63,44 @@ func TestPresenceBoxLatest(t *testing.T) {
 // Active mode: the latest presence goes as the link comes up, again for every line the app writes (the same one
 // included: it renews the TTL), and again on the next link.
 func TestLinkSendsPresence(t *testing.T) {
-	type sent struct {
-		link int32
-		m    Message
-	}
-	box := NewPresenceBox()
-	box.Set(Presence{Active: true, Notifies: true}, time.Now().Add(-time.Minute))
-	got := make(chan sent, 64)
-	drop := make(chan struct{})
-	srv := messageHub(t, drop, "presence", func(n int32, m Message) { got <- sent{n, m} })
-	runAgainst(t, srv, "jd_x", Options{Presence: box})
-	wait := func(what string, link int32, ok func(Message) bool) {
-		t.Helper()
-		timeout := time.After(10 * time.Second)
-		for {
-			select {
-			case s := <-got:
-				if s.link == link && ok(s.m) {
-					return
+	synctest.Test(t, func(t *testing.T) {
+		type sent struct {
+			link int32
+			m    Message
+		}
+		box := NewPresenceBox()
+		box.Set(Presence{Active: true, Notifies: true}, time.Now().Add(-time.Minute))
+		got := make(chan sent, 64)
+		drop := make(chan struct{})
+		srv := messageHub(t, drop, "presence", func(n int32, m Message) { got <- sent{n, m} })
+		runAgainst(t, srv, "jd_x", Options{Presence: box})
+		wait := func(what string, link int32, ok func(Message) bool) {
+			t.Helper()
+			timeout := time.After(10 * time.Second)
+			for {
+				select {
+				case s := <-got:
+					if s.link == link && ok(s.m) {
+						return
+					}
+				case <-timeout:
+					t.Fatalf("no presence on link %d: %s", link, what)
 				}
-			case <-timeout:
-				t.Fatalf("no presence on link %d: %s", link, what)
 			}
 		}
-	}
-	// Said a minute ago: half the TTL is left.
-	wait("as the link comes up", 1, func(m Message) bool {
-		return m.Active && m.Notifies && m.TTLMS > 0 && m.TTLMS <= PresenceTTL.Milliseconds()-time.Minute.Milliseconds()
+		// Said a minute ago: half the TTL is left.
+		wait("as the link comes up", 1, func(m Message) bool {
+			return m.Active && m.Notifies && m.TTLMS > 0 && m.TTLMS <= PresenceTTL.Milliseconds()-time.Minute.Milliseconds()
+		})
+		box.Set(Presence{Active: true, Notifies: true}, time.Now())
+		wait("the same line again, with the whole TTL", 1, func(m Message) bool {
+			return m.Active && m.TTLMS > PresenceTTL.Milliseconds()-time.Minute.Milliseconds()
+		})
+		box.Set(Presence{Notifies: true}, time.Now())
+		wait("a change", 1, func(m Message) bool { return !m.Active && m.Notifies && m.TTLMS == 0 })
+		close(drop)
+		wait("on the next link", 2, func(m Message) bool { return !m.Active && m.Notifies })
 	})
-	box.Set(Presence{Active: true, Notifies: true}, time.Now())
-	wait("the same line again, with the whole TTL", 1, func(m Message) bool {
-		return m.Active && m.TTLMS > PresenceTTL.Milliseconds()-time.Minute.Milliseconds()
-	})
-	box.Set(Presence{Notifies: true}, time.Now())
-	wait("a change", 1, func(m Message) bool { return !m.Active && m.Notifies && m.TTLMS == 0 })
-	close(drop)
-	wait("on the next link", 2, func(m Message) bool { return !m.Active && m.Notifies })
 }
 
 func TestParseRangLine(t *testing.T) {
@@ -115,49 +118,51 @@ func TestParseRangLine(t *testing.T) {
 // (Conn). A confirmation for an earlier link is not passed on, also when it reaches the queue only once the next link
 // is up (it was stuck in the pipe).
 func TestLinkSendsConfirmations(t *testing.T) {
-	type sent struct {
-		link int32
-		card string
-	}
-	confirms := NewConfirms()
-	got := make(chan sent, 16)
-	drop := make(chan struct{})
-	srv := messageHub(t, drop, "rang", func(n int32, m Message) { got <- sent{n, m.InteractionID} })
-	status := runAgainst(t, srv, "jd_x", Options{Confirms: confirms})
-	// pushUntil pushes c every 50 ms (the link's sender may not run yet) until a rang comes, and checks it.
-	pushUntil := func(what string, c Confirm, link int32) {
-		t.Helper()
-		timeout := time.After(10 * time.Second)
-		for tick := time.NewTicker(50 * time.Millisecond); ; {
-			confirms.Push(c)
-			select {
-			case s := <-got:
-				tick.Stop()
-				requireEqual(t, s, (sent{link, c.Card}))
-				return
-			case <-tick.C:
-			case <-timeout:
-				t.Fatalf("no rang: %s", what)
+	synctest.Test(t, func(t *testing.T) {
+		type sent struct {
+			link int32
+			card string
+		}
+		confirms := NewConfirms()
+		got := make(chan sent, 16)
+		drop := make(chan struct{})
+		srv := messageHub(t, drop, "rang", func(n int32, m Message) { got <- sent{n, m.InteractionID} })
+		status := runAgainst(t, srv, "jd_x", Options{Confirms: confirms})
+		// pushUntil pushes c every 50 ms (the link's sender may not run yet) until a rang comes, and checks it.
+		pushUntil := func(what string, c Confirm, link int32) {
+			t.Helper()
+			timeout := time.After(10 * time.Second)
+			for tick := time.NewTicker(50 * time.Millisecond); ; {
+				confirms.Push(c)
+				select {
+				case s := <-got:
+					tick.Stop()
+					requireEqual(t, s, (sent{link, c.Card}))
+					return
+				case <-tick.C:
+				case <-timeout:
+					t.Fatalf("no rang: %s", what)
+				}
 			}
 		}
-	}
-	first := waitFor(t, status, inState("connected"))
-	requireThat(t, first.Conn != 0, "a connected status names no link")
-	pushUntil("a card rung for on this link", Confirm{"ix-1", first.Conn}, 1)
-	close(drop)
-	second := waitFor(t, status, func(s Status) bool { return s.State == "connected" && s.Conn != first.Conn })
-	if second.Conn <= first.Conn {
-		t.Fatalf("the next link is %d after %d", second.Conn, first.Conn)
-	}
-	for drained := false; !drained; { // repeats of ix-1 the first link sent before it went
-		select {
-		case <-got:
-		default:
-			drained = true
+		first := waitFor(t, status, inState("connected"))
+		requireThat(t, first.Conn != 0, "a connected status names no link")
+		pushUntil("a card rung for on this link", Confirm{"ix-1", first.Conn}, 1)
+		close(drop)
+		second := waitFor(t, status, func(s Status) bool { return s.State == "connected" && s.Conn != first.Conn })
+		if second.Conn <= first.Conn {
+			t.Fatalf("the next link is %d after %d", second.Conn, first.Conn)
 		}
-	}
-	confirms.Push(Confirm{"ix-stale", first.Conn}) // the earlier link's, out of the pipe only now
-	pushUntil("on the next link", Confirm{"ix-2", second.Conn}, 2)
+		for drained := false; !drained; { // repeats of ix-1 the first link sent before it went
+			select {
+			case <-got:
+			default:
+				drained = true
+			}
+		}
+		confirms.Push(Confirm{"ix-stale", first.Conn}) // the earlier link's, out of the pipe only now
+		pushUntil("on the next link", Confirm{"ix-2", second.Conn}, 2)
+	})
 }
 
 // A restarted persona-link numbers its links above the earlier run's: a confirmation the app wrote for the earlier
@@ -188,6 +193,7 @@ func TestLinkNumbersOutliveARestart(t *testing.T) {
 // A run never numbers two links the same, also across a switch to passive mode and back: a confirmation still queued
 // for the earlier active mode's link does not pass for the new one's.
 func TestLinkNumbersOutliveAModeSwitch(t *testing.T) {
+	t.Parallel()
 	srv, _ := fakeHubHello(t, func(c *websocket.Conn, _ Message) { drainTestLink(context.Background(), c) })
 	path := newConfigPath(t)
 	status := runAgainst(t, srv, "jd_x", Options{Path: path})
@@ -204,7 +210,7 @@ func TestLinkNumbersOutliveAModeSwitch(t *testing.T) {
 func messageHub(t *testing.T, drop <-chan struct{}, kind string, accept func(int32, Message)) *httptest.Server {
 	t.Helper()
 	var links atomic.Int32
-	srv, _ := fakeHubHello(t, func(c *websocket.Conn, _ Message) {
+	srv, _ := memoryFakeHub(t, func(c *websocket.Conn) {
 		n := links.Add(1)
 		if n == 1 {
 			go func() {
@@ -236,39 +242,41 @@ func sampleAttention(rev string) Attention {
 // type it does not know changes nothing), and forgets it when the link goes: a list of the last link never shows on
 // the next.
 func TestLinkPutsTheSummaryInItsStatus(t *testing.T) {
-	drop := make(chan struct{})
-	hellos := make(chan Message, 4)
-	var links atomic.Int32
-	srv, _ := fakeHubHello(t, func(c *websocket.Conn, hello Message) {
-		hellos <- hello
-		if links.Add(1) == 1 { // the first link only
-			sendJSON(t, c, `{"type":"queue_depth","depth":3}`)
-			a := sampleAttention("r1")
-			b, _ := json.Marshal(Message{Type: "attention", Attention: &a})
-			sendJSON(t, c, string(b))
-			<-drop
-			return
+	synctest.Test(t, func(t *testing.T) {
+		drop := make(chan struct{})
+		hellos := make(chan Message, 4)
+		var links atomic.Int32
+		handler, _ := fakeHubHandler(func(c *websocket.Conn, hello Message) {
+			hellos <- hello
+			if links.Add(1) == 1 { // the first link only
+				sendJSON(t, c, `{"type":"queue_depth","depth":3}`)
+				a := sampleAttention("r1")
+				b, _ := json.Marshal(Message{Type: "attention", Attention: &a})
+				sendJSON(t, c, string(b))
+				<-drop
+				return
+			}
+			drainTestLink(context.Background(), c)
+		})
+		ch := runAgainst(t, memoryServer(t, handler), "jd_x", Options{})
+		s := waitFor(t, ch, func(s Status) bool { return s.Attention != nil })
+		if s.State != "connected" || s.Attention.Rev != "r1" || s.Attention.NeedsYou != 1 || len(s.Attention.Items) != 1 ||
+			s.Attention.Items[0] != sampleAttention("r1").Items[0] || s.Attention.WebURL != "https://hub.example.com/persona" {
+			t.Fatalf("status %+v", s)
 		}
-		drainTestLink(context.Background(), c)
+		if hello := <-hellos; !slices.Contains(hello.Features, FeatureAttention) {
+			t.Fatalf("hello %+v does not ask for the summary", hello)
+		}
+		close(drop)
+		s = waitFor(t, ch, inState("waiting"))
+		if s.Attention != nil {
+			t.Fatalf("the summary outlived its link: %+v", s.Attention)
+		}
+		s = waitFor(t, ch, inState("connected")) // the next link
+		if s.Attention != nil {
+			t.Fatalf("a new link starts with the last one's summary: %+v", s.Attention)
+		}
 	})
-	ch := runAgainst(t, srv, "jd_x", Options{})
-	s := waitFor(t, ch, func(s Status) bool { return s.Attention != nil })
-	if s.State != "connected" || s.Attention.Rev != "r1" || s.Attention.NeedsYou != 1 || len(s.Attention.Items) != 1 ||
-		s.Attention.Items[0] != sampleAttention("r1").Items[0] || s.Attention.WebURL != "https://hub.example.com/persona" {
-		t.Fatalf("status %+v", s)
-	}
-	if hello := <-hellos; !slices.Contains(hello.Features, FeatureAttention) {
-		t.Fatalf("hello %+v does not ask for the summary", hello)
-	}
-	close(drop)
-	s = waitFor(t, ch, inState("waiting"))
-	if s.Attention != nil {
-		t.Fatalf("the summary outlived its link: %+v", s.Attention)
-	}
-	s = waitFor(t, ch, inState("connected")) // the next link
-	if s.Attention != nil {
-		t.Fatalf("a new link starts with the last one's summary: %+v", s.Attention)
-	}
 }
 
 // postRaw posts body to the attention endpoint with token, as it is, and returns the status.

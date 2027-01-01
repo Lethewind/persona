@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -17,7 +18,7 @@ import (
 func flushThenHang(t *testing.T, events string) (srv *httptest.Server, stop func()) {
 	t.Helper()
 	release := make(chan struct{})
-	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv = httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, events)
@@ -72,46 +73,48 @@ func TestChatStreamDeadlineKeepsPartialUsageAndResultHook(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv, stop := flushThenHang(t, tc.events)
-			defer stop()
+			synctest.Test(t, func(t *testing.T) {
+				srv, stop := flushThenHang(t, tc.events)
+				defer stop()
 
-			var hookReply Reply
-			var hookErr error
-			hookCalls := 0
-			c := New(Config{API: tc.api, BaseURL: srv.URL, APIKey: "k", Model: "asked-model"}).
-				WithResult(func(r Reply, e error) { hookCalls++; hookReply, hookErr = r, e })
+				var hookReply Reply
+				var hookErr error
+				hookCalls := 0
+				c := NewWith(Config{API: tc.api, BaseURL: "http://model.example.com", APIKey: "k", Model: "asked-model"}, srv.Client().Transport).
+					WithResult(func(r Reply, e error) { hookCalls++; hookReply, hookErr = r, e })
 
-			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-			defer cancel()
-			reply, err := c.Chat(ctx, Request{Messages: []Message{{Role: RoleUser, Content: "a"}}, MaxTokens: 64})
+				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				defer cancel()
+				reply, err := c.Chat(ctx, Request{Messages: []Message{{Role: RoleUser, Content: "a"}}, MaxTokens: 64})
 
-			if err == nil || !strings.Contains(err.Error(), "read stream") {
-				t.Fatalf("err=%v, want an ai: read stream error", err)
-			}
-			if !strings.Contains(err.Error(), "deadline exceeded") {
-				t.Fatalf("err=%v, want the context deadline in the wrapped error", err)
-			}
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("err=%v does not wrap context.DeadlineExceeded", err)
-			}
-			if reply.Usage != tc.want {
-				t.Fatalf("reply.Usage=%+v, want %+v (reply=%+v)", reply.Usage, tc.want, reply)
-			}
-			if reply.Model != tc.model {
-				t.Fatalf("reply.Model=%q, want %q", reply.Model, tc.model)
-			}
-			if reply.Text != "" {
-				t.Fatalf("reply.Text=%q: a read error returns usage metadata but no partial answer text", reply.Text)
-			}
-			if hookCalls != 1 || hookErr == nil {
-				t.Fatalf("onResult calls=%d err=%v, want exactly one error report", hookCalls, hookErr)
-			}
-			if hookReply.Usage != tc.want {
-				t.Fatalf("onResult usage=%+v, want %+v", hookReply.Usage, tc.want)
-			}
-			if hookReply.Model != tc.model {
-				t.Fatalf("onResult model=%q, want %q", hookReply.Model, tc.model)
-			}
+				if err == nil || !strings.Contains(err.Error(), "read stream") {
+					t.Fatalf("err=%v, want an ai: read stream error", err)
+				}
+				if !strings.Contains(err.Error(), "deadline exceeded") {
+					t.Fatalf("err=%v, want the context deadline in the wrapped error", err)
+				}
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("err=%v does not wrap context.DeadlineExceeded", err)
+				}
+				if reply.Usage != tc.want {
+					t.Fatalf("reply.Usage=%+v, want %+v (reply=%+v)", reply.Usage, tc.want, reply)
+				}
+				if reply.Model != tc.model {
+					t.Fatalf("reply.Model=%q, want %q", reply.Model, tc.model)
+				}
+				if reply.Text != "" {
+					t.Fatalf("reply.Text=%q: a read error returns usage metadata but no partial answer text", reply.Text)
+				}
+				if hookCalls != 1 || hookErr == nil {
+					t.Fatalf("onResult calls=%d err=%v, want exactly one error report", hookCalls, hookErr)
+				}
+				if hookReply.Usage != tc.want {
+					t.Fatalf("onResult usage=%+v, want %+v", hookReply.Usage, tc.want)
+				}
+				if hookReply.Model != tc.model {
+					t.Fatalf("onResult model=%q, want %q", hookReply.Model, tc.model)
+				}
+			})
 		})
 	}
 }

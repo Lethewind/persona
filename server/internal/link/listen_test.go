@@ -381,6 +381,7 @@ func TestPassiveWithoutTheNode(t *testing.T) {
 // A stream follows the heartbeat the hub says in PingHeader (hub.json link), either way; without one, or with one that
 // is not two numbers, the connector keeps its own.
 func TestPassiveStreamFollowsTheHubsHeartbeat(t *testing.T) {
+	t.Parallel()
 	open := func(t *testing.T, o Options, ping string) *connector {
 		t.Helper()
 		node := newFakeNode(t)
@@ -408,12 +409,14 @@ func TestPassiveStreamFollowsTheHubsHeartbeat(t *testing.T) {
 		{"half", "60000", Options{PingEvery: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			c := open(t, tc.o, tc.ping)
 			// The latest status, not the queue: it holds statuses from before the stream.
 			eventually(t, func() bool { return c.last.Load().State == "listening" }) // within 5 s
 		})
 	}
 	t.Run("longer", func(t *testing.T) {
+		t.Parallel()
 		c := open(t, Options{PingEvery: 50 * time.Millisecond, PingTimeout: 50 * time.Millisecond},
 			PingHeaderValue(time.Minute, time.Minute))
 		for until := time.Now().Add(time.Second); time.Now().Before(until); time.Sleep(10 * time.Millisecond) {
@@ -471,6 +474,7 @@ func TestPassiveClosesARequestWhoseBodyStalls(t *testing.T) {
 }
 
 func TestModeSwitchesBothWays(t *testing.T) {
+	t.Parallel()
 	node := newFakeNode(t)
 	c := &connector{path: newConfigPath(t), status: make(chan Status, 1024)}
 	c.run(t, node.path, Options{})

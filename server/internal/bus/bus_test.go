@@ -240,57 +240,59 @@ func (f *fakeHub) closeAll(code websocket.StatusCode) {
 
 // Reconnect after a drop and observe the longest backoff after a refusal.
 func TestClientReconnectsAndBacksOffOnRejection(t *testing.T) {
-	f := &fakeHub{}
-	srv := httptest.NewServer(f)
-	defer srv.Close()
-	var hellos atomic.Int32
-	c := &Client{Hub: srv.URL, Token: "t", HelloMethod: "manager.hello", HelloParams: func() any { return map[string]any{"id": "a"} },
-		OnHello: func(res json.RawMessage) error {
-			if !strings.Contains(string(res), `"name":"n"`) {
-				t.Errorf("hello answer %s", res)
-			}
-			hellos.Add(1)
-			return nil
-		},
-		Backoff: 10 * time.Millisecond, MaxBackoff: 400 * time.Millisecond}
-	if err := c.Call(context.Background(), "x", nil, nil); !errors.Is(err, ErrOffline) {
-		t.Fatalf("a call before connecting: %v", err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	ran := make(chan error, 1)
-	go func() { ran <- c.Run(ctx) }()
-	requireNoError(t, c.Wait(ctx))
-	var out struct{ Method string }
-	if err := c.Call(ctx, "ping", nil, &out); err != nil || out.Method != "ping" {
-		t.Fatalf("ping: %+v %v", out, err)
-	}
-
-	// Dropped: back within the short backoff.
-	f.closeAll(websocket.StatusGoingAway)
-	deadline := time.Now().Add(5 * time.Second)
-	for hellos.Load() < 2 {
-		if time.Now().After(deadline) {
-			t.Fatal("no reconnect")
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeHub{}
+		srv := httptest.NewTestServer(t, f)
+		var hellos atomic.Int32
+		c := &Client{Hub: "http://hub.example.com", Token: "t", HTTPClient: srv.Client(), HelloMethod: "manager.hello", HelloParams: func() any { return map[string]any{"id": "a"} },
+			OnHello: func(res json.RawMessage) error {
+				if !strings.Contains(string(res), `"name":"n"`) {
+					t.Errorf("hello answer %s", res)
+				}
+				hellos.Add(1)
+				return nil
+			},
+			Backoff: 10 * time.Millisecond, MaxBackoff: 400 * time.Millisecond}
+		if err := c.Call(context.Background(), "x", nil, nil); !errors.Is(err, ErrOffline) {
+			t.Fatalf("a call before connecting: %v", err)
 		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		ran := make(chan error, 1)
+		go func() { ran <- c.Run(ctx) }()
+		requireNoError(t, c.Wait(ctx))
+		var out struct{ Method string }
+		if err := c.Call(ctx, "ping", nil, &out); err != nil || out.Method != "ping" {
+			t.Fatalf("ping: %+v %v", out, err)
+		}
 
-	// Refused: the dials come no faster than MaxBackoff.
-	f.refuse.Store(true)
-	before := f.dials.Load()
-	f.closeAll(CloseRevoked)
-	time.Sleep(1 * time.Second)
-	if n := f.dials.Load() - before; n < 1 || n > 3 {
-		t.Fatalf("%d dials in a second with a rejected token, want 1–3 (every %s)", n, c.MaxBackoff)
-	}
-	if c.Peer() != nil {
-		t.Fatal("still connected")
-	}
-	cancel()
-	if err := <-ran; !errors.Is(err, context.Canceled) {
-		t.Fatalf("Run returned %v", err)
-	}
+		// Dropped: back within the short backoff.
+		f.closeAll(websocket.StatusGoingAway)
+		deadline := time.Now().Add(5 * time.Second)
+		for hellos.Load() < 2 {
+			if time.Now().After(deadline) {
+				t.Fatal("no reconnect")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		// Refused: the dials come no faster than MaxBackoff.
+		f.refuse.Store(true)
+		before := f.dials.Load()
+		f.closeAll(CloseRevoked)
+		time.Sleep(1 * time.Second)
+		synctest.Wait()
+		if n := f.dials.Load() - before; n < 1 || n > 3 {
+			t.Fatalf("%d dials in a second with a rejected token, want 1-3 (every %s)", n, c.MaxBackoff)
+		}
+		if c.Peer() != nil {
+			t.Fatal("still connected")
+		}
+		cancel()
+		if err := <-ran; !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run returned %v", err)
+		}
+	})
 }
 
 // A program connected to the hub takes the trace the hub's call carries (rpc.CallerTrace): the hub's is the one trace
@@ -359,54 +361,57 @@ func TestCloseReason(t *testing.T) {
 
 // Older hubs return plain 401s, while newer hubs can explicitly revoke a token.
 func TestClientStopsWhenRevoked(t *testing.T) {
-	f := &fakeHub{}
-	srv := httptest.NewServer(f)
-	defer srv.Close()
-	c := &Client{Hub: srv.URL, Token: "t", HelloMethod: "manager.hello", StopWhenRevoked: true,
-		Backoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	ran := make(chan error, 1)
-	go func() { ran <- c.Run(ctx) }()
-	requireNoError(t, c.Wait(ctx))
-	f.closeAll(CloseRevoked)
-	if err := receiveWithin(t, ran, 5*time.Second, "Run went on after the token was revoked"); !errors.Is(err, ErrRevoked) || !errors.Is(err, ErrRejected) {
-		t.Fatalf("Run returned %v", err)
-	}
-	dials := f.dials.Load()
-	time.Sleep(200 * time.Millisecond)
-	if f.dials.Load() != dials {
-		t.Fatal("dialed again after stopping")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		f := &fakeHub{}
+		const hub = "http://hub.example.com"
+		hc := httptest.NewTestServer(t, f).Client()
+		c := &Client{Hub: hub, Token: "t", HTTPClient: hc, HelloMethod: "manager.hello", StopWhenRevoked: true,
+			Backoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		ran := make(chan error, 1)
+		go func() { ran <- c.Run(ctx) }()
+		requireNoError(t, c.Wait(ctx))
+		f.closeAll(CloseRevoked)
+		if err := receiveWithin(t, ran, 5*time.Second, "Run went on after the token was revoked"); !errors.Is(err, ErrRevoked) || !errors.Is(err, ErrRejected) {
+			t.Fatalf("Run returned %v", err)
+		}
+		dials := f.dials.Load()
+		time.Sleep(200 * time.Millisecond)
+		synctest.Wait()
+		if f.dials.Load() != dials {
+			t.Fatal("dialed again after stopping")
+		}
 
-	// A token the hub never knew (401 at the dial) stops it too.
-	f.refuse.Store(true)
-	c2 := &Client{Hub: srv.URL, Token: "t", HelloMethod: "manager.hello", StopWhenRevoked: true, Backoff: 10 * time.Millisecond}
-	if err := c2.Run(ctx); !errors.Is(err, ErrRevoked) {
-		t.Fatalf("401: %v", err)
-	}
-	if err := closeReason(websocket.CloseError{Code: CloseRefused}); errors.Is(err, ErrRevoked) || !errors.Is(err, ErrRejected) {
-		t.Fatalf("4003: %v", err)
-	}
+		// A token the hub never knew (401 at the dial) stops it too.
+		f.refuse.Store(true)
+		c2 := &Client{Hub: hub, Token: "t", HTTPClient: hc, HelloMethod: "manager.hello", StopWhenRevoked: true, Backoff: 10 * time.Millisecond}
+		if err := c2.Run(ctx); !errors.Is(err, ErrRevoked) {
+			t.Fatalf("401: %v", err)
+		}
+		if err := closeReason(websocket.CloseError{Code: CloseRefused}); errors.Is(err, ErrRevoked) || !errors.Is(err, ErrRejected) {
+			t.Fatalf("4003: %v", err)
+		}
 
-	// A 401 that does not say token_revoked is rejected, not revoked: the client keeps trying.
-	f.plain.Store(true)
-	if _, err := Dial(ctx, srv.URL, "t", nil); !errors.Is(err, ErrRejected) || errors.Is(err, ErrRevoked) {
-		t.Fatalf("plain 401: %v", err)
-	}
-	c3 := &Client{Hub: srv.URL, Token: "t", HelloMethod: "manager.hello", StopWhenRevoked: true, Backoff: 10 * time.Millisecond,
-		MaxBackoff: 20 * time.Millisecond}
-	short, stop := context.WithTimeout(ctx, 300*time.Millisecond)
-	defer stop()
-	if err := c3.Run(short); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("plain 401 stopped the client: %v", err)
-	}
-	// With StopWhenRejected (the built-in manager's own service) a plain 401 stops it too, as revoked.
-	c4 := &Client{Hub: srv.URL, Token: "t", HelloMethod: "manager.hello", StopWhenRevoked: true, StopWhenRejected: true,
-		Backoff: 10 * time.Millisecond}
-	if err := c4.Run(ctx); !errors.Is(err, ErrRevoked) {
-		t.Fatalf("plain 401 with StopWhenRejected: %v", err)
-	}
+		// A 401 that does not say token_revoked is rejected, not revoked: the client keeps trying.
+		f.plain.Store(true)
+		if _, err := Dial(ctx, hub, "t", hc); !errors.Is(err, ErrRejected) || errors.Is(err, ErrRevoked) {
+			t.Fatalf("plain 401: %v", err)
+		}
+		c3 := &Client{Hub: hub, Token: "t", HTTPClient: hc, HelloMethod: "manager.hello", StopWhenRevoked: true, Backoff: 10 * time.Millisecond,
+			MaxBackoff: 20 * time.Millisecond}
+		short, stop := context.WithTimeout(ctx, 300*time.Millisecond)
+		defer stop()
+		if err := c3.Run(short); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("plain 401 stopped the client: %v", err)
+		}
+		// With StopWhenRejected (the built-in manager's own service) a plain 401 stops it too, as revoked.
+		c4 := &Client{Hub: hub, Token: "t", HTTPClient: hc, HelloMethod: "manager.hello", StopWhenRevoked: true, StopWhenRejected: true,
+			Backoff: 10 * time.Millisecond}
+		if err := c4.Run(ctx); !errors.Is(err, ErrRevoked) {
+			t.Fatalf("plain 401 with StopWhenRejected: %v", err)
+		}
+	})
 }
 
 func requireNoError(t testing.TB, err error) {

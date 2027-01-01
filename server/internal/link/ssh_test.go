@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -33,12 +34,19 @@ import (
 )
 
 const (
-	standInSSHDirEnv           = "PERSONA_TEST_STANDIN_SSH_DIR"
-	standInSSHAbortiveCloseEnv = "PERSONA_TEST_STANDIN_SSH_ABORTIVE_CLOSE"
+	standInSSHDirEnv = "PERSONA_TEST_STANDIN_SSH_DIR"
+	standInSSHName   = "standin-ssh" // run under this name, this test binary keeps its files beside the name
 )
 
+func standInSSHDir() string {
+	if filepath.Base(os.Args[0]) == standInSSHName {
+		return filepath.Dir(os.Args[0])
+	}
+	return os.Getenv(standInSSHDirEnv)
+}
+
 func TestMain(m *testing.M) {
-	if os.Getenv(standInSSHDirEnv) != "" && len(os.Args) > 2 && os.Args[1] == "-o" && os.Args[2] == "BatchMode=yes" {
+	if standInSSHDir() != "" && len(os.Args) > 2 && os.Args[1] == "-o" && os.Args[2] == "BatchMode=yes" {
 		os.Exit(standInSSHMain(os.Args[1:]))
 	}
 	// A developer's own proxy must not carry these tests' dials (proxy_test.go sets one where it wants one).
@@ -76,7 +84,7 @@ func isStandInBindBusy(err error) bool {
 }
 
 func standInSSHMain(args []string) int {
-	dir := os.Getenv(standInSSHDirEnv)
+	dir := standInSSHDir()
 	rec := standInRun{PID: os.Getpid(), Args: append([]string(nil), args...)}
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
@@ -112,6 +120,8 @@ func standInSSHMain(args []string) int {
 			}
 		}
 	}
+	_, err := os.Stat(filepath.Join(dir, "abortive-close"))
+	abortive := err == nil
 	modeBytes, _ := os.ReadFile(filepath.Join(dir, "mode"))
 	mode := strings.TrimSpace(string(modeBytes))
 	if mode == "" {
@@ -183,7 +193,7 @@ func standInSSHMain(args []string) int {
 			fmt.Fprintln(os.Stderr, "channel 2: open failed: connect failed: Connection refused")
 			_ = conn.Close()
 		default:
-			go pipeForwardConn(conn, targetAddr)
+			go pipeForwardConn(conn, targetAddr, abortive)
 		}
 	}
 }
@@ -223,16 +233,21 @@ func TestSSHTunnelRetriesLocalBindCollision(t *testing.T) {
 }
 
 func TestSSHDiagnosticWaitsForTheForward(t *testing.T) {
-	ssh := newSSHHarness(t)
+	ssh := newParallelSSHHarness(t)
 	ssh.setMode("late_forward")
 	hub := newSSHTestHub(t, "")
 	cfg := SSH{Server: "example.org", Target: hub.target}
+	expired := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		_, err := TestSSH(ctx, cfg, "", nil, ssh.bin)
+		expired <- err
+	}()
 	_, err := TestSSH(t.Context(), cfg, hub.pairingLink(hub.pin), nil, ssh.bin)
+	expiredErr := <-expired
 	requireNoError(t, err)
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-	_, err = TestSSH(ctx, cfg, "", nil, ssh.bin)
-	requireThat(t, errors.Is(err, context.DeadlineExceeded), "expired diagnostic: %v", err)
+	requireThat(t, errors.Is(expiredErr, context.DeadlineExceeded), "expired diagnostic: %v", expiredErr)
 	runs := ssh.runs()
 	requireEqual(t, len(runs), 2)
 	for _, run := range runs {
@@ -262,14 +277,18 @@ func TestSSHDiagnosticTLSUsesRemainingDeadline(t *testing.T) {
 	})
 }
 
-func pipeForwardConn(local net.Conn, targetAddr string) {
-	remote, err := net.DialTimeout("tcp", targetAddr, 3*time.Second)
+func pipeForwardConn(local net.Conn, targetAddr string, abortive bool) {
+	forwardConn(local, abortive, func() (net.Conn, error) { return net.DialTimeout("tcp", targetAddr, 3*time.Second) })
+}
+
+func forwardConn(local net.Conn, abortive bool, dial func() (net.Conn, error)) {
+	remote, err := dial()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "channel 2: open failed: connect failed: %v\n", err)
 		_ = local.Close()
 		return
 	}
-	if os.Getenv(standInSSHAbortiveCloseEnv) != "" {
+	if abortive {
 		if tc, ok := remote.(*net.TCPConn); ok {
 			if err := tc.SetLinger(0); err != nil {
 				fmt.Fprintf(os.Stderr, "set abortive close: %v\n", err)
@@ -284,7 +303,7 @@ func pipeForwardConn(local net.Conn, targetAddr string) {
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(remote, local)
-		if tc, ok := remote.(*net.TCPConn); ok {
+		if tc, ok := remote.(interface{ CloseWrite() error }); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
@@ -329,6 +348,28 @@ func newSSHHarness(t *testing.T) *sshHarness {
 	h := &sshHarness{t: t, dir: dir, bin: exe}
 	h.setMode("forward")
 	return h
+}
+
+// newParallelSSHHarness runs t in parallel with others: the stand-in finds its files by its own name, not by the
+// environment, which tests share. Windows restricts symlinks, so there the test stays sequential.
+func newParallelSSHHarness(t *testing.T) *sshHarness {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		return newSSHHarness(t)
+	}
+	t.Parallel()
+	exe, err := os.Executable()
+	requireNoError(t, err)
+	dir := t.TempDir()
+	h := &sshHarness{t: t, dir: dir, bin: filepath.Join(dir, standInSSHName)}
+	requireNoError(t, os.Symlink(exe, h.bin))
+	h.setMode("forward")
+	return h
+}
+
+func (h *sshHarness) setAbortiveClose() {
+	h.t.Helper()
+	requireNoError(h.t, os.WriteFile(filepath.Join(h.dir, "abortive-close"), nil, 0o600))
 }
 
 func (h *sshHarness) setMode(mode string) {
@@ -414,12 +455,26 @@ type sshTestHub struct {
 
 func newSSHTestHub(t *testing.T, prefix string) *sshTestHub {
 	t.Helper()
-	h := &sshTestHub{
-		links:   make(chan sshHubConn, 16),
-		streams: make(chan *websocket.Conn, 16),
-	}
+	h := newSSHHubState()
 	cert, _ := selfSigned(t, "example.com", "127.0.0.1", "::1")
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewUnstartedServer(h.handler(prefix))
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	tcpAddr := srv.Listener.Addr().(*net.TCPAddr)
+	h.srv = srv
+	h.port = strconv.Itoa(tcpAddr.Port)
+	h.target = net.JoinHostPort("127.0.0.1", h.port)
+	h.pin = pinOf(srv)
+	return h
+}
+
+func newSSHHubState() *sshTestHub {
+	return &sshTestHub{links: make(chan sshHubConn, 16), streams: make(chan *websocket.Conn, 16)}
+}
+
+func (h *sshTestHub) handler(prefix string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case prefix + "/api/v1/health":
 			w.Header().Set("Content-Type", "application/json")
@@ -477,16 +532,7 @@ func newSSHTestHub(t *testing.T, prefix string) *sshTestHub {
 		default:
 			http.NotFound(w, r)
 		}
-	}))
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	tcpAddr := srv.Listener.Addr().(*net.TCPAddr)
-	h.srv = srv
-	h.port = strconv.Itoa(tcpAddr.Port)
-	h.target = net.JoinHostPort("127.0.0.1", h.port)
-	h.pin = pinOf(srv)
-	return h
+	})
 }
 
 func TestSSHParseAndDefaults(t *testing.T) {
@@ -622,7 +668,7 @@ func TestSSHPairLinkAndStreamsShareOneSSHProcess(t *testing.T) {
 }
 
 func TestSSHReconnectsWhenKilledAndLeavesNoProcessOnModeSwitchOrUnpair(t *testing.T) {
-	testSSHReconnectLifecycle(t, nil, nil)
+	testSSHReconnectLifecycle(t, newParallelSSHHarness(t), nil, nil)
 }
 
 func sshFixtureConfig(t *testing.T, hub *sshTestHub, endpoint string, always bool) string {
@@ -639,8 +685,7 @@ func sshFixtureConfig(t *testing.T, hub *sshTestHub, endpoint string, always boo
 	return path
 }
 
-func testSSHReconnectLifecycle(t *testing.T, beforeInitialWrites func(*sshHarness, int), onStatus func(Status)) {
-	ssh := newSSHHarness(t)
+func testSSHReconnectLifecycle(t *testing.T, ssh *sshHarness, beforeInitialWrites func(*sshHarness, int), onStatus func(Status)) {
 	hub := newSSHTestHub(t, "")
 	if beforeInitialWrites != nil {
 		hub.beforeInitialWrites = func(connection int) { beforeInitialWrites(ssh, connection) }
@@ -703,7 +748,7 @@ func newGatedDirectListener(t *testing.T, targetAddr string, startAllowed bool) 
 			if err != nil {
 				return
 			}
-			go g.serve(c, targetAddr)
+			go g.serve(c, func(c net.Conn) { pipeForwardConn(c, targetAddr, false) })
 		}
 	}()
 	return g
@@ -711,7 +756,7 @@ func newGatedDirectListener(t *testing.T, targetAddr string, startAllowed bool) 
 
 // serve counts c as an attempt only when it opens with a TLS record: other programs on this machine probe local
 // ports too (a node's port scan, user agent persona-ports; docs/lessons/testing.md).
-func (g *gatedDirectListener) serve(c net.Conn, targetAddr string) {
+func (g *gatedDirectListener) serve(c net.Conn, forward func(net.Conn)) {
 	first := make([]byte, 1)
 	_ = c.SetReadDeadline(time.Now().Add(3 * time.Second))
 	if _, err := io.ReadFull(c, first); err != nil || first[0] != 0x16 {
@@ -724,7 +769,7 @@ func (g *gatedDirectListener) serve(c net.Conn, targetAddr string) {
 		_ = c.Close()
 		return
 	}
-	pipeForwardConn(&replayConn{Conn: c, r: io.MultiReader(bytes.NewReader(first), c)}, targetAddr)
+	forward(&replayConn{Conn: c, r: io.MultiReader(bytes.NewReader(first), c)})
 }
 
 // replayConn is a connection whose first bytes were already read, put back in front of the rest. It embeds the

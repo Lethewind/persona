@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/netshape"
@@ -145,23 +146,25 @@ func TestLanesActivityMiddleStandsUntilTheLineIsWhole(t *testing.T) {
 }
 
 func TestLanesPingPassesALargeRequest(t *testing.T) {
-	slow := netshape.Config{Rate: 64 << 10, Queue: 256 << 10} // 4 s of buffer one way
-	a, b := netshape.Pipe(slow, netshape.Config{})
-	h, n := New("h", a), New("n", b)
-	h.EnableLanes(testControl, testBulk)
-	n.EnableLanes(testControl, testBulk)
-	n.OnRequest = func(context.Context, string, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil }
-	serveDuplex(t, h, a, n, b)
-	requireOK(t, h.UpgradeLanes(context.Background()))
-	go func() {
-		_ = h.Call(context.Background(), "model.http", map[string]string{"body": strings.Repeat("b", 1<<20)}, nil)
-	}()
-	eventually(t, func() bool { return h.LaneStats().Lanes[LaneInteractive].SentFrames > 4 })
-	ctx := testTimeout(t, 3*time.Second)
-	start := time.Now()
-	if err := h.Call(ctx, "ping", map[string]any{}, nil); err != nil {
-		t.Fatalf("ping behind a 1 MiB request: %v after %s (%s)", err, time.Since(start), h.LaneStats())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		slow := netshape.Config{Rate: 64 << 10, Queue: 256 << 10} // 4 s of buffer one way
+		a, b := netshape.Pipe(slow, netshape.Config{})
+		h, n := New("h", a), New("n", b)
+		h.EnableLanes(testControl, testBulk)
+		n.EnableLanes(testControl, testBulk)
+		n.OnRequest = func(context.Context, string, json.RawMessage) (any, error) { return map[string]bool{"ok": true}, nil }
+		serveDuplex(t, h, a, n, b)
+		requireOK(t, h.UpgradeLanes(context.Background()))
+		go func() {
+			_ = h.Call(context.Background(), "model.http", map[string]string{"body": strings.Repeat("b", 1<<20)}, nil)
+		}()
+		eventually(t, func() bool { return h.LaneStats().Lanes[LaneInteractive].SentFrames > 4 })
+		ctx := testTimeout(t, 3*time.Second)
+		start := time.Now()
+		if err := h.Call(ctx, "ping", map[string]any{}, nil); err != nil {
+			t.Fatalf("ping behind a 1 MiB request: %v after %s (%s)", err, time.Since(start), h.LaneStats())
+		}
+	})
 }
 
 // Lines in progress hold at most twice the line limit together: a peer opening many never finishes none of them.

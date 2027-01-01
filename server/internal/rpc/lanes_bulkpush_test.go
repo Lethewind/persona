@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/netshape"
@@ -60,7 +61,9 @@ func pingDuring(t *testing.T, h, n *Peer, start func()) time.Duration {
 }
 
 func TestNotifyBulkLeavesRoomForThePong(t *testing.T) {
-	comparePong(t, LaneBulk, "", func(_, n *Peer, credit bool) { sendCatchUp(n, credit) })
+	synctest.Test(t, func(t *testing.T) {
+		comparePong(t, LaneBulk, "", func(_, n *Peer, credit bool) { sendCatchUp(n, credit) })
+	})
 }
 
 func sendCatchUp(n *Peer, credit bool) {
@@ -76,9 +79,11 @@ func sendCatchUp(n *Peer, credit bool) {
 
 func TestCreditRepliesLeaveRoomForThePong(t *testing.T) {
 	testkit.Slow(t, "pushes megabytes through credit-limited lanes")
-	comparePong(t, LaneInteractive, strings.Repeat("r", 1_200_000), func(h, _ *Peer, _ bool) {
-		var out map[string]string
-		_ = h.Call(context.Background(), "bulky", map[string]any{}, &out)
+	synctest.Test(t, func(t *testing.T) {
+		comparePong(t, LaneInteractive, strings.Repeat("r", 1_200_000), func(h, _ *Peer, _ bool) {
+			var out map[string]string
+			_ = h.Call(context.Background(), "bulky", map[string]any{}, &out)
+		})
 	})
 }
 
@@ -115,22 +120,24 @@ func TestBulkWithoutLanes(t *testing.T) {
 }
 
 func TestCreditReplyPassesBulkPushes(t *testing.T) {
-	page := strings.Repeat("p", 60_000)
-	h, n := bulkPushPeers(t, true, page)
-	pushed := make(chan struct{})
-	go func() {
-		defer close(pushed)
-		sendCatchUp(n, true)
-	}()
-	underway(t, n)
-	began := time.Now()
-	ctx := testTimeout(t, 20*time.Second)
-	var out map[string]string
-	if err := h.Call(ctx, "bulky", map[string]any{}, &out); err != nil || len(out["data"]) != len(page) {
-		t.Fatalf("read: %v after %s", err, time.Since(began))
-	}
-	took := time.Since(began)
-	require(t, !ready(pushed), "the pushes finished first: the test proves nothing")
-	t.Logf("a 60 KB read behind 1.2 MB of pushes took %s", took)
-	require(t, took <= 2*time.Second, "the read took %s behind the pushes", took)
+	synctest.Test(t, func(t *testing.T) {
+		page := strings.Repeat("p", 60_000)
+		h, n := bulkPushPeers(t, true, page)
+		pushed := make(chan struct{})
+		go func() {
+			defer close(pushed)
+			sendCatchUp(n, true)
+		}()
+		underway(t, n)
+		began := time.Now()
+		ctx := testTimeout(t, 20*time.Second)
+		var out map[string]string
+		if err := h.Call(ctx, "bulky", map[string]any{}, &out); err != nil || len(out["data"]) != len(page) {
+			t.Fatalf("read: %v after %s", err, time.Since(began))
+		}
+		took := time.Since(began)
+		require(t, !ready(pushed), "the pushes finished first: the test proves nothing")
+		t.Logf("a 60 KB read behind 1.2 MB of pushes took %s", took)
+		require(t, took <= 2*time.Second, "the read took %s behind the pushes", took)
+	})
 }

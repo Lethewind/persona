@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -38,73 +39,77 @@ func startRenameRun(t *testing.T, path string, srv *httptest.Server) chan Status
 }
 
 func TestRenameThroughTheLink(t *testing.T) {
-	asked := make(chan Message, 4)
-	srv, _ := fakeHub(t, func(c *websocket.Conn) {
-		sendJSON(t, c, `{"type":"endpoints","hub_name":"家里","machine_name":"Laptop"}`)
-		for {
-			_, b, err := c.Read(context.Background())
-			if err != nil {
-				return
+	synctest.Test(t, func(t *testing.T) {
+		asked := make(chan Message, 4)
+		srv, _ := memoryFakeHub(t, func(c *websocket.Conn) {
+			sendJSON(t, c, `{"type":"endpoints","hub_name":"\u5bb6\u91cc","machine_name":"Laptop"}`)
+			for {
+				_, b, err := c.Read(context.Background())
+				if err != nil {
+					return
+				}
+				var m Message
+				if json.Unmarshal(b, &m) != nil || m.Type != "rename" {
+					continue
+				}
+				asked <- m
+				if m.MachineName == "bad" {
+					sendJSON(t, c, `{"type":"renamed","id":"`+m.ID+`","code":"pending","error":"confirm it first"}`)
+					continue
+				}
+				sendJSON(t, c, `{"type":"renamed","id":"`+m.ID+`","machine_name":"`+m.MachineName+`"}`)
+				sendJSON(t, c, `{"type":"endpoints","hub_name":"\u5bb6\u91cc","machine_name":"`+m.MachineName+`"}`)
 			}
-			var m Message
-			if json.Unmarshal(b, &m) != nil || m.Type != "rename" {
-				continue
-			}
-			asked <- m
-			if m.MachineName == "bad" {
-				sendJSON(t, c, `{"type":"renamed","id":"`+m.ID+`","code":"pending","error":"confirm it first"}`)
-				continue
-			}
-			sendJSON(t, c, `{"type":"renamed","id":"`+m.ID+`","machine_name":"`+m.MachineName+`"}`)
-			sendJSON(t, c, `{"type":"endpoints","hub_name":"家里","machine_name":"`+m.MachineName+`"}`)
+		})
+		path := newConfigPath(t)
+		ch := startRenameRun(t, path, srv)
+		waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.MachineName == "Laptop" })
+		if c, _ := Load(path); c.MachineName != "Laptop" {
+			t.Fatalf("link.json keeps %q", c.MachineName)
+		}
+
+		rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer rcancel()
+		got, err := RequestRename(rctx, path, "  Studio  ")
+		requireThat(t, err == nil && got == "Studio", "%q %v", got, err)
+		if m := <-asked; m.MachineName != "Studio" || m.ID == "" {
+			t.Fatalf("the hub was asked %+v", m)
+		}
+		waitFor(t, ch, func(s Status) bool { return s.MachineName == "Studio" })
+		if c, _ := Load(path); c.MachineName != "Studio" {
+			t.Fatalf("link.json keeps %q", c.MachineName)
+		}
+
+		_, err = RequestRename(rctx, path, "bad")
+		var re *RenameError
+		requireThat(t, errors.As(err, &re) && re.Code == RenamePending && strings.Contains(re.Text("en"), "Confirm"), "refused: %v", err)
+		if _, err := RequestRename(rctx, path, strings.Repeat("x", 41)); !errors.As(err, &re) || re.Code != RenameInvalidName {
+			t.Fatalf("too long: %v", err)
 		}
 	})
-	path := newConfigPath(t)
-	ch := startRenameRun(t, path, srv)
-	waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.MachineName == "Laptop" })
-	if c, _ := Load(path); c.MachineName != "Laptop" {
-		t.Fatalf("link.json keeps %q", c.MachineName)
-	}
-
-	rctx, rcancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer rcancel()
-	got, err := RequestRename(rctx, path, "  Studio  ")
-	requireThat(t, err == nil && got == "Studio", "%q %v", got, err)
-	if m := <-asked; m.MachineName != "Studio" || m.ID == "" {
-		t.Fatalf("the hub was asked %+v", m)
-	}
-	waitFor(t, ch, func(s Status) bool { return s.MachineName == "Studio" })
-	if c, _ := Load(path); c.MachineName != "Studio" {
-		t.Fatalf("link.json keeps %q", c.MachineName)
-	}
-
-	_, err = RequestRename(rctx, path, "bad")
-	var re *RenameError
-	requireThat(t, errors.As(err, &re) && re.Code == RenamePending && strings.Contains(re.Text("en"), "Confirm"), "refused: %v", err)
-	if _, err := RequestRename(rctx, path, strings.Repeat("x", 41)); !errors.As(err, &re) || re.Code != RenameInvalidName {
-		t.Fatalf("too long: %v", err)
-	}
 }
 
 // A rename asked while nothing runs, or with a hub that never said what it calls this computer, is refused at once.
 func TestRenameWithoutAHubThatRenames(t *testing.T) {
-	path := newConfigPath(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	var re *RenameError
-	if _, err := RequestRename(ctx, path, "x"); !errors.As(err, &re) || re.Code != RenameNotRunning {
-		t.Fatalf("nothing running: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		path := newConfigPath(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var re *RenameError
+		if _, err := RequestRename(ctx, path, "x"); !errors.As(err, &re) || re.Code != RenameNotRunning {
+			t.Fatalf("nothing running: %v", err)
+		}
 
-	srv, _ := fakeHub(t, func(c *websocket.Conn) {
-		sendJSON(t, c, `{"type":"endpoints","hub_name":"旧的"}`)
-		drainTestLink(context.Background(), c)
+		srv, _ := memoryFakeHub(t, func(c *websocket.Conn) {
+			sendJSON(t, c, `{"type":"endpoints","hub_name":"\u65e7\u7684"}`)
+			drainTestLink(context.Background(), c)
+		})
+		ch := startRenameRun(t, path, srv)
+		waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "\u65e7\u7684" })
+		if _, err := RequestRename(ctx, path, "x"); !errors.As(err, &re) || re.Code != RenameUnsupported {
+			t.Fatalf("an older hub: %v", err)
+		}
 	})
-	ch := startRenameRun(t, path, srv)
-	waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.HubName == "旧的" })
-	if _, err := RequestRename(ctx, path, "x"); !errors.As(err, &re) || re.Code != RenameUnsupported {
-		t.Fatalf("an older hub: %v", err)
-	}
 }
 
 // A rename left from long ago is not taken.

@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -21,11 +22,27 @@ import (
 // with it, the proxy saved and proxy-only mode as on says.
 func proxyOnlySetup(t *testing.T, on bool) (hub *sshTestHub, direct *gatedDirectListener, proxy *connectProxy, ep Endpoint, path string) {
 	t.Helper()
-	host := proxyableLocalhost(t)
 	hub = newSSHTestHub(t, "")
 	direct = newGatedDirectListener(t, hub.target, true)
 	proxy = newConnectProxy(t, hub.target, nil)
-	ep = Endpoint{URL: "https://" + host + ":" + portOf(direct.url), Kind: "name"}
+	ep, path = proxyOnlyConfig(t, on, hub, direct, proxy)
+	return
+}
+
+// memoryProxyOnlySetup is proxyOnlySetup on a memoryNetwork, for a test in a synctest bubble.
+func memoryProxyOnlySetup(t *testing.T, on bool) (hub *sshTestHub, direct *gatedDirectListener, proxy *connectProxy, ep Endpoint, path string) {
+	t.Helper()
+	network := newMemoryNetwork(t)
+	hub = network.testHub("")
+	direct = network.gate(proxyableLocalhost(t)+":18663", hub.target, true)
+	proxy = network.connectProxy("192.0.2.30:3128", hub.target)
+	ep, path = proxyOnlyConfig(t, on, hub, direct, proxy)
+	return
+}
+
+func proxyOnlyConfig(t *testing.T, on bool, hub *sshTestHub, direct *gatedDirectListener, proxy *connectProxy) (ep Endpoint, path string) {
+	t.Helper()
+	ep = Endpoint{URL: "https://" + proxyableLocalhost(t) + ":" + portOf(direct.url), Kind: "name"}
 	path = newConfigPath(t)
 	saveTestConfig(t, path, Config{Hub: "h1", Machine: "laptop", FP: hub.pin, Token: "jd_ssh", Proxy: proxy.url, ProxyAlways: on, Endpoints: []Endpoint{ep}})
 	return
@@ -89,20 +106,23 @@ func TestProxyOnlyCarriesTheLinkStreamsAndReconnects(t *testing.T) {
 
 // On a proxy-only link neither the periodic direct retry nor a network change dials the hub directly.
 func TestProxyOnlyNeverProbesDirect(t *testing.T) {
-	hub, direct, _, _, path := proxyOnlySetup(t, true)
-	check := make(chan struct{}, 1)
-	ch, _ := runLink(t, Options{Path: path, Check: check, PairCheck: 30 * time.Millisecond, DirectRetryEvery: 50 * time.Millisecond})
-	st := waitFor(t, ch, inState("connected"))
-	requireThat(t, st.Kind == KindProxy, "status %+v", st)
-	over := <-hub.links
-	// The network changed, three times: Check holds one, so the fourth send returns once the loop has taken three.
-	for range 4 {
-		check <- struct{}{}
-	}
-	time.Sleep(500 * time.Millisecond) // sleep-ok: no event marks a direct dial that never happens; ten retry periods
-	n := direct.attempts.Load()
-	requireThat(t, n == 0, "proxy-only probed the hub directly %d times", n)
-	requireOpen(t, over.ended, "the link through the proxy was dropped")
+	synctest.Test(t, func(t *testing.T) {
+		hub, direct, _, _, path := memoryProxyOnlySetup(t, true)
+		check := make(chan struct{}, 1)
+		ch, _ := runLink(t, Options{Path: path, Check: check, PairCheck: 30 * time.Millisecond, DirectRetryEvery: 50 * time.Millisecond})
+		st := waitFor(t, ch, inState("connected"))
+		requireThat(t, st.Kind == KindProxy, "status %+v", st)
+		over := <-hub.links
+		// The network changed, three times: Check holds one, so the fourth send returns once the loop has taken three.
+		for range 4 {
+			check <- struct{}{}
+		}
+		time.Sleep(500 * time.Millisecond) // sleep-ok: no event marks a direct dial that never happens; ten retry periods
+		synctest.Wait()
+		n := direct.attempts.Load()
+		requireThat(t, n == 0, "proxy-only probed the hub directly %d times", n)
+		requireOpen(t, over.ended, "the link through the proxy was dropped")
+	})
 }
 
 // The backoff probe looks only through the proxy: a direct address that answers does not count, and without a proxy
@@ -170,27 +190,30 @@ func TestProxyOnlyWithoutAProxy(t *testing.T) {
 // Turning the switch on while connected directly moves the link to the proxy, which then stays; turning it off
 // reconnects, and direct candidates take over again as before.
 func TestProxyOnlyTurnedOnAndOffWhileConnected(t *testing.T) {
-	hub, direct, proxy, ep, path := proxyOnlySetup(t, false)
-	ch, _ := runLink(t, Options{Path: path, PairCheck: 30 * time.Millisecond, DirectRetryEvery: 50 * time.Millisecond})
-	st := waitFor(t, ch, inState("connected"))
-	if st.Kind != "name" || st.Address != ep.URL || proxy.connects.Load() != 0 {
-		t.Fatalf("off, direct first: %+v (CONNECTs %d)", st, proxy.connects.Load())
-	}
-	directLink := <-hub.links
+	synctest.Test(t, func(t *testing.T) {
+		hub, direct, proxy, ep, path := memoryProxyOnlySetup(t, false)
+		ch, _ := runLink(t, Options{Path: path, PairCheck: 30 * time.Millisecond, DirectRetryEvery: 50 * time.Millisecond})
+		st := waitFor(t, ch, inState("connected"))
+		if st.Kind != "name" || st.Address != ep.URL || proxy.connects.Load() != 0 {
+			t.Fatalf("off, direct first: %+v (CONNECTs %d)", st, proxy.connects.Load())
+		}
+		directLink := <-hub.links
 
-	attempts := direct.attempts.Load()
-	requireNoError(t, SetProxyAlways(path, true))
-	on := waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Conn > st.Conn })
-	requireThat(t, on.Kind == KindProxy, "on: %+v", on)
-	<-hub.links
-	receiveWithin(t, directLink.ended, 5*time.Second, "the direct link stayed open")
-	time.Sleep(500 * time.Millisecond) // sleep-ok: no event marks a direct dial that never happens; ten retry periods
-	got := direct.attempts.Load()
-	requireThat(t, got == attempts, "proxy-only dialed direct: %d → %d", attempts, got)
+		attempts := direct.attempts.Load()
+		requireNoError(t, SetProxyAlways(path, true))
+		on := waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Conn > st.Conn })
+		requireThat(t, on.Kind == KindProxy, "on: %+v", on)
+		<-hub.links
+		receiveWithin(t, directLink.ended, 5*time.Second, "the direct link stayed open")
+		time.Sleep(500 * time.Millisecond) // sleep-ok: no event marks a direct dial that never happens; ten retry periods
+		synctest.Wait()
+		got := direct.attempts.Load()
+		requireThat(t, got == attempts, "proxy-only dialed direct: %d -> %d", attempts, got)
 
-	requireNoError(t, SetProxyAlways(path, false))
-	back := waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Kind != KindProxy })
-	requireThat(t, back.Kind == "name" && back.Address == ep.URL && back.Proxy == "", "back direct: %+v", back)
+		requireNoError(t, SetProxyAlways(path, false))
+		back := waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Kind != KindProxy })
+		requireThat(t, back.Kind == "name" && back.Address == ep.URL && back.Proxy == "", "back direct: %+v", back)
+	})
 }
 
 // Turned off while the hub's direct address is down, proxy-only mode leaves the link on the proxy as an ordinary
@@ -223,19 +246,21 @@ func TestProxyOnlyTurnedOffFallsBackThenReturnsDirect(t *testing.T) {
 // ends, a proxy_always that differs from the one it ran with counts as a change written while it was up, so the next
 // look at link.json comes back at once, through the proxy.
 func TestProxyOnlyTurnedOnBeforeAReplacedLinkComesBack(t *testing.T) {
-	hub, _, _, _, path := proxyOnlySetup(t, false)
-	// PairCheck paces both the connected link's look at link.json and the wait's: a second leaves the write below
-	// to the wait after the link nearly always.
-	ch, _ := runLink(t, Options{Path: path, PairCheck: time.Second, DirectRetryEvery: time.Hour})
-	st := waitFor(t, ch, inState("connected"))
-	requireThat(t, st.Kind == "name", "off, direct first: %+v", st)
-	first := <-hub.links
-	requireNoError(t, SetProxyAlways(path, true))
-	_ = first.conn.Close(CloseReplaced, "replaced")
-	back := waitForSSHReady(t, ch, func(s Status) bool { return s.State == "connected" && s.Conn > st.Conn })
-	requireThat(t, back.Kind == KindProxy, "after the replaced link: %+v", back)
-	// The client announces the new socket before the test hub finishes its initial messages.
-	receiveWithin(t, hub.links, 5*time.Second, "the hub did not finish starting the replacement link")
+	synctest.Test(t, func(t *testing.T) {
+		hub, _, _, _, path := memoryProxyOnlySetup(t, false)
+		// PairCheck paces both the connected link's look at link.json and the wait's: a second leaves the write below
+		// to the wait after the link nearly always.
+		ch, _ := runLink(t, Options{Path: path, PairCheck: time.Second, DirectRetryEvery: time.Hour})
+		st := waitFor(t, ch, inState("connected"))
+		requireThat(t, st.Kind == "name", "off, direct first: %+v", st)
+		first := <-hub.links
+		requireNoError(t, SetProxyAlways(path, true))
+		_ = first.conn.Close(CloseReplaced, "replaced")
+		back := waitForSSHReady(t, ch, func(s Status) bool { return s.State == "connected" && s.Conn > st.Conn })
+		requireThat(t, back.Kind == KindProxy, "after the replaced link: %+v", back)
+		// The client announces the new socket before the test hub finishes its initial messages.
+		receiveWithin(t, hub.links, 5*time.Second, "the hub did not finish starting the replacement link")
+	})
 }
 
 func TestRepairedFollowsProxyAlways(t *testing.T) {

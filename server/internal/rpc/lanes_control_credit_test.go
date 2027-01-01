@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/netshape"
@@ -614,62 +615,64 @@ func TestLaneControlCreditConcurrentStressRace(t *testing.T) {
 }
 
 func TestControlRPCsStayFastUnderLane1AndBulkSaturation(t *testing.T) {
-	controlMethods := []string{"ping", "sessions.list", "stream.ack"}
-	bulkMethods := []string{"file.chunk", "stream.data"}
-	link := netshape.Config{Rate: 200_000, Delay: 80 * time.Millisecond, Queue: 512 << 10}
-	a, b := netshape.Pipe(link, link)
-	h, n := New("h", a), New("n", b)
-	h.EnableLanes(controlMethods, bulkMethods)
-	n.EnableLanes(controlMethods, bulkMethods)
-	n.CreditReplies("large.read")
+	synctest.Test(t, func(t *testing.T) {
+		controlMethods := []string{"ping", "sessions.list", "stream.ack"}
+		bulkMethods := []string{"file.chunk", "stream.data"}
+		link := netshape.Config{Rate: 200_000, Delay: 80 * time.Millisecond, Queue: 512 << 10}
+		a, b := netshape.Pipe(link, link)
+		h, n := New("h", a), New("n", b)
+		h.EnableLanes(controlMethods, bulkMethods)
+		n.EnableLanes(controlMethods, bulkMethods)
+		n.CreditReplies("large.read")
 
-	largeReply := strings.Repeat("r", 300_000)
-	n.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-		switch method {
-		case "large.read":
-			return map[string]string{"data": largeReply}, nil
-		case "sessions.list":
-			return map[string]any{"sessions": []string{"s1", "s2"}}, nil
-		default:
-			return map[string]bool{"ok": true}, nil
+		largeReply := strings.Repeat("r", 300_000)
+		n.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+			switch method {
+			case "large.read":
+				return map[string]string{"data": largeReply}, nil
+			case "sessions.list":
+				return map[string]any{"sessions": []string{"s1", "s2"}}, nil
+			default:
+				return map[string]bool{"ok": true}, nil
+			}
 		}
-	}
-	serveDuplex(t, h, a, n, b)
-	requireOK(t, h.UpgradeLanes(context.Background()))
+		serveDuplex(t, h, a, n, b)
+		requireOK(t, h.UpgradeLanes(context.Background()))
 
-	// Start simultaneous LaneInteractive (large.read) and LaneBulk (NotifyBulk) saturation from node -> hub.
-	var satWG sync.WaitGroup
-	satWG.Add(2)
-	go func() {
-		defer satWG.Done()
-		items := strings.Repeat("b", 120_000)
-		for range 6 {
-			_ = n.NotifyBulk(context.Background(), "session.items", map[string]string{"items": items})
+		// Start simultaneous LaneInteractive (large.read) and LaneBulk (NotifyBulk) saturation from node -> hub.
+		var satWG sync.WaitGroup
+		satWG.Add(2)
+		go func() {
+			defer satWG.Done()
+			items := strings.Repeat("b", 120_000)
+			for range 6 {
+				_ = n.NotifyBulk(context.Background(), "session.items", map[string]string{"items": items})
+			}
+		}()
+		go func() {
+			defer satWG.Done()
+			var out map[string]string
+			_ = h.Call(context.Background(), "large.read", map[string]any{}, &out)
+		}()
+
+		eventually(t, func() bool {
+			st := n.LaneStats()
+			return st.Lanes[LaneBulk].SentFrames+st.Lanes[LaneInteractive].SentFrames >= 8
+		})
+
+		// Control-plane RPCs (ping and sessions.list) must remain low-latency while lane 1 & lane 3 saturate.
+		for _, method := range []string{"ping", "sessions.list"} {
+			start := time.Now()
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			requireOK(t, h.Call(ctx, method, map[string]any{}, nil))
+			cancel()
+			elapsed := time.Since(start)
+			require(t, elapsed <= 1500*time.Millisecond, "%s took %s under lane-1/bulk saturation", method, elapsed)
+
+			st := n.LaneStats()
+			require(t, st.InFlight <= st.Window, "in-flight %d exceeded window %d", st.InFlight, st.Window)
 		}
-	}()
-	go func() {
-		defer satWG.Done()
-		var out map[string]string
-		_ = h.Call(context.Background(), "large.read", map[string]any{}, &out)
-	}()
 
-	eventually(t, func() bool {
-		st := n.LaneStats()
-		return st.Lanes[LaneBulk].SentFrames+st.Lanes[LaneInteractive].SentFrames >= 8
+		satWG.Wait()
 	})
-
-	// Control-plane RPCs (ping and sessions.list) must remain low-latency while lane 1 & lane 3 saturate.
-	for _, method := range []string{"ping", "sessions.list"} {
-		start := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		requireOK(t, h.Call(ctx, method, map[string]any{}, nil))
-		cancel()
-		elapsed := time.Since(start)
-		require(t, elapsed <= 1500*time.Millisecond, "%s took %s under lane-1/bulk saturation", method, elapsed)
-
-		st := n.LaneStats()
-		require(t, st.InFlight <= st.Window, "in-flight %d exceeded window %d", st.InFlight, st.Window)
-	}
-
-	satWG.Wait()
 }

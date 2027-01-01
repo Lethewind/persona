@@ -10,6 +10,7 @@ import (
 	"net"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -26,6 +27,7 @@ type nodeHooks struct {
 	beforeOpen, dialed func()
 	onEvent            func(event string, params json.RawMessage)
 	halfClose          bool
+	dial               func(addr string) (net.Conn, error) // nil: TCP
 }
 
 func pairWith(t *testing.T, hooks nodeHooks) (hub, node *Mux, hubPeer *rpc.Peer) {
@@ -45,7 +47,11 @@ func pairWith(t *testing.T, hooks nodeHooks) (hub, node *Mux, hubPeer *rpc.Peer)
 	np.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
 		var p struct{ ID, Addr string }
 		_ = json.Unmarshal(params, &p)
-		c, err := net.Dial("tcp", p.Addr)
+		dial := hooks.dial
+		if dial == nil {
+			dial = func(addr string) (net.Conn, error) { return net.Dial("tcp", addr) }
+		}
+		c, err := dial(p.Addr)
 		if err != nil {
 			return nil, err
 		}
@@ -155,36 +161,39 @@ func TestStreamFlushesBeforeClosing(t *testing.T) {
 
 // A reader that stops reading holds the sender at the window: the node stops reading from its connection.
 func TestStreamWindowHoldsTheSender(t *testing.T) {
-	hub, node, hp := pair(t)
-	wrote := make(chan int, 1)
-	addr := listen(t, func(c net.Conn) {
-		defer c.Close()
-		n := 0
-		buf := bytes.Repeat([]byte("y"), chunk)
-		_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
-		for {
-			k, err := c.Write(buf)
-			n += k
-			if err != nil {
-				break
+	synctest.Test(t, func(t *testing.T) {
+		served, c := net.Pipe()
+		hub, node, hp := pairWith(t, nodeHooks{dial: func(string) (net.Conn, error) { return served, nil }})
+		wrote := make(chan int, 1)
+		go func() {
+			defer c.Close()
+			n := 0
+			buf := bytes.Repeat([]byte("y"), chunk)
+			_ = c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+			for {
+				k, err := c.Write(buf)
+				n += k
+				if err != nil {
+					break
+				}
 			}
+			wrote <- n
+		}()
+		conn := dial(t, hub, hp, "s1", "app")
+		defer conn.Close()
+		// With the hub reader stalled, the node must stop at its credit window.
+		<-wrote
+		s := node.lookup("s1")
+		if s == nil {
+			t.Fatal("the stream ended")
 		}
-		wrote <- n
+		s.mu.Lock()
+		inflight := s.inflight
+		s.mu.Unlock()
+		if inflight > window || inflight < window-chunk {
+			t.Fatalf("in flight %d, want about the window %d", inflight, window)
+		}
 	})
-	conn := dial(t, hub, hp, "s1", addr)
-	defer conn.Close()
-	// With the hub reader stalled, the node must stop at its credit window.
-	<-wrote
-	s := node.lookup("s1")
-	if s == nil {
-		t.Fatal("the stream ended")
-	}
-	s.mu.Lock()
-	inflight := s.inflight
-	s.mu.Unlock()
-	if inflight > window || inflight < window-chunk {
-		t.Fatalf("in flight %d, want about the window %d", inflight, window)
-	}
 }
 
 // Asking for a stream that cannot be dialed ends it on both sides.

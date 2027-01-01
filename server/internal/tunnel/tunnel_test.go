@@ -15,7 +15,9 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -123,14 +125,53 @@ func isBuild(path, version string) bool {
 	return err == nil && bytes.Contains(b, []byte(fakeBuild(version)))
 }
 
-// uploadOver runs ServeUpload behind a local listener and uploads src: what the hub does over tailcat.
-func uploadOver(t *testing.T, exe, src string) (error, bool) {
+// pipeListener serves in-memory connections, so a test in a synctest bubble waits on virtual time.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+	end    func()
+}
+
+func newPipeListener() *pipeListener {
+	l := &pipeListener{conns: make(chan net.Conn), closed: make(chan struct{})}
+	l.end = sync.OnceFunc(func() { close(l.closed) })
+	return l
+}
+
+func (l *pipeListener) Accept() (net.Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *pipeListener) Close() error   { l.end(); return nil }
+func (l *pipeListener) Addr() net.Addr { return &net.UnixAddr{Net: "pipe"} }
+
+func (l *pipeListener) dial() net.Conn {
+	c, peer := net.Pipe()
+	l.conns <- peer
+	return c
+}
+
+// uploadOver uploads src to ServeUpload in memory: the waits around the answer and the restart take no real time.
+func uploadOver(t *testing.T, exe, src string) (err error, restarted bool) {
 	t.Helper()
-	ln := listenLocal(t)
+	synctest.Test(t, func(t *testing.T) {
+		ln := newPipeListener()
+		err, restarted = uploadThrough(ln, ln.dial, exe, src)
+	})
+	return err, restarted
+}
+
+// uploadThrough runs ServeUpload behind ln and uploads src: what the hub does over tailcat.
+func uploadThrough(ln net.Listener, dial func() net.Conn, exe, src string) (error, bool) {
 	defer ln.Close()
 	done := make(chan struct{}, 1)
 	go ServeUpload(ln, exe, func() { done <- struct{}{} })
-	c := dialLocal(t, ln)
+	c := dial()
 	defer c.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -139,6 +180,15 @@ func uploadOver(t *testing.T, exe, src string) (error, bool) {
 	case <-done:
 		return err, true
 	case <-time.After(3 * time.Second):
+	}
+	if err == nil {
+		return nil, false
+	}
+	// The refused connection is read for refuseLinger more: a restart after that is one too.
+	select {
+	case <-done:
+		return err, true
+	case <-time.After(refuseLinger):
 		return err, false
 	}
 }
@@ -199,7 +249,9 @@ func TestUploadReplacesTheRunningNode(t *testing.T) {
 		_ = node.Process.Kill()
 		_ = node.Wait()
 	})
-	err, restarted := uploadOver(t, exe, runnableNode(t, t.TempDir(), "tunnel-test-node-v2"))
+	v2 := runnableNode(t, t.TempDir(), "tunnel-test-node-v2")
+	ln := listenLocal(t) // real sockets, where the other uploads here are in memory
+	err, restarted := uploadThrough(ln, func() net.Conn { return dialLocal(t, ln) }, exe, v2)
 	requiref(t, err == nil && restarted, "upload over the running node: %v, restarted %v", err, restarted)
 	if b, err := os.ReadFile(exe); err != nil || !bytes.Contains(b, []byte("tunnel-test-node-v2")) {
 		t.Fatalf("the running node's file was not replaced by v2: %v", err)
@@ -501,26 +553,28 @@ func TestUploadHearsAnEarlyRefusal(t *testing.T) {
 
 // The idle deadline frees a stalled upload so the next binary can install.
 func TestStalledUploadIsDropped(t *testing.T) {
-	exe := fakeBinary(t, t.TempDir(), "v1")
-	// Made before the connection: on Windows it is a build that takes longer than the idle deadline (#32714).
-	next := fakeBinary(t, t.TempDir(), "v2")
-	ln := listenLocal(t)
-	defer ln.Close()
-	go serveUpload(ln, exe, nil, 300*time.Millisecond)
-	stalled := dialLocal(t, ln)
-	defer stalled.Close()
-	_, _ = io.WriteString(stalled, `{"size":100,"sha256":"`+strings.Repeat("0", 64)+`"}`+"\n") // then nothing
-	time.Sleep(time.Second)
-	c := dialLocal(t, ln)
-	defer c.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if err := Upload(ctx, c, next); err != nil {
-		t.Fatalf("upload after a stalled one: %v", err)
-	}
-	if !isBuild(exe, "v2") {
-		t.Fatal("exe is not the v2 build")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		exe := fakeBinary(t, t.TempDir(), "v1")
+		// Made before the connection: on Windows it is a build that takes longer than the idle deadline (#32714).
+		next := fakeBinary(t, t.TempDir(), "v2")
+		ln := newPipeListener()
+		defer ln.Close()
+		go serveUpload(ln, exe, nil, 300*time.Millisecond)
+		stalled := ln.dial()
+		defer stalled.Close()
+		_, _ = io.WriteString(stalled, `{"size":100,"sha256":"`+strings.Repeat("0", 64)+`"}`+"\n") // then nothing
+		time.Sleep(time.Second)
+		c := ln.dial()
+		defer c.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := Upload(ctx, c, next); err != nil {
+			t.Fatalf("upload after a stalled one: %v", err)
+		}
+		if !isBuild(exe, "v2") {
+			t.Fatal("exe is not the v2 build")
+		}
+	})
 }
 
 func requireNoError(t *testing.T, err error) {

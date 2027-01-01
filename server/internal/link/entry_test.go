@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -46,11 +47,12 @@ type fakeEntry struct {
 	connects atomic.Int32           // tunnels it opened
 	mu       sync.Mutex
 	conns    []net.Conn
+	dial     func(addr string) (net.Conn, error)
 }
 
 func newFakeEntry(t *testing.T, target, upstream string) *fakeEntry {
 	t.Helper()
-	e := &fakeEntry{target: target}
+	e := &fakeEntry{target: target, dial: func(addr string) (net.Conn, error) { return net.Dial("tcp", addr) }}
 	e.upstream.Store(upstream)
 	cert, _ := selfSigned(t, entryHost)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(e.serve))
@@ -91,7 +93,7 @@ func (e *fakeEntry) serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "refused", int(code))
 		return
 	}
-	up, err := net.Dial("tcp", e.upstream.Load().(string))
+	up, err := e.dial(e.upstream.Load().(string))
 	if err != nil {
 		http.Error(w, "primary hub is unreachable", http.StatusServiceUnavailable)
 		return
@@ -196,58 +198,62 @@ func TestEntryHubsComeAfterTheComputersOwnRoutes(t *testing.T) {
 // Given only its pairing link, a computer that cannot reach the hub pairs and links through the entry hub the link
 // names, streams included, the hub's pin checked inside; a reconnect goes there at once.
 func TestPairAndLinkThroughAnEntryHub(t *testing.T) {
-	hub := newSSHTestHub(t, "")
-	blocked := newGatedDirectListener(t, hub.target, false)
-	entry := newFakeEntry(t, tunnelTarget(blocked), hub.target)
 	node := newFakeNode(t)
-	path := newConfigPath(t)
-	rawLink := "persona://link?" + url.Values{
-		"url": {"http://127.0.0.1:1"}, "tls": {portOf(blocked.url)}, "fp": {hub.pin}, "hub": {"h1"}, "token": {"jp_pair"},
-		"machine": {"laptop"}, "alt": {"https://" + tunnelTarget(blocked)}, "via": {entry.url}, "via_fp": {entry.pin},
-	}.Encode()
-	c, err := Pair(context.Background(), rawLink, "", "", path)
-	requireThat(t, err == nil, "pair: %v", err)
-	requireThat(t, c.Token == "jd_ssh" && entry.connects.Load() == 1 && blocked.attempts.Load() > 0,
-		"paired %+v (entry tunnels %d, direct attempts %d)", c, entry.connects.Load(), blocked.attempts.Load())
-	saved, err := Load(path)
-	requireNoError(t, err)
-	requireThat(t, slices.Equal(saved.Via, []Entry{{URL: entry.url, FP: entry.pin}}) && saved.Proxy == "", "link.json %+v", saved)
+	synctest.Test(t, func(t *testing.T) {
+		network := newMemoryNetwork(t)
+		hub := network.testHub("")
+		blocked := network.gate("127.0.0.1:18663", hub.target, false)
+		network.noSuchHost(tunnelTarget(blocked))
+		entry := network.entry(entryHost+":18664", tunnelTarget(blocked), hub.target)
+		path := newConfigPath(t)
+		rawLink := "persona://link?" + url.Values{
+			"url": {"http://127.0.0.1:1"}, "tls": {portOf(blocked.url)}, "fp": {hub.pin}, "hub": {"h1"}, "token": {"jp_pair"},
+			"machine": {"laptop"}, "alt": {"https://" + tunnelTarget(blocked)}, "via": {entry.url}, "via_fp": {entry.pin},
+		}.Encode()
+		c, err := Pair(context.Background(), rawLink, "", "", path)
+		requireThat(t, err == nil, "pair: %v", err)
+		requireThat(t, c.Token == "jd_ssh" && entry.connects.Load() == 1 && blocked.attempts.Load() > 0,
+			"paired %+v (entry tunnels %d, direct attempts %d)", c, entry.connects.Load(), blocked.attempts.Load())
+		saved, err := Load(path)
+		requireNoError(t, err)
+		requireThat(t, slices.Equal(saved.Via, []Entry{{URL: entry.url, FP: entry.pin}}) && saved.Proxy == "", "link.json %+v", saved)
 
-	ch, _ := runLink(t, Options{Path: path, Target: node.path, PairCheck: 30 * time.Millisecond, DirectRetryEvery: time.Hour})
-	st := waitFor(t, ch, inState("connected"))
-	requireThat(t, st.Kind == KindEntry && st.Address == entry.url && st.Proxy == "", "status %+v", st)
-	first := <-hub.links
-	requireEqual(t, first.hello.Address, "https://"+tunnelTarget(blocked))
-	checkProxyStream(t, hub, first.conn)
-	requireThat(t, entry.connects.Load() == 3, "tunnels for pairing, the link and its stream: %d", entry.connects.Load())
+		ch, _ := runLink(t, Options{Path: path, Target: node.path, PairCheck: 30 * time.Millisecond, DirectRetryEvery: time.Hour})
+		st := waitFor(t, ch, inState("connected"))
+		requireThat(t, st.Kind == KindEntry && st.Address == entry.url && st.Proxy == "", "status %+v", st)
+		first := <-hub.links
+		requireEqual(t, first.hello.Address, "https://"+tunnelTarget(blocked))
+		checkProxyStream(t, hub, first.conn)
+		requireThat(t, entry.connects.Load() == 3, "tunnels for pairing, the link and its stream: %d", entry.connects.Load())
 
-	// The entry hub restarts: while it is away, the link says that is what fails; then it comes back through it.
-	entry.down.Store(true)
-	entry.drop()
-	waitFor(t, ch, func(s Status) bool {
-		return s.State == "waiting" && strings.Contains(s.Error, defaultText("link-errors.entry_unreachable"))
+		// The entry hub restarts: while it is away, the link says that is what fails; then it comes back through it.
+		entry.down.Store(true)
+		entry.drop()
+		waitFor(t, ch, func(s Status) bool {
+			return s.State == "waiting" && strings.Contains(s.Error, defaultText("link-errors.entry_unreachable"))
+		})
+		entry.down.Store(false)
+		back := waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Conn > st.Conn })
+		requireThat(t, back.Kind == KindEntry && back.Address == entry.url, "after the restart: %+v", back)
+		<-hub.links
+
+		// What worked is remembered: the next dial goes to the entry hub first, the blocked direct address untried.
+		saved, err = Load(path)
+		requireNoError(t, err)
+		memory := routeMemory{path: path, addresses: net.InterfaceAddrs, network: systemDirectNetwork}
+		last := memory.beforeDial(saved)
+		if hint := readRouteHint(path); hint.Kind != "" {
+			requireEqual(t, last, KindEntry)
+		} else {
+			last = KindEntry // no usable local address here to bind a hint to: the run keeps it in memory only
+		}
+		attempts := blocked.attempts.Load()
+		l, err := dialActive(context.Background(), saved, "", last, &memory)
+		requireNoError(t, err)
+		l.closeNow()
+		requireThat(t, l.ep.Kind == KindEntry && blocked.attempts.Load() == attempts, "after an entry link: %+v (direct %d -> %d)",
+			l.ep, attempts, blocked.attempts.Load())
 	})
-	entry.down.Store(false)
-	back := waitFor(t, ch, func(s Status) bool { return s.State == "connected" && s.Conn > st.Conn })
-	requireThat(t, back.Kind == KindEntry && back.Address == entry.url, "after the restart: %+v", back)
-	<-hub.links
-
-	// What worked is remembered: the next dial goes to the entry hub first, the blocked direct address untried.
-	saved, err = Load(path)
-	requireNoError(t, err)
-	memory := routeMemory{path: path, addresses: net.InterfaceAddrs, network: systemDirectNetwork}
-	last := memory.beforeDial(saved)
-	if hint := readRouteHint(path); hint.Kind != "" {
-		requireEqual(t, last, KindEntry)
-	} else {
-		last = KindEntry // no usable local address here to bind a hint to: the run keeps it in memory only
-	}
-	attempts := blocked.attempts.Load()
-	l, err := dialActive(context.Background(), saved, "", last, &memory)
-	requireNoError(t, err)
-	l.closeNow()
-	requireThat(t, l.ep.Kind == KindEntry && blocked.attempts.Load() == attempts, "after an entry link: %+v (direct %d → %d)",
-		l.ep, attempts, blocked.attempts.Load())
 }
 
 // While on an entry hub, Link keeps trying the hub directly; once it answers, the tunnel is left.
