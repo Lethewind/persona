@@ -1,7 +1,6 @@
 package uistream
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -70,7 +69,7 @@ func optionalName[T any](value *T, get func(*T) string) string {
 // Native media and code line links use uncredentialed HTTPS. Legacy avatar and
 // line-link checks omit this restriction, so inspect their source properties here.
 // Native schema/strict generated shape has already excluded arbitrary guest properties.
-func checkSourcePresence(view []byte) error {
+func checkSourcePresence(view any) error {
 	var visit func(any) error
 	visit = func(value any) error {
 		switch obj := value.(type) {
@@ -112,10 +111,5 @@ func checkSourcePresence(view []byte) error {
 		}
 		return nil
 	}
-	var source any
-	// This is canonical native JSON, not a normalized DTO.
-	if err := json.Unmarshal(view, &source); err != nil {
-		return err
-	}
-	return visit(source)
+	return visit(view)
 }

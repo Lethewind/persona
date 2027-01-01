@@ -47,7 +47,7 @@ type node struct {
 type Tree struct {
 	header wire.UIStreamSnapshot
 	root   *node
-	// view is root's serialization, filled once check accepts the tree; a
+	// view is root's serialization, filled when the tree is checked; a
 	// checked tree never changes, so every later reader shares these bytes.
 	view json.RawMessage
 	// ownFrame: DecodeSnapshot made the tree from its own frame (MarshalJSON),
@@ -133,19 +133,31 @@ func (d *Delta) MarshalJSON() ([]byte, error) {
 // DecodeSnapshot bounds and validates source shape before any DTO normalization,
 // then checks the entire native tree. Use AcceptSnapshot on an existing tree.
 func DecodeSnapshot(raw []byte) (*Tree, error) {
-	if err := validateRaw("UIStreamSnapshot", raw, FrameMost); err != nil {
+	source, err := decodeRaw("UIStreamSnapshot", raw, FrameMost)
+	if err != nil {
 		return nil, rejected(err)
 	}
+	object := source.(map[string]any)
+	view := object["view"]
+	// Made before decodeSource, which rewrites integral numbers in place.
+	root := sourceNode(view, "view", object["root_key"].(string))
 	var frame wire.UIStreamSnapshot
-	if err := decodeDTO(raw, &frame); err != nil {
+	normalized, err := decodeSource(source, &frame)
+	if err != nil {
 		return nil, rejected(err)
 	}
 	var obj map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &obj)
-	root := parseNode(obj["view"], "view", frame.RootKey)
-	frame.View = wire.View{} // never retain a mutable DTO tree internally
+	_ = json.Unmarshal(normalized, &obj)
 	t := &Tree{header: frame, root: root}
-	if err := t.check(raw); err != nil { // raw passed validateRaw above
+	t.header.View = wire.View{} // never retain a mutable DTO tree internally
+	t.view = t.root.json()
+	own, _ := t.MarshalJSON()
+	// own encodes the value decodeRaw accepted, so only its size can still fail.
+	if len(own) > FrameMost {
+		return nil, rejected(fmt.Errorf("frame exceeds %d bytes", FrameMost))
+	}
+	t.ownFrame = bytes.Equal(own, raw)
+	if err := t.checkView(view, obj["view"], &frame.View); err != nil {
 		return nil, rejected(err)
 	}
 	return t, nil
@@ -172,21 +184,21 @@ func (t *Tree) AcceptSnapshot(raw []byte) (*Tree, error) {
 }
 
 func DecodeDelta(raw []byte) (*Delta, error) {
-	if err := validateRaw("UIStreamDelta", raw, FrameMost); err != nil {
+	source, err := decodeRaw("UIStreamDelta", raw, FrameMost)
+	if err != nil {
 		return nil, rejected(err)
+	}
+	operations := source.(map[string]any)["operations"].([]any)
+	ops := make([]map[string]json.RawMessage, len(operations))
+	for i, op := range operations {
+		ops[i] = map[string]json.RawMessage{}
+		for k, v := range op.(map[string]any) {
+			ops[i][k] = mustJSON(v)
+		}
 	}
 	var frame wire.UIStreamDelta
-	if err := decodeDTO(raw, &frame); err != nil {
+	if _, err := decodeSource(source, &frame); err != nil {
 		return nil, rejected(err)
-	}
-	var obj map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &obj)
-	var ops []map[string]json.RawMessage
-	_ = json.Unmarshal(obj["operations"], &ops)
-	for _, op := range ops {
-		for k, v := range op {
-			op[k] = canonical(v, false)
-		}
 	}
 	frame.Operations = nil
 	return &Delta{frame: frame, ops: ops}, nil
@@ -276,9 +288,34 @@ func DecodeEvent(raw []byte) (wire.UIStreamEvent, error) {
 	return out, err
 }
 
-// validateRaw walks tokens first: bounds, UTF-8, duplicate members and nesting
-// must be checked before schema/DTO parsers can discard source distinctions.
 func validateRaw(def string, raw []byte, most int) error {
+	if err := scanRaw(raw, most); err != nil {
+		return err
+	}
+	return wire.ValidateJSON(def, raw)
+}
+
+// decodeRaw is validateRaw that also gives the value it validated.
+func decodeRaw(def string, raw []byte, most int) (any, error) {
+	if err := scanRaw(raw, most); err != nil {
+		return nil, err
+	}
+	source, _ := decodeValue(raw) // scanRaw has read all of raw
+	return source, wire.Validate(def, source)
+}
+
+// decodeValue keeps numbers as written.
+func decodeValue(raw []byte) (any, error) {
+	var value any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	err := dec.Decode(&value)
+	return value, err
+}
+
+// scanRaw walks tokens first: bounds, UTF-8, duplicate members and nesting
+// must be checked before schema/DTO parsers can discard source distinctions.
+func scanRaw(raw []byte, most int) error {
 	if len(raw) > most {
 		return fmt.Errorf("frame exceeds %d bytes", most)
 	}
@@ -296,7 +333,7 @@ func validateRaw(def string, raw []byte, most int) error {
 	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("trailing JSON data")
 	}
-	return wire.ValidateJSON(def, raw)
+	return nil
 }
 func scanValue(dec *json.Decoder, depth int) error {
 	tok, err := dec.Token()
@@ -350,19 +387,9 @@ func scanValue(dec *json.Decoder, depth int) error {
 	return err
 }
 
-// DTO integer fields accept schema-valid integral literals such as 1.0 or 1e0;
-// normalize only the detached semantic projection, not the lossless source.
-func canonical(raw []byte, integers bool) json.RawMessage {
-	var value any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	_ = dec.Decode(&value)
-	if integers {
-		value = integerProjection(value)
-	}
-	out, _ := json.Marshal(value)
-	return out
-}
+// DTO integer fields accept schema-valid integral literals such as 1.0 or 1e0.
+// integerProjection writes them as integers in v itself, so whoever needs them
+// as written reads v first.
 func integerProjection(v any) any {
 	switch x := v.(type) {
 	case json.Number:
@@ -382,19 +409,17 @@ func integerProjection(v any) any {
 	return v
 }
 func decodeDTO(raw []byte, out any) error {
-	_, err := decodeNormalizedDTO(raw, out)
+	source, err := decodeValue(raw)
+	if err != nil {
+		return err
+	}
+	_, err = decodeSource(source, out)
 	return err
 }
 
-// decodeNormalizedDTO is decodeDTO that also gives the normalized bytes it
-// decoded out from, which are canonical(raw, true) once it succeeds.
-func decodeNormalizedDTO(raw []byte, out any) (json.RawMessage, error) {
-	var source any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&source); err != nil {
-		return nil, err
-	}
+// decodeSource is decodeDTO of a decoded value. It also gives the normalized
+// bytes it decoded out from, and leaves source's integral numbers as integers.
+func decodeSource(source, out any) (json.RawMessage, error) {
 	if err := exactShape(source, reflect.TypeOf(out)); err != nil {
 		return nil, err
 	}
@@ -402,7 +427,7 @@ func decodeNormalizedDTO(raw []byte, out any) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	dec = json.NewDecoder(bytes.NewReader(normalized))
+	dec := json.NewDecoder(bytes.NewReader(normalized))
 	dec.DisallowUnknownFields()
 	return normalized, dec.Decode(out)
 }
@@ -469,28 +494,36 @@ func exactShape(source any, typ reflect.Type) error {
 }
 
 func parseNode(raw []byte, kind, rootKey string) *node {
-	var props map[string]json.RawMessage
-	_ = json.Unmarshal(raw, &props)
-	n := &node{kind: kind, props: props, key: rootKey}
-	// The children's field comes out before the other properties are made
-	// canonical: each child makes its own properties canonical, and canonical
-	// is idempotent, so the subtree is not encoded again at every level.
-	field := n.childField()
-	var children []json.RawMessage
-	if field != "" {
-		_ = json.Unmarshal(props[field], &children)
-		delete(props, field)
+	source, _ := decodeValue(raw)
+	return sourceNode(source, kind, rootKey)
+}
+
+// sourceNode is the node of a decoded value. The children's field stays out of
+// the properties: each child encodes its own, so no subtree is encoded twice.
+func sourceNode(source any, kind, rootKey string) *node {
+	n := &node{kind: kind, key: rootKey}
+	object, ok := source.(map[string]any)
+	if !ok {
+		return n
 	}
-	for k, v := range props {
-		props[k] = canonical(v, false)
+	n.props = make(map[string]json.RawMessage, len(object))
+	if tag, ok := object["type"]; ok {
+		n.props["type"] = mustJSON(tag) // childField reads it
+	}
+	field := n.childField()
+	for k, v := range object {
+		if k != field {
+			n.props[k] = mustJSON(v)
+		}
 	}
 	if kind != "view" {
-		_ = json.Unmarshal(props["key"], &n.key)
+		_ = json.Unmarshal(n.props["key"], &n.key)
 	}
 	if field != "" {
+		children, _ := object[field].([]any)
 		childKind := map[string]string{"view": "section", "section": "item", "item": "tile"}[kind]
 		for _, child := range children {
-			n.children = append(n.children, parseNode(child, childKind, ""))
+			n.children = append(n.children, sourceNode(child, childKind, ""))
 		}
 	}
 	return n
@@ -547,11 +580,9 @@ func (n *node) find(key string) (found, parent *node, index int) {
 	return nil, nil, 0
 }
 
-// check checks the whole tree. validated is a frame the caller already put
-// through validateRaw as a UIStreamSnapshot (nil: none); validateRaw reads
-// only the bytes, so the tree's own frame is not validated again when it is
-// the same frame.
-func (t *Tree) check(validated []byte) error {
+// check checks a tree made by operations: its own frame as DecodeSnapshot
+// checks a received one, then the whole tree.
+func (t *Tree) check() error {
 	// Serialize the finished tree once; the frame check below and every
 	// accessor after it reuse these bytes.
 	t.view = t.root.json()
@@ -559,33 +590,35 @@ func (t *Tree) check(validated []byte) error {
 	if err != nil {
 		return err
 	}
-	if validated == nil || !bytes.Equal(frame, validated) {
-		if err := validateRaw("UIStreamSnapshot", frame, FrameMost); err != nil {
-			return err
-		}
-	} else {
-		t.ownFrame = true // only a tree check accepts is returned
-	}
-	raw := t.view
-	// Unknown native nested fields must not hide code/config behind legacy schemas
-	// that intentionally tolerate additional properties on snapshot-only models.
-	var v wire.View
-	normalized, err := decodeNormalizedDTO(raw, &v)
+	source, err := decodeRaw("UIStreamSnapshot", frame, FrameMost)
 	if err != nil {
 		return err
 	}
-	// CheckViewJSON's checks on the source, not Component.MarshalJSON:
-	// normalized is canonical(raw, true), made by the same decode, projection
-	// and encoding. The frame above held to UIStreamSnapshot, whose view is
-	// View narrowed, and normalized only writes integral numbers as integers,
-	// so its View schema walk is not repeated.
+	view := source.(map[string]any)["view"]
+	// Unknown native nested fields must not hide code/config behind legacy schemas
+	// that intentionally tolerate additional properties on snapshot-only models.
+	var v wire.View
+	normalized, err := decodeSource(view, &v)
+	if err != nil {
+		return err
+	}
+	return t.checkView(view, normalized, &v)
+}
+
+// checkView checks the whole tree by its view in three forms: the value
+// decodeSource read, and the normalized bytes and DTO it made of it.
+func (t *Tree) checkView(view any, normalized []byte, v *wire.View) error {
+	// CheckViewJSON's checks on the source, not Component.MarshalJSON. The
+	// view's frame held to UIStreamSnapshot, whose view is View narrowed, and
+	// normalized only writes integral numbers as integers, so its View schema
+	// walk is not repeated.
 	if err := wire.CheckValidatedViewJSON(normalized); err != nil {
 		return err
 	}
-	if err := checkBindings(&v); err != nil {
+	if err := checkBindings(v); err != nil {
 		return err
 	}
-	if err := checkSourcePresence(t.view); err != nil { // t.view is t.root.json(), made above
+	if err := checkSourcePresence(view); err != nil {
 		return err
 	}
 	seen := map[string]bool{}
@@ -614,7 +647,7 @@ func (t *Tree) check(validated []byte) error {
 		return err
 	}
 	ids := map[string]bool{}
-	for _, a := range wire.Actions(&v) {
+	for _, a := range wire.Actions(v) {
 		if err := wire.ValidateJSON("UIStreamID", mustJSON(a.ID)); err != nil {
 			return err
 		}

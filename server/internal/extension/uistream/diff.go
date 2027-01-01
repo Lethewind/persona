@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -48,11 +50,12 @@ func Diff(from, to *Tree) (*Delta, bool, error) {
 		d = rootReplacement()
 	} else {
 		staged := from.root.clone()
+		seen := map[string]bool{}
 		emit := func(op map[string]json.RawMessage) error {
 			if err := reduce(staged, op); err != nil {
 				return err
 			}
-			if err := checkTopology(staged); err != nil {
+			if err := checkTopology(staged, seen); err != nil {
 				return err
 			}
 			d.ops = append(d.ops, op)
@@ -108,7 +111,7 @@ func reproduces(from *Tree, d *Delta, to *Tree, snapshot []byte) error {
 		return nil
 	}
 	result.view = nil // check fills it in
-	if err := result.check(nil); err != nil {
+	if err := result.check(); err != nil {
 		return rejected(err)
 	}
 	if !bytes.Equal(result.viewJSON(), to.viewJSON()) {
@@ -175,7 +178,7 @@ func diffChildren(staged, target *node, emit func(map[string]json.RawMessage) er
 						return err
 					}
 				}
-				if !bytes.Equal(current.json(), desired.json()) {
+				if !sameNode(current, desired) {
 					if err := emit(operation("replace", "key", current.key, "item", desired.json())); err != nil {
 						return err
 					}
@@ -219,7 +222,14 @@ func diffChildren(staged, target *node, emit func(map[string]json.RawMessage) er
 	}
 	return nil
 }
-func equalProps(a, b *node) bool { return bytes.Equal(mustJSON(a.props), mustJSON(b.props)) }
+
+// sameNode reports whether a and b encode alike; their properties are canonical.
+func sameNode(a, b *node) bool {
+	return equalProps(a, b) && slices.EqualFunc(a.children, b.children, sameNode)
+}
+func equalProps(a, b *node) bool {
+	return maps.EqualFunc(a.props, b.props, func(x, y json.RawMessage) bool { return bytes.Equal(x, y) })
+}
 func operation(op string, pairs ...any) map[string]json.RawMessage {
 	out := map[string]json.RawMessage{"op": mustJSON(op)}
 	for i := 0; i < len(pairs); i += 2 {

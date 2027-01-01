@@ -17,7 +17,7 @@ func Apply(t *Tree, d *Delta) (*Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := next.check(nil); err != nil {
+	if err := next.check(); err != nil {
 		return nil, rejected(err)
 	}
 	return next, nil
@@ -44,11 +44,12 @@ func replay(t *Tree, d *Delta) (*Tree, error) {
 	}
 	next := &Tree{header: t.header, root: t.root.clone()}
 	next.header.Version = want
+	seen := map[string]bool{}
 	for i, op := range d.ops {
 		if err := reduce(next.root, op); err != nil {
 			return nil, rejected(fmt.Errorf("operation %d: %w", i, err))
 		}
-		if err := checkTopology(next.root); err != nil {
+		if err := checkTopology(next.root, seen); err != nil {
 			return nil, rejected(fmt.Errorf("operation %d: %w", i, err))
 		}
 	}
@@ -155,8 +156,10 @@ func removeAt(children []*node, index int) []*node {
 	children[len(children)-1] = nil
 	return children[:len(children)-1]
 }
-func checkTopology(root *node) error {
-	seen := map[string]bool{}
+
+// checkTopology fills seen anew, so that one map serves every operation of a batch.
+func checkTopology(root *node, seen map[string]bool) error {
+	clear(seen)
 	count := 0
 	var visit func(*node, int) error
 	visit = func(n *node, depth int) error {
