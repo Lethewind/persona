@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
@@ -39,9 +40,12 @@ func TestSearchReindexUsesTheManagersOwnDatabase(t *testing.T) {
 	if err := managerconf.WriteManagerConfig(dir, c); err != nil {
 		t.Fatal(err)
 	}
-	short, cancel := context.WithTimeout(ctx, 3*time.Second) // not the 30 s a database coming up is given
-	defer cancel()
-	err := cmdSearchReindex(short, e, []string{"--dir", dir})
+	var err error
+	synctest.Test(t, func(t *testing.T) { // the dials are refused at once: only the pauses between them take time
+		short, cancel := context.WithTimeout(ctx, 3*time.Second) // not the 30 s a database coming up is given
+		defer cancel()
+		err = cmdSearchReindex(short, e, []string{"--dir", dir})
+	})
 	if err == nil || errors.As(err, &ce) || !strings.Contains(err.Error(), "manager m-0a1b2c's database persona_mgr_work") {
 		t.Fatalf("its own database: %v", err)
 	}

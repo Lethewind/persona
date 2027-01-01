@@ -303,6 +303,7 @@ func TestBootPreCommitRollbackFiveInjectionPoints(t *testing.T) {
 	}
 	for _, tc := range points {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // each point migrates a database of its own
 			dsn, _ := upgradetest.Database(t, base, db.HubSet)
 			d, err := db.Attach(t.Context(), dsn, db.HubSet)
 			if err != nil {

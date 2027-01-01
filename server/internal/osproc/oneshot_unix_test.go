@@ -43,6 +43,9 @@ func TestOneShotLeavesItsGroupEmpty(t *testing.T) {
 	} {
 		for method, call := range calls {
 			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				if tc.held { // waits out WaitDelay twice; the others race init to a killed worker, so they run alone
+					t.Parallel()
+				}
 				// start runs the script once; its worker's pid comes on descriptor 3 once the output is written.
 				start := func(ready func(*exec.Cmd) runner) (result, *exec.Cmd, int) {
 					t.Helper()

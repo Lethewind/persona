@@ -124,6 +124,7 @@ func TestFullClientRunsInAPTYAndLeavesNothingBehind(t *testing.T) {
 func TestFullClientCloseEndsAClientThatIgnoresTheHangup(t *testing.T) {
 	// A client that ignores HUP and TERM only goes on KILL, which Close sends to the process group.
 	c := &Client{Bin: fakeFullHerdr(t, "  trap '' HUP TERM\n  while :; do sleep 0.05; done")}
+	t.Parallel() // after the script is written: another test's fork could hold it open and make its exec fail
 	var out capture
 	fc, err := c.StartFull(FullOptions{Session: "lab", Cols: 80, Rows: 24}, out.add)
 	if err != nil {

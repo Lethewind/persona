@@ -2,12 +2,14 @@ package compaction
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -194,57 +196,65 @@ func TestCompactHookCanFallBackDuringSlowWrite(t *testing.T) {
 }
 
 func TestCaptureSessionDoesNotStarveBehindStripeWait(t *testing.T) {
-	dir := t.TempDir()
 	const id = "starve"
-	file := filepath.Join(dir, id+".jsonl")
-	if err := os.WriteFile(file, []byte(`{"type":"user","sessionId":"starve","message":{"content":"Check plan.md:42"}}`+"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	dir, today := t.TempDir(), time.Now().Round(0)
+	// A channel belongs to the bubble that made it: the stripe's is made in this one and not left to other tests.
+	stripe := &stripes[sha256.Sum256([]byte(path(dir, id)))[0]%64]
+	renew := func() { stripe.once, stripe.token = sync.Once{}, nil }
+	renew()
+	defer renew()
+	synctest.Test(t, func(t *testing.T) {
+		<-time.After(time.Until(today)) // the bubble starts in 2000; the snapshot's age is read off its file's time
+		file := filepath.Join(dir, id+".jsonl")
+		if err := os.WriteFile(file, []byte(`{"type":"user","sessionId":"starve","message":{"content":"Check plan.md:42"}}`+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
 
-	saved := ""
-	loadSaved := func() string { return saved }
-	saveRecord := func(record string) bool {
-		saved = record
-		return true
-	}
+		saved := ""
+		loadSaved := func() string { return saved }
+		saveRecord := func(record string) bool {
+			saved = record
+			return true
+		}
 
-	unlock := acquire(t.Context(), path(dir, id))
-	if unlock == nil {
-		t.Fatal("could not hold the checkpoint stripe")
-	}
-	release := sync.OnceFunc(unlock)
-	t.Cleanup(release)
+		unlock := acquire(t.Context(), path(dir, id))
+		if unlock == nil {
+			t.Fatal("could not hold the checkpoint stripe")
+		}
+		release := sync.OnceFunc(unlock)
+		t.Cleanup(release)
 
-	// Hold the stripe longer than the two-second execution budget. The
-	// timer models the lock owner, independent of goroutine scheduling.
-	timer := time.AfterFunc(2200*time.Millisecond, release)
-	defer timer.Stop()
+		// Hold the stripe longer than the two-second execution budget. The
+		// timer models the lock owner, independent of goroutine scheduling.
+		timer := time.AfterFunc(2200*time.Millisecond, release)
+		defer timer.Stop()
 
-	cancelled, cancel := context.WithCancel(t.Context())
-	cancel()
-	if CaptureSession(cancelled, dir, id, file, Discussion(), loadSaved, saveRecord) {
-		t.Fatal("cancelled parent unexpectedly succeeded")
-	}
+		cancelled, cancel := context.WithCancel(t.Context())
+		cancel()
+		if CaptureSession(cancelled, dir, id, file, Discussion(), loadSaved, saveRecord) {
+			t.Fatal("cancelled parent unexpectedly succeeded")
+		}
 
-	short, cancelShort := context.WithTimeout(t.Context(), 25*time.Millisecond)
-	defer cancelShort()
-	if CaptureSession(short, dir, id, file, Discussion(), loadSaved, saveRecord) || short.Err() != context.DeadlineExceeded {
-		t.Fatal("waiting for the stripe should honor the parent deadline")
-	}
+		short, cancelShort := context.WithTimeout(t.Context(), 25*time.Millisecond)
+		defer cancelShort()
+		if CaptureSession(short, dir, id, file, Discussion(), loadSaved, saveRecord) || short.Err() != context.DeadlineExceeded {
+			t.Fatal("waiting for the stripe should honor the parent deadline")
+		}
 
-	start := time.Now()
-	if !CaptureSession(t.Context(), dir, id, file, Discussion(), loadSaved, saveRecord) {
-		t.Fatalf("queued capture failed after %v", time.Since(start))
-	}
-	if elapsed := time.Since(start); elapsed < 2*time.Second {
-		t.Fatalf("stripe wait was only %v, want at least two seconds", elapsed)
-	}
-	if saved == "" {
-		t.Fatal("session update was not published")
-	}
-	if Restore(Load(dir, id), Discussion()) == "" {
-		t.Fatal("published snapshot not loadable")
-	}
+		start := time.Now()
+		if !CaptureSession(t.Context(), dir, id, file, Discussion(), loadSaved, saveRecord) {
+			t.Fatalf("queued capture failed after %v", time.Since(start))
+		}
+		if elapsed := time.Since(start); elapsed < 2*time.Second {
+			t.Fatalf("stripe wait was only %v, want at least two seconds", elapsed)
+		}
+		if saved == "" {
+			t.Fatal("session update was not published")
+		}
+		if Restore(Load(dir, id), Discussion()) == "" {
+			t.Fatal("published snapshot not loadable")
+		}
+	})
 }
 
 func BenchmarkCaptureSession(b *testing.B) {

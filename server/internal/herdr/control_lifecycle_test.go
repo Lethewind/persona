@@ -379,6 +379,7 @@ func TestStartControlCancelKillsDescendantProcessGroup(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Parallel() // after the script is written: another test's fork could hold it open and make its exec fail
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -450,6 +451,7 @@ func TestControlCloseKillsDescendantHoldingStderr(t *testing.T) {
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	t.Parallel() // after the script is written: another test's fork could hold it open and make its exec fail
 
 	ctrl, err := (&Client{Bin: bin}).StartControl(context.Background(), "w1:p1", 80, 24, false, func(Frame) {})
 	if err != nil {

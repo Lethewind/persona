@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,19 +30,50 @@ import (
 // a command addresses and, for the old database, must make no tables at all.
 func commandDatabase(t *testing.T, sets db.Sets) string {
 	t.Helper()
+	return commandDatabases(t, sets)[0]
+}
+
+// commandDatabases makes one such database for each of sets, all at the same time.
+func commandDatabases(t *testing.T, sets ...db.Sets) []string {
+	t.Helper()
 	base := os.Getenv(dbtest.Env)
 	if base == "" {
 		t.Skip(dbtest.Env + " not set")
 	}
-	ctx := context.Background()
-	name := dbtest.Scratch(base)
+	urls, errs := make([]string, len(sets)), make([]error, len(sets))
+	var wg sync.WaitGroup
+	for i, set := range sets {
+		name := dbtest.Scratch(base)
+		dropCommandDatabase(t, base, name)
+		wg.Go(func() { urls[i], errs[i] = makeCommandDatabase(context.Background(), base, name, set) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatal(err)
+	}
+	return urls
+}
+
+func makeCommandDatabase(ctx context.Context, base, name string, sets db.Sets) (string, error) {
 	url, err := db.WithDatabase(base, name)
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
 	if _, err := db.EnsureDatabase(ctx, url); err != nil {
-		t.Fatal(err)
+		return "", err
 	}
+	if sets != 0 {
+		d, err := db.Open(ctx, url, sets)
+		if err != nil {
+			return "", err
+		}
+		d.Close()
+	}
+	return url, nil
+}
+
+// dropCommandDatabase drops the database when the test ends.
+func dropCommandDatabase(t *testing.T, base, name string) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -52,14 +84,6 @@ func commandDatabase(t *testing.T, sets db.Sets) string {
 		defer admin.Close(context.WithoutCancel(ctx))
 		_, _ = admin.Exec(ctx, `DROP DATABASE IF EXISTS `+pgx.Identifier{name}.Sanitize()+` WITH (FORCE)`)
 	})
-	if sets != 0 {
-		d, err := db.Open(ctx, url, sets)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d.Close()
-	}
-	return url
 }
 
 // commandHome points the commands at hub.json naming shared; PERSONA_DATABASE_URL, which overrides it in the
@@ -205,8 +229,8 @@ func assertAssistantCommandTakesNoArguments(t *testing.T, command, message strin
 // the manager's database stay. An argument and an unknown flag are its own usage errors.
 func TestDropSharedCommandPreviewsThenDrops(t *testing.T) {
 	ctx := context.Background()
-	shared := commandDatabase(t, db.AllSets)
-	own := commandDatabase(t, db.ManagerSet)
+	made := commandDatabases(t, db.AllSets, db.ManagerSet)
+	shared, own := made[0], made[1]
 	home := commandHome(t, shared)
 	var out, stderr strings.Builder
 	if err := dropSharedCommand(ctx, nil, &out, &stderr); err == nil || !strings.Contains(err.Error(), "has not moved") {

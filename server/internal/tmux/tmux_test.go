@@ -83,6 +83,7 @@ load-buffer) cat > /dev/null ;;
 paste-buffer) exec sleep 30 ;;
 esac
 `)
+	t.Parallel() // after the script is written: another test's fork could hold it open and make its exec fail
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	if err := (Client{Bin: bin}).SendText(ctx, "%1", "hello"); err == nil {
@@ -97,18 +98,22 @@ esac
 // A load the client gives up on (ctx ended, or a tmux wrapper that hangs after the server took the text) may still have
 // left the buffer on the server: it is deleted too, and nothing is pasted.
 func TestTmuxSendTextDeletesTheBufferWhenTheLoadFails(t *testing.T) {
-	for _, c := range []struct{ name, load string }{
-		{"load outlives its context", "cat > /dev/null; exec sleep 30"},
-		{"load fails", "cat > /dev/null; echo 'server exited unexpectedly' >&2; exit 1"},
-	} {
+	cases := []struct{ name, load, bin, calls string }{
+		{name: "load outlives its context", load: "cat > /dev/null; exec sleep 30"},
+		{name: "load fails", load: "cat > /dev/null; echo 'server exited unexpectedly' >&2; exit 1"},
+	}
+	for i := range cases {
+		cases[i].bin, cases[i].calls = fakeTmux(t, "case \"$1\" in\nload-buffer) "+cases[i].load+" ;;\nesac\n")
+	}
+	t.Parallel() // after the scripts are written, as above
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			bin, calls := fakeTmux(t, "case \"$1\" in\nload-buffer) "+c.load+" ;;\nesac\n")
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			if err := (Client{Bin: bin}).SendText(ctx, "%1", "my secret answer"); err == nil {
+			if err := (Client{Bin: c.bin}).SendText(ctx, "%1", "my secret answer"); err == nil {
 				t.Fatal("SendText with a failed load = nil error")
 			}
-			log := readCalls(t, calls)
+			log := readCalls(t, c.calls)
 			if len(log) != 2 || !strings.HasPrefix(log[0], "load-buffer") || !strings.HasPrefix(log[1], "delete-buffer") ||
 				bufferOf(log[0]) == "" || bufferOf(log[1]) != bufferOf(log[0]) {
 				t.Fatalf("calls = %q, want load-buffer then delete-buffer of the same buffer", log)
@@ -178,6 +183,7 @@ echo $! > "$DIR/holder"
 wait
 `)
 	killHolder(t, filepath.Join(filepath.Dir(bin), "holder"))
+	t.Parallel() // after the script is written, as above
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
@@ -197,6 +203,7 @@ sleep 30 &
 echo $! > "$DIR/holder"
 `)
 	killHolder(t, filepath.Join(filepath.Dir(bin), "holder"))
+	t.Parallel() // after the script is written, as above
 	start := time.Now()
 	out, err := Client{Bin: bin}.Capture(context.Background(), "%1", "", 0, false)
 	if elapsed := time.Since(start); elapsed > 5*time.Second {
