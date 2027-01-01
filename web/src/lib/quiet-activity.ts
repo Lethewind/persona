@@ -135,12 +135,18 @@ export function splitBackgroundActivity(
   const timeline: ChatLine[] = [];
   const activity: BackgroundActivityRound[] = [];
   const hidden = new Set<string>();
+  const times = feed.map((item) => time(item.at));
   for (const line of lines) {
     if (!isBackgroundRound(line)) {
       timeline.push(line);
       continue;
     }
-    const cards = feed.filter((item) => (from === undefined || time(item.at) >= from) && inRound(item, line, settlement));
+    // The round's window first, at millisecond precision: it leaves out almost every card before inRound's lookups.
+    const start = time(line.start), until = time(line.until);
+    const cards = feed.filter((item, i) => {
+      const at = times[i]!;
+      return at >= start && !(at > until) && (from === undefined || at >= from) && inRound(item, line, settlement);
+    });
     for (const item of cards) hidden.add(item.id);
     activity.push({ line, feed: cards });
   }

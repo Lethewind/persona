@@ -1222,9 +1222,18 @@ function sameFeedCausal(a: FeedItem, b: FeedItem): boolean {
     && a.causal_seq === b.causal_seq && a.causal_epoch === b.causal_epoch;
 }
 
+// Each card's U7 time in nanoseconds, 0 when Unknown. The chat sorts its whole feed at every new transcript item; a card
+// is replaced, never edited, so its time is parsed once.
+const feedTimes = new WeakMap<FeedItem, bigint>();
+function feedTimeNs(item: FeedItem): bigint {
+  let ns = feedTimes.get(item);
+  if (ns === undefined) feedTimes.set(item, ns = u7TimeKey({ at: item.at }).valueNs);
+  return ns;
+}
+
 /** Unified U7 feed time order: known nanosecond/millisecond scale first, Unknown last, id tie-break. */
 export function compareFeedTime(a: FeedItem, b: FeedItem): number {
-  return u7CompareTime({ id: a.id, at: a.at }, { id: b.id, at: b.at });
+  return u7CompareTime({ id: a.id, at_ns: feedTimeNs(a) }, { id: b.id, at_ns: feedTimeNs(b) });
 }
 
 /** Puts items into a conversation's feed, oldest first, without repeats; one it has whose body changed (a message
@@ -3072,7 +3081,6 @@ function weaveChronologicalFeedRows(rows: DisplayLine[], cards: readonly FeedIte
   if (!cards.length) return rows;
   const bounds = exchangeBounds(rows.map((row) => (row.kind === "chat" ? row.line : undefined)), openings);
   const sorted = [...cards].sort(compareFeedTime);
-  const cardKeys = sorted.map((item) => u7TimeKey({ at: item.at }));
   // Bound chronological interleaving against anchored/settled feed rows by the next exchange's start so a
   // clock-skewed anchored row never pulls an unanchored card ahead of a later turn.
   const nextChatAt: (bigint | undefined)[] = new Array(rows.length);
@@ -3092,8 +3100,8 @@ function weaveChronologicalFeedRows(rows: DisplayLine[], cards: readonly FeedIte
         const tiesBeforeFold = row.line.kind === "background_fold"
           && previous?.kind === "chat" && previous.line.kind === "background_fold";
         while (next < sorted.length) {
-          const key = cardKeys[next]!;
-          if (key.bucket !== 0 || !(key.valueNs < at || (tiesBeforeFold && key.valueNs === at))) break;
+          const ns = feedTimeNs(sorted[next]!);
+          if (!ns || !(ns < at || (tiesBeforeFold && ns === at))) break;
           merged.push({ kind: "feed", id: "feed-" + sorted[next]!.id, item: sorted[next]! });
           next++;
         }
@@ -3101,10 +3109,10 @@ function weaveChronologicalFeedRows(rows: DisplayLine[], cards: readonly FeedIte
     } else if (row.kind === "feed") {
       const upperBound = nextChatAt[index];
       while (next < sorted.length) {
-        const key = cardKeys[next]!;
-        if (key.bucket !== 0) break;
-        if (upperBound !== undefined && !(key.valueNs < upperBound)) break;
-        if (u7CompareTime({ id: sorted[next]!.id, at: sorted[next]!.at }, { id: row.item.id, at: row.item.at }) >= 0) break;
+        const ns = feedTimeNs(sorted[next]!);
+        if (!ns) break;
+        if (upperBound !== undefined && !(ns < upperBound)) break;
+        if (compareFeedTime(sorted[next]!, row.item) >= 0) break;
         merged.push({ kind: "feed", id: "feed-" + sorted[next]!.id, item: sorted[next]! });
         next++;
       }
@@ -3127,7 +3135,6 @@ function appendQuickResults(targetRows: DisplayLine[], line: ChatLine): void {
 function legacyDisplayLines(lines: ChatLine[], feed: readonly FeedItem[], items: readonly Item[] | undefined, complete: boolean): DisplayLine[] {
   const bounds = feed.length ? exchangeBounds(lines, openingsOf(lines, items, complete)) : [];
   const orderedFeed = [...feed].sort(compareFeedTime);
-  const feedKeys = orderedFeed.map((item) => u7TimeKey({ at: item.at }));
   const result: DisplayLine[] = [];
   let next = 0;
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
@@ -3138,8 +3145,8 @@ function legacyDisplayLines(lines: ChatLine[], feed: readonly FeedItem[], items:
       // between them rather than after the second one; strict ordering is kept for every other line kind.
       const tiesBeforeFold = line.kind === "background_fold" && lines[lineIndex - 1]?.kind === "background_fold";
       while (next < orderedFeed.length) {
-        const key = feedKeys[next]!;
-        if (key.bucket !== 0 || !(key.valueNs < at || (tiesBeforeFold && key.valueNs === at))) break;
+        const ns = feedTimeNs(orderedFeed[next]!);
+        if (!ns || !(ns < at || (tiesBeforeFold && ns === at))) break;
         result.push({ kind: "feed", id: "feed-" + orderedFeed[next]!.id, item: orderedFeed[next]! });
         next++;
       }
