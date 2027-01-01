@@ -8,6 +8,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"math/bits"
 )
 
 // Marshaled holds trusted, compact JSON. Notify can copy it directly into the outgoing envelope.
@@ -168,7 +169,9 @@ func (p *Peer) notifyRoute(ctx context.Context, event string, params any, r rout
 	trace, lineage, epoch := traceOf(ctx), lineageOf(ctx), p.outboundEpoch(ctx)
 	_, err := p.sendPrepared(ctx, r, frameLabel{kind: kind, name: event}, false, func() ([]byte, error) {
 		layout := rawEnvelope{head: eventHead, name: event, field: envelopeFieldWithEpoch(trace, lineage, epoch)}
-		if len(body) > 0 && plain(event) && (trusted || compactValue(body, 0) == len(body)) {
+		// U+2028 and U+2029 are all that encoding/json rewrites in a compact RawMessage here.
+		if len(body) > 0 && plain(event) && (trusted || compactValue(body, 0) == len(body) &&
+			!bytes.Contains(body, []byte("\u2028")) && !bytes.Contains(body, []byte("\u2029"))) {
 			size := layout.size(len(body))
 			if limit := p.writeLimit(); limit > 0 && size > limit {
 				return nil, p.writeTooLarge(FrameEvent, event, size, limit)
@@ -265,14 +268,67 @@ func simpleStringEnd(b []byte) int {
 	return -1
 }
 
-// compactValue recognizes the common compact dialect; everything else uses encoding/json.
+// stringEnd finds the closing quote of a string inside a value. The value stays encoded, so unlike simpleStringEnd it
+// takes valid escapes and all non-ASCII bytes: encoding/json does not check UTF-8 in a raw value either.
+func stringEnd(b []byte) int {
+	const ones uint64 = 0x0101010101010101
+	const high = ones * 0x80
+	for i := 0; i < len(b); {
+		if len(b)-i >= 8 {
+			w := binary.LittleEndian.Uint64(b[i:])
+			quote, slash := w^(ones*'"'), w^(ones*'\\')
+			// A borrow starts at a real stop and only moves up, so the lowest flag is never a false one.
+			stop := ((w-ones*0x20)&^w | (quote-ones)&^quote | (slash-ones)&^slash) & high
+			if stop == 0 {
+				i += 8
+				continue
+			}
+			i += bits.TrailingZeros64(stop) / 8
+		}
+		switch c := b[i]; {
+		case c == '"':
+			return i
+		case c < 0x20:
+			return -1
+		case c == '\\' && i+1 < len(b):
+			i++
+			switch b[i] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'u':
+				if len(b)-i < 5 {
+					return -1
+				}
+				for _, c := range b[i+1 : i+5] {
+					if (c < '0' || c > '9') && (c|0x20 < 'a' || c|0x20 > 'f') {
+						return -1
+					}
+				}
+				i += 4
+			default:
+				return -1
+			}
+		}
+		i++
+	}
+	return -1
+}
+
+// digits returns the end of the digits starting at i.
+func digits(b []byte, i int) int {
+	for i < len(b) && b[i] >= '0' && b[i] <= '9' {
+		i++
+	}
+	return i
+}
+
+// compactValue recognizes compact JSON; whitespace and deep nesting use encoding/json.
 func compactValue(b []byte, depth int) int {
 	if len(b) == 0 || depth >= 64 {
 		return 0
 	}
 	switch b[0] {
 	case '"':
-		if i := simpleStringEnd(b[1:]); i >= 0 {
+		if i := stringEnd(b[1:]); i >= 0 {
 			return i + 2
 		}
 	case '{', '[':
@@ -290,7 +346,7 @@ func compactValue(b []byte, depth int) int {
 				if b[i] != '"' {
 					return 0
 				}
-				j := simpleStringEnd(b[i+1:])
+				j := stringEnd(b[i+1:])
 				if j < 0 {
 					return 0
 				}
@@ -328,16 +384,34 @@ func compactValue(b []byte, depth int) int {
 		if bytes.HasPrefix(b, []byte("null")) {
 			return 4
 		}
-	case '0':
-		return 1
-	default:
-		if b[0] >= '1' && b[0] <= '9' {
-			i := 1
-			for i < len(b) && b[i] >= '0' && b[i] <= '9' {
-				i++
-			}
-			return i
+	case '-':
+		if len(b) > 1 && b[1] >= '0' && b[1] <= '9' {
+			return 1 + compactValue(b[1:], depth) // a broken number leaves its digit, which no caller takes
 		}
+	default:
+		if b[0] < '0' || b[0] > '9' {
+			return 0
+		}
+		i := 1
+		if b[0] != '0' {
+			i = digits(b, 1)
+		}
+		if i < len(b) && b[i] == '.' {
+			from := i + 1
+			if i = digits(b, from); i == from {
+				return 0
+			}
+		}
+		if i < len(b) && b[i]|0x20 == 'e' {
+			from := i + 1
+			if from < len(b) && (b[from] == '+' || b[from] == '-') {
+				from++
+			}
+			if i = digits(b, from); i == from {
+				return 0
+			}
+		}
+		return i
 	}
 	return 0
 }
