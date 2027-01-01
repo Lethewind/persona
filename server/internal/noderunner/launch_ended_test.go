@@ -160,6 +160,7 @@ func TestUnacknowledgedLaunchLeavesNoEndedEvidence(t *testing.T) {
 }
 
 func TestFastExitingChildAcknowledgedLaunchRecordsEndedEvidence(t *testing.T) {
+	t.Parallel() // Run waits 5 real seconds for a first controller that never dials
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -199,12 +200,11 @@ func TestFastExitingChildAcknowledgedLaunchRecordsEndedEvidence(t *testing.T) {
 	t.Run("ready_nil", func(t *testing.T) {
 		dir := runnerDir(t)
 		const conv = "ack-fast-nil"
-		t.Setenv("PERSONA_RUNNER_TEST_CHILD", "1")
-		t.Setenv("PERSONA_RUNNER_TEST_EXIT", "0")
 		if err := Run(context.Background(), Options{
-			dataDir: dir,
-			conv:    conv,
-			command: []string{binary, "-test.run=^TestRunnerChild$"},
+			dataDir:     dir,
+			conv:        conv,
+			command:     []string{binary, "-test.run=^TestRunnerChild$"},
+			environment: append(os.Environ(), "PERSONA_RUNNER_TEST_CHILD=1", "PERSONA_RUNNER_TEST_EXIT=0"),
 		}); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
@@ -214,12 +214,11 @@ func TestFastExitingChildAcknowledgedLaunchRecordsEndedEvidence(t *testing.T) {
 	t.Run("ready_returns_nil_after_child_exit", func(t *testing.T) {
 		dir := runnerDir(t)
 		const conv = "ack-fast-ready"
-		t.Setenv("PERSONA_RUNNER_TEST_CHILD", "1")
-		t.Setenv("PERSONA_RUNNER_TEST_EXIT", "0")
 		if err := Run(context.Background(), Options{
-			dataDir: dir,
-			conv:    conv,
-			command: []string{binary, "-test.run=^TestRunnerChild$"},
+			dataDir:     dir,
+			conv:        conv,
+			command:     []string{binary, "-test.run=^TestRunnerChild$"},
+			environment: append(os.Environ(), "PERSONA_RUNNER_TEST_CHILD=1", "PERSONA_RUNNER_TEST_EXIT=0"),
 			ready: func(m runnerproto.Metadata) error {
 				waitChildIdentityGone(t, m.ChildPID, m.ChildStartTime)
 				return nil

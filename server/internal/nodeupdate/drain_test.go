@@ -515,6 +515,9 @@ func TestDeclaredSupervisorLongDrainConfirmsAndPostExecCrashRollsBack(t *testing
 			if err := copyFile(old, exe); err != nil {
 				t.Fatal(err)
 			}
+			// From here on: each case has its own directory and processes. The copy above comes first, while nothing else
+			// starts a process that could inherit its descriptor and make the exec fail with "text file busy".
+			t.Parallel()
 			oldHash := hash(t, exe)
 			proof := filepath.Join(dir, "proof")
 			gate := filepath.Join(dir, "release-drain")

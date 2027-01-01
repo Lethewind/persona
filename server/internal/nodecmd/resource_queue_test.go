@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	rq "github.com/nwverse/persona/server/internal/resourcequeue"
 )
@@ -53,7 +54,15 @@ func TestGateNewJoinedCachedSubmitExactlyOnce(t *testing.T) {
 				return json.Unmarshal(raw, out)
 			}
 			var stdout, stderr bytes.Buffer
-			code := gateCommand(context.Background(), []string{"example", strings.Repeat("a", 40), "web"}, strings.NewReader(""), &stdout, &stderr)
+			var code int
+			gate := func(t *testing.T) {
+				code = gateCommand(t.Context(), []string{"example", strings.Repeat("a", 40), "web"}, strings.NewReader(""), &stdout, &stderr)
+			}
+			if status == "joined" { // asks for the outcome every two seconds, here of virtual time, and starts no process
+				synctest.Test(t, gate)
+			} else {
+				gate(t)
+			}
 			if code != 0 || stdout.String() != "RESULT=example-run\nEXIT_CODE=0\n" {
 				t.Fatalf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 			}

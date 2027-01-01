@@ -411,6 +411,7 @@ func (m *installSM) Resolve(t *rapid.T) {
 // TestRapidInstallStateMachineRandomWalk drives the journal through arbitrary
 // legal and illegal operations and checks the model, persistence and gates.
 func TestRapidInstallStateMachineRandomWalk(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	rapid.Check(t, func(rt *rapid.T) {
 		home, err := os.MkdirTemp(root, "sm-*")
@@ -426,6 +427,7 @@ func TestRapidInstallStateMachineRandomWalk(t *testing.T) {
 // randomized plain and cutover lifecycle reaches its terminal phase and survives
 // a fresh process re-read, with admission open only at the right boundary.
 func TestRapidInstallHappyPathsPersist(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	rapid.Check(t, func(rt *rapid.T) {
 		home, err := os.MkdirTemp(root, "happy-*")
@@ -527,6 +529,7 @@ func TestRapidInstallHappyPathsPersist(t *testing.T) {
 // TestRapidRollbackBoundaryVerdicts checks the exact rollback verdict table
 // across randomized phases without a restore callback.
 func TestRapidRollbackBoundaryVerdicts(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	rapid.Check(t, func(rt *rapid.T) {
 		home, err := os.MkdirTemp(root, "rollback-*")

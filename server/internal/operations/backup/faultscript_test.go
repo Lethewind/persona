@@ -393,7 +393,11 @@ func runFaultScript(t *testing.T, script []int, originals [2]bool, stats *faultS
 // parts having a database before the restore), and a fixed random set of
 // longer scripts over every combination of the parts having one or not.
 func TestSwapSurvivesEveryFaultScript(t *testing.T) {
-	stats := &faultStats{}
+	type faultRun struct {
+		script    []int
+		originals [2]bool
+	}
+	var runs []faultRun
 	exhaustive := 8
 	if testing.Short() {
 		exhaustive = 7
@@ -402,12 +406,12 @@ func TestSwapSurvivesEveryFaultScript(t *testing.T) {
 	for i := 0; i < exhaustive; i++ {
 		total *= callOutcomes
 	}
-	script := make([]int, exhaustive)
 	for code := 0; code < total; code++ {
+		script := make([]int, exhaustive)
 		for i, rest := 0, code; i < exhaustive; i, rest = i+1, rest/callOutcomes {
 			script[i] = rest % callOutcomes
 		}
-		runFaultScript(t, script, [2]bool{true, true}, stats)
+		runs = append(runs, faultRun{script, [2]bool{true, true}})
 	}
 	random := rand.New(rand.NewSource(20261115))
 	for run := 0; run < 24000; run++ {
@@ -419,12 +423,33 @@ func TestSwapSurvivesEveryFaultScript(t *testing.T) {
 				script[i] = callServerDown
 			}
 		}
-		runFaultScript(t, script, [2]bool{run%2 == 0, run%4 < 2}, stats)
+		runs = append(runs, faultRun{script, [2]bool{run%2 == 0, run%4 < 2}})
+	}
+	// Each run has its own fake servers, so the shards share nothing.
+	const shards = 8
+	var perShard [shards]faultStats
+	t.Run("shards", func(t *testing.T) {
+		for shard := range shards {
+			t.Run(fmt.Sprint(shard), func(t *testing.T) {
+				t.Parallel()
+				for i := shard; i < len(runs); i += shards {
+					runFaultScript(t, runs[i].script, runs[i].originals, &perShard[shard])
+				}
+			})
+		}
+	})
+	var stats faultStats
+	for _, part := range perShard {
+		stats.runs += part.runs
+		stats.failures += part.failures
+		stats.kept += part.kept
+		stats.unknowable += part.unknowable
+		stats.unknowableDown += part.unknowableDown
 	}
 	// The scripts must really exercise the failure, keep-the-files and
 	// cannot-tell paths.
-	if stats.failures < 10000 || stats.kept < 1000 || stats.unknowable == 0 {
-		fatalf(t, "scripts too tame: %+v", *stats)
+	if stats.runs != len(runs) || stats.failures < 10000 || stats.kept < 1000 || stats.unknowable == 0 {
+		fatalf(t, "scripts too tame: %+v", stats)
 	}
 	logf(t, "%d scripts, %d failed swaps, %d kept the files, %d of them while no bundle database was live (unknowable: every check of the staged copy failed; %d with the server down for good)",
 		stats.runs, stats.failures, stats.kept, stats.unknowable, stats.unknowableDown)

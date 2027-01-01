@@ -86,6 +86,7 @@ func TestCheckRuntimePackagesAndCheckReplace(t *testing.T) {
 		{nodeproto.ProgramPersonaNode, "darwin", "arm64"},
 	} {
 		t.Run(tc.program+"-"+tc.goos+"-"+tc.goarch, func(t *testing.T) {
+			t.Parallel() // builds programs of its own and only reads them
 			empty := buildEmbeddedDistStub(t, tc.program, tc.goos, tc.goarch, emptyDist)
 			full := buildEmbeddedDistStub(t, tc.program, tc.goos, tc.goarch, fullDist)
 			indexOnly := buildEmbeddedDistStub(t, tc.program, tc.goos, tc.goarch, indexOnlyDist)
@@ -117,6 +118,7 @@ func TestCheckRuntimePackagesAndCheckReplace(t *testing.T) {
 	}
 
 	t.Run("non-node programs and non-Go files pass", func(t *testing.T) {
+		t.Parallel()
 		mgr := buildEmbeddedDistStub(t, "persona-manager", "linux", "amd64", emptyDist)
 		if err := CheckRuntimePackages(mgr, "persona-manager"); err != nil {
 			t.Fatalf("persona-manager refused: %v", err)

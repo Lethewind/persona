@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -75,14 +76,21 @@ func fixtures(t *testing.T) (string, string) {
 			fixtureErr = err
 			return
 		}
-		for _, version := range []string{"old", "intermediate", "next"} {
-			ldflags := "-ldflags=-X main.version=" + version + " -X 'github.com/nwverse/persona/server/internal/nodeupdate.selfCgroup=" + cgroup + "'"
-			cmd := exec.Command("go", "build", "-o", filepath.Join(fixtureDir, version), ldflags, "./testdata")
-			if out, err := cmd.CombinedOutput(); err != nil {
-				fixtureErr = fmt.Errorf("build fixture: %w: %s", err, out)
-				return
-			}
+		// All at once: they differ only in the link step.
+		versions := []string{"old", "intermediate", "next"}
+		errs := make([]error, len(versions))
+		var builds sync.WaitGroup
+		for i, version := range versions {
+			builds.Go(func() {
+				ldflags := "-ldflags=-X main.version=" + version + " -X 'github.com/nwverse/persona/server/internal/nodeupdate.selfCgroup=" + cgroup + "'"
+				cmd := exec.Command("go", "build", "-o", filepath.Join(fixtureDir, version), ldflags, "./testdata")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					errs[i] = fmt.Errorf("build fixture: %w: %s", err, out)
+				}
+			})
 		}
+		builds.Wait()
+		fixtureErr = errors.Join(errs...)
 	})
 	if fixtureErr != nil {
 		t.Fatal(fixtureErr)
@@ -553,6 +561,9 @@ func TestWatchdogTimeoutRestoresAndStopsFailedProcess(t *testing.T) {
 
 func replaceExternally(t *testing.T, path string, data []byte) {
 	t.Helper()
+	// A process started meanwhile by a parallel test would hold the new file open for writing until its own exec.
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
 	f, err := os.CreateTemp(filepath.Dir(path), ".external-deploy-*")
 	if err != nil {
 		t.Fatal(err)
@@ -1036,6 +1047,9 @@ func TestNewProcessCrashAndMissingConfirmationRollbackWithoutHub(t *testing.T) {
 			if err := copyFile(old, exe); err != nil {
 				t.Fatal(err)
 			}
+			// From here on: each case has its own directory and processes. The copy above comes first, while nothing else
+			// starts a process that could inherit its descriptor and make the exec fail with "text file busy".
+			t.Parallel()
 			oldHash := hash(t, exe)
 			proof := filepath.Join(dir, "proof")
 			env := append(os.Environ(), "HOME="+dir, "PERSONA_HOME="+dir, "INVOCATION_ID=fake-service", "XPC_SERVICE_NAME=fake-service", "FIXTURE_PROOF="+proof)
@@ -1291,6 +1305,9 @@ func TestDeclaredSupervisorUpdateConfirmsOrRollsBack(t *testing.T) {
 			if err := copyFile(old, exe); err != nil {
 				t.Fatal(err)
 			}
+			// From here on: each case has its own directory and processes. The copy above comes first, while nothing else
+			// starts a process that could inherit its descriptor and make the exec fail with "text file busy".
+			t.Parallel()
 			proof := filepath.Join(dir, "proof")
 			// The fake systemd-run on PATH records any call: a declared supervisor must not use it.
 			systemdLog := filepath.Join(dir, "systemd-run-called")

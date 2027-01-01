@@ -68,6 +68,7 @@ func TestAttachAndExpiryHaveOneWinner(t *testing.T) {
 // controller's last applied output. Losing the second controller with no
 // replacement ends even a child that has never declared itself idle.
 func TestLocalTransferReplaysOnceAndReapsBusyChild(t *testing.T) {
+	t.Parallel()
 	m, done, _ := startHostOptions(t, Options{command: []string{os.Args[0], "-test.run=^TestRunnerChild$"}, detachLimit: 2 * time.Second})
 	c := dial(t, m, 0)
 	send(t, c, runnerproto.Request{Type: runnerproto.RequestInput, Data: []byte("before\nduring\n")})

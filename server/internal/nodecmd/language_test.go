@@ -93,6 +93,7 @@ func TestNodeMessagesSpeakTheTerminalLanguage(t *testing.T) {
 	for _, language := range languages {
 		for _, tc := range tests {
 			t.Run(language.name+"/"+tc.name, func(t *testing.T) {
+				t.Parallel() // a process with a home of its own
 				home := t.TempDir()
 				cmd := exec.Command(os.Args[0], "-test.run=^TestNodeLanguageChild$")
 				cmd.Env = append(os.Environ(),

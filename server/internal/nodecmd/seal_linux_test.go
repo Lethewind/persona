@@ -1,6 +1,7 @@
 package nodecmd
 
 import (
+	"bufio"
 	"context"
 	"fmt"
 	"io"
@@ -30,6 +31,7 @@ const nodeEntryEnv = "PERSONA_TEST_NODE_ENTRY"
 
 func nodeEntry(arg string) int {
 	if arg == "hold" {
+		fmt.Println("holding") // all it does before stdin closes is done
 		_, _ = io.Copy(io.Discard, os.Stdin)
 		return 0
 	}
@@ -44,25 +46,33 @@ func nodeEntry(arg string) int {
 // socket as an older hub's reaches them through a manager, make it close-on-exec while they run, so none of the agents
 // and programs they start gets it. The control, a process that does not seal, keeps it inheritable.
 func TestNodeSealsInherited(t *testing.T) {
-	start := func(t *testing.T, arg string) *osproctest.Holder {
+	command := func(t *testing.T, arg string) *exec.Cmd {
 		cmd := exec.Command(os.Args[0], "-test.run=^$")
 		cmd.Env = osproctest.HomeEnv(t, nodeEntryEnv+"="+arg)
 		cmd.Stderr = os.Stderr
-		return osproctest.StartHolding(t, cmd)
+		return cmd
 	}
-	t.Run("control", func(t *testing.T) {
-		h := start(t, "hold")
-		time.Sleep(300 * time.Millisecond)
-		if sealed, err := h.CloseOnExec(); err != nil || sealed || !h.Running() {
-			t.Fatalf("a process that does not seal: sealed %v (%v), running %v; want it holding the socket inheritable",
-				sealed, err, h.Running())
-		}
-	})
+	cmd := command(t, "hold")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := osproctest.StartHolding(t, cmd)
+	if line, err := bufio.NewReader(stdout).ReadString('\n'); line != "holding\n" {
+		t.Fatalf("the control said %q, %v", line, err)
+	}
 	for _, arg := range []string{"--stdio", "--attach"} {
 		t.Run(arg, func(t *testing.T) {
-			if err := start(t, arg).WaitSealed(20 * time.Second); err != nil {
+			if err := osproctest.StartHolding(t, command(t, arg)).WaitSealed(20 * time.Second); err != nil {
 				t.Fatalf("node %s: %v", arg, err)
 			}
 		})
 	}
+	// Last: by now the control has run for longer than either node took to start and seal.
+	t.Run("control", func(t *testing.T) {
+		if sealed, err := control.CloseOnExec(); err != nil || sealed || !control.Running() {
+			t.Fatalf("a process that does not seal: sealed %v (%v), running %v; want it holding the socket inheritable",
+				sealed, err, control.Running())
+		}
+	})
 }

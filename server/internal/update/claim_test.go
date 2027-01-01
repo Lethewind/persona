@@ -2,6 +2,7 @@ package update
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -12,42 +13,48 @@ import (
 // second marker beside the claim.
 func TestSaveExistingNeverRecreatesAClaimedMarker(t *testing.T) {
 	t.Parallel()
-	path := PendingPath(t.TempDir())
-	saved, refused := 0, 0
-	for i := range 300 {
-		if err := Save(path, Pending{ToBuild: 2}); err != nil {
-			t.Fatal(err)
-		}
-		var saveErr, claimErr error
-		var wg sync.WaitGroup
-		wg.Go(func() { saveErr = SaveExisting(path, Pending{ToBuild: 2, Starts: 1}) })
-		wg.Go(func() { claimErr = ClaimPending(path) })
-		wg.Wait()
-		if claimErr != nil {
-			t.Fatalf("round %d: claim: %v", i, claimErr)
-		}
-		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("round %d: the marker is back beside its claim (save: %v)", i, saveErr)
-		}
-		var got Pending
-		if ok, err := Load(claimedPath(path), &got); !ok || err != nil {
-			t.Fatalf("round %d: claim unreadable: %t %v", i, ok, err)
-		}
-		switch {
-		case saveErr == nil && got.Starts == 1:
-			saved++
-		case errors.Is(saveErr, os.ErrNotExist) && got.Starts == 0:
-			refused++
-		default:
-			t.Fatalf("round %d: save %v, but the claim holds %d starts", i, saveErr, got.Starts)
-		}
-		if err := RetireClaim(path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Logf("counted before the claim: %d, refused after it: %d", saved, refused)
-	if left, _ := filepath.Glob(path + "*"); len(left) != 0 {
-		t.Fatalf("left %v behind", left)
+	// 300 rounds. Nearly all their time goes to flushing the marker to disk, so six markers share them.
+	for marker := range 6 {
+		t.Run(fmt.Sprint(marker), func(t *testing.T) {
+			t.Parallel()
+			path := PendingPath(t.TempDir())
+			saved, refused := 0, 0
+			for i := range 50 {
+				if err := Save(path, Pending{ToBuild: 2}); err != nil {
+					t.Fatal(err)
+				}
+				var saveErr, claimErr error
+				var wg sync.WaitGroup
+				wg.Go(func() { saveErr = SaveExisting(path, Pending{ToBuild: 2, Starts: 1}) })
+				wg.Go(func() { claimErr = ClaimPending(path) })
+				wg.Wait()
+				if claimErr != nil {
+					t.Fatalf("round %d: claim: %v", i, claimErr)
+				}
+				if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("round %d: the marker is back beside its claim (save: %v)", i, saveErr)
+				}
+				var got Pending
+				if ok, err := Load(claimedPath(path), &got); !ok || err != nil {
+					t.Fatalf("round %d: claim unreadable: %t %v", i, ok, err)
+				}
+				switch {
+				case saveErr == nil && got.Starts == 1:
+					saved++
+				case errors.Is(saveErr, os.ErrNotExist) && got.Starts == 0:
+					refused++
+				default:
+					t.Fatalf("round %d: save %v, but the claim holds %d starts", i, saveErr, got.Starts)
+				}
+				if err := RetireClaim(path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Logf("counted before the claim: %d, refused after it: %d", saved, refused)
+			if left, _ := filepath.Glob(path + "*"); len(left) != 0 {
+				t.Fatalf("left %v behind", left)
+			}
+		})
 	}
 }
 

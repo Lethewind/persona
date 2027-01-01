@@ -44,13 +44,20 @@ func handoverFixtures(t *testing.T) (oldBin, nextBin string) {
 			return
 		}
 		handoverFixtureDir = dir
-		for _, ver := range []string{"old", "next"} {
-			cmd := exec.Command("go", "build", "-o", filepath.Join(dir, ver), "-ldflags=-X main.version="+ver, "../nodeupdate/testdata")
-			if out, err := cmd.CombinedOutput(); err != nil {
-				handoverFixtureErr = fmt.Errorf("build fixture %s: %w: %s", ver, err, out)
-				return
-			}
+		// Both at once: they differ only in the link step.
+		versions := []string{"old", "next"}
+		errs := make([]error, len(versions))
+		var builds sync.WaitGroup
+		for i, ver := range versions {
+			builds.Go(func() {
+				cmd := exec.Command("go", "build", "-o", filepath.Join(dir, ver), "-ldflags=-X main.version="+ver, "../nodeupdate/testdata")
+				if out, err := cmd.CombinedOutput(); err != nil {
+					errs[i] = fmt.Errorf("build fixture %s: %w: %s", ver, err, out)
+				}
+			})
 		}
+		builds.Wait()
+		handoverFixtureErr = errors.Join(errs...)
 	})
 	if handoverFixtureErr != nil {
 		t.Fatal(handoverFixtureErr)

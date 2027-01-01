@@ -171,6 +171,7 @@ func TestCandidateDirectStartupUsesLiveGeneration(t *testing.T) {
 }
 
 func TestPreflightRechecksManagerHistory(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d, err := db.Open(ctx, pipelineDatabase(t), db.AllSets)
 	if err != nil {

@@ -15,6 +15,7 @@ import (
 
 // A real claim travels from the sender through a candidate process that has only the published windows.
 func TestHealthClaimedPreflightReachesCandidate(t *testing.T) {
+	t.Parallel()
 	hub, manager := db.HubMigrationTrack(), db.ManagerMigrationTrack()
 	claim := candidateReceipt{db.HealthAuthorityDataGeneration, db.HealthAuthorityRollbackReceipt}
 	cutover := candidateReceipt{2, "manager-cutover"}
@@ -31,6 +32,7 @@ func TestHealthClaimedPreflightReachesCandidate(t *testing.T) {
 		{"after the Manager cutover", []candidateReceipt{cutover, claim}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel() // each case migrates a database of its own
 			ctx := t.Context()
 			d, err := db.Open(ctx, pipelineDatabase(t), db.AllSets)
 			if err != nil {

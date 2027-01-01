@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -34,37 +35,40 @@ func fileFor(name string, bin []byte) (File, []byte) {
 
 // A download cut off halfway is tried again; what finally lands matches the signed manifest.
 func TestDownloadRetriesACutDownload(t *testing.T) {
-	bin := bytes.Repeat([]byte("personad "), 4096)
-	f, gz := fileFor("personad-linux-amd64.gz", bin)
-	var tries atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet && r.URL.Path == "/" { // a node's port probe (node/ports.go), not this test's client
-			http.NotFound(w, r)
-			return
-		}
-		if tries.Add(1) == 1 {
-			w.Header().Set("Content-Length", "999999")
-			w.Write(gz[:len(gz)/2]) // then the connection drops
-			if hj, ok := w.(http.Hijacker); ok {
-				c, _, _ := hj.Hijack()
-				c.Close()
+	// The pause before the second try is two seconds, here of virtual time.
+	synctest.Test(t, func(t *testing.T) {
+		bin := bytes.Repeat([]byte("personad "), 4096)
+		f, gz := fileFor("personad-linux-amd64.gz", bin)
+		var tries atomic.Int32
+		srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/" { // a node's port probe (node/ports.go), not this test's client
+				http.NotFound(w, r)
+				return
 			}
-			return
+			if tries.Add(1) == 1 {
+				w.Header().Set("Content-Length", "999999")
+				w.Write(gz[:len(gz)/2]) // then the connection drops
+				if hj, ok := w.(http.Hijacker); ok {
+					c, _, _ := hj.Hijack()
+					c.Close()
+				}
+				return
+			}
+			w.Write(gz)
+		}))
+		client := srv.Client() // sets srv.URL
+		dir := t.TempDir()
+		got, err := Download(context.Background(), client, srv.URL, f, dir)
+		if err != nil {
+			t.Fatal(err)
 		}
-		w.Write(gz)
-	}))
-	defer srv.Close()
-	dir := t.TempDir()
-	got, err := Download(context.Background(), srv.Client(), srv.URL, f, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b, _ := os.ReadFile(got); !bytes.Equal(b, bin) || tries.Load() < 2 {
-		t.Fatalf("tries %d, %d bytes", tries.Load(), len(b))
-	}
-	if st, _ := os.Stat(got); st.Mode().Perm()&0o100 == 0 {
-		t.Fatal("not executable")
-	}
+		if b, _ := os.ReadFile(got); !bytes.Equal(b, bin) || tries.Load() < 2 {
+			t.Fatalf("tries %d, %d bytes", tries.Load(), len(b))
+		}
+		if st, _ := os.Stat(got); st.Mode().Perm()&0o100 == 0 {
+			t.Fatal("not executable")
+		}
+	})
 }
 
 // A file that is not the one signed is deleted at once and not tried again.

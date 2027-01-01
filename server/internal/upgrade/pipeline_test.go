@@ -187,6 +187,7 @@ func TestResolveFreshBootstrapReceipts(t *testing.T) {
 
 // Use real snapshots to exercise the same split-ledger and milestone checks as MatchMigration.
 func TestResolveMigrationRange(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	d, err := db.Open(ctx, pipelineDatabase(t), db.AllSets)
 	if err != nil {

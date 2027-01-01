@@ -414,7 +414,10 @@ func TestReclaimStopsPreUpgradeEvictedRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	waited := make(chan error, 1)
-	go func() { waited <- cmd.Wait() }()
+	go func() {
+		waited <- cmd.Wait()
+		close(waited) // the test takes the one result: without this the cleanup below waits out its whole timeout
+	}()
 	t.Cleanup(func() {
 		_ = stdin.Close()
 		_ = cmd.Process.Kill()

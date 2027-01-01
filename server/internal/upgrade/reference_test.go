@@ -82,6 +82,7 @@ func TestReferenceCheckOnly(t *testing.T) {
 }
 
 func TestReferenceControlledMigration(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	defer cancel()
 	base := os.Getenv(dbtest.Env)

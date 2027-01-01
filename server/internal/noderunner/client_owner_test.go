@@ -38,10 +38,17 @@ func waitDropped(t *testing.T, c *Client) {
 
 type dialer func(t *testing.T, m runnerproto.Metadata, last uint64) *Client
 
-// eachHost runs f against a host that refuses a replaced controller and against one from before Handshake.Reattach.
+// eachHost runs f against a host that refuses a replaced controller and against one from before Handshake.Reattach, at
+// the same time: each has a host of its own, and most of f waits for that host's real write deadline.
 func eachHost(t *testing.T, f func(t *testing.T, dial dialer)) {
-	t.Run("host", func(t *testing.T) { f(t, dial) })
-	t.Run("old host", func(t *testing.T) { f(t, dialOld) })
+	t.Run("host", func(t *testing.T) {
+		t.Parallel()
+		f(t, dial)
+	})
+	t.Run("old host", func(t *testing.T) {
+		t.Parallel()
+		f(t, dialOld)
+	})
 }
 
 // dialOld is dial to a host from before Handshake.Reattach, which attaches any controller and does not say otherwise:
@@ -227,6 +234,7 @@ func TestHandoverKeepsTheNewController(t *testing.T) {
 // The same with an old controller that the host dropped and that attaches again just then. A host from before
 // Handshake.Reattach may still take a handshake sent just before Close, so there the attempt is over first.
 func TestHandoverOfADroppedController(t *testing.T) {
+	t.Parallel()
 	eachHost(t, func(t *testing.T, dial dialer) {
 		m, _, _ := startHost(t, 0)
 		old := dial(t, m, 0)
@@ -281,8 +289,10 @@ func TestControllerReplacedAfterAStall(t *testing.T) {
 
 // Nor does it when it caught up and then waited for output, however little came since the stall.
 func TestControllerReplacedWhileWaiting(t *testing.T) {
+	t.Parallel()
 	for outputs := range 3 {
 		t.Run(fmt.Sprint(outputs), func(t *testing.T) {
+			t.Parallel()
 			m, _, _ := startHost(t, 0)
 			first := dialOld(t, m, 0)
 			first.back = time.Now().Add(-2 * controlWriteWait)
@@ -302,6 +312,7 @@ func TestControllerReplacedWhileWaiting(t *testing.T) {
 
 // So it does when the first was not reading, was dropped for it, and only finds out after the second attached.
 func TestControllerReplacedWhileAway(t *testing.T) {
+	t.Parallel()
 	m, _, _ := startHost(t, 0)
 	first := dial(t, m, 0)
 	burst(t, first, 1, 3000)
@@ -328,6 +339,7 @@ func readBurst(t *testing.T, c *Client, from, to int) {
 
 // One that reads all the time, but too slowly for the host to get rid of its output, is dropped and comes back too.
 func TestSlowControllerComesBack(t *testing.T) {
+	t.Parallel()
 	eachHost(t, func(t *testing.T, dial dialer) {
 		m, _, _ := startHost(t, 0)
 		c := dial(t, m, 0)
@@ -348,6 +360,7 @@ func TestSlowControllerComesBack(t *testing.T) {
 // A controller the host dropped because it did not read goes on after the last output it returned, without a gap or a
 // repeat, and its next input reaches the child once.
 func TestDroppedControllerComesBack(t *testing.T) {
+	t.Parallel()
 	eachHost(t, func(t *testing.T, dial dialer) {
 		m, done, _ := startHost(t, 0)
 		c := dial(t, m, 0)
@@ -373,6 +386,7 @@ func TestDroppedControllerComesBack(t *testing.T) {
 // The host drops a client for one output that it could not write in time, also when the client emptied the socket once
 // in that time and neither pause was as long.
 func TestLargeOutputAcrossTwoPauses(t *testing.T) {
+	t.Parallel()
 	eachHost(t, func(t *testing.T, dial dialer) {
 		m, _, _ := startHost(t, 0)
 		c := dial(t, m, 0)
@@ -450,8 +464,10 @@ func (c oneByteConn) Read(b []byte) (int, error) { return c.Conn.Read(b[:1]) }
 // A host may drop a client that is back from a pause while it reads a long output, or, when the host was stuck too, once
 // it waits for the rest. The client comes back, but once: when another controller replaced it there, it looks the same.
 func TestConnectionEndsWithinAnOutput(t *testing.T) {
+	t.Parallel()
 	for name, wait := range map[string]time.Duration{"reading": 0, "waiting": 1500 * time.Millisecond} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			m, conns := fakeHost(t)
 			c, host := dialFake(t, m, conns)
 			c.ready.Reattach = false

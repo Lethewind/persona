@@ -176,6 +176,9 @@ func TestMachineCapabilityManifestIsBoundAndNegotiated(t *testing.T) {
 		t.Fatal("devicewire.ReadCallMethods lacks machine.capability_manifest")
 	}
 	t.Setenv("PATH", t.TempDir())
+	// Outside the module: in it an older installed go looks for go.mod's toolchain on the network until the probe's
+	// two-second limit.
+	t.Chdir(t.TempDir())
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
 	call := probeCall(t.TempDir())
 	if _, err := call(context.Background(), proto.MethodMachineCapabilityManifest, json.RawMessage(`{"refresh":"bad"}`)); err == nil {

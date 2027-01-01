@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/extension"
@@ -306,49 +307,52 @@ func TestRunRollbackRevertsReusedToolsToLegacy(t *testing.T) {
 	}
 }
 func TestRunConfirmedRequiresLiveReady(t *testing.T) {
-	c, p := fixture(t)
-	prepare(t, p)
-	old := c.Command
-	c.Command = func(ctx context.Context, n string, a ...string) ([]byte, error) {
-		if n == "/bin/launchctl" && a[0] == "kickstart" {
-			r := Ready{ManagerID: p.ManagerID, RunID: p.RunID, PID: 777, Exe: p.Binary, Source: p.Source, Version: p.Version, NativeSHA256: p.BinarySHA256, ConfigSHA256: p.ConfigSHA256, Connected: true, StoresOpened: true, At: c.Now()}
-			if e := writeJSON(filepath.Join(txDir(p), "ready.json"), r); e != nil {
-				return nil, e
+	// Run looks at the decision and at readiness once a second, here of virtual time.
+	synctest.Test(t, func(t *testing.T) {
+		c, p := fixture(t)
+		prepare(t, p)
+		old := c.Command
+		c.Command = func(ctx context.Context, n string, a ...string) ([]byte, error) {
+			if n == "/bin/launchctl" && a[0] == "kickstart" {
+				r := Ready{ManagerID: p.ManagerID, RunID: p.RunID, PID: 777, Exe: p.Binary, Source: p.Source, Version: p.Version, NativeSHA256: p.BinarySHA256, ConfigSHA256: p.ConfigSHA256, Connected: true, StoresOpened: true, At: c.Now()}
+				if e := writeJSON(filepath.Join(txDir(p), "ready.json"), r); e != nil {
+					return nil, e
+				}
 			}
+			return old(ctx, n, a...)
 		}
-		return old(ctx, n, a...)
-	}
-	confirmDone, runDone := make(chan error, 1), make(chan struct{})
-	go func() { // confirm once the receipt shows readiness, as the publisher does; Run's own 90 s wait bounds it
-		for {
-			r, e := readReceipt(p)
-			if e == nil && r.Ready != nil {
-				confirmDone <- c.Acknowledge(context.Background(), p, "confirm")
-				return
+		confirmDone, runDone := make(chan error, 1), make(chan struct{})
+		go func() { // confirm once the receipt shows readiness, as the publisher does; Run's own 90 s wait bounds it
+			for {
+				r, e := readReceipt(p)
+				if e == nil && r.Ready != nil {
+					confirmDone <- c.Acknowledge(context.Background(), p, "confirm")
+					return
+				}
+				select {
+				case <-runDone:
+					confirmDone <- errors.New("readiness not reached")
+					return
+				case <-time.After(20 * time.Millisecond):
+				}
 			}
-			select {
-			case <-runDone:
-				confirmDone <- errors.New("readiness not reached")
-				return
-			case <-time.After(20 * time.Millisecond):
-			}
+		}()
+		r, e := c.Run(context.Background(), p)
+		close(runDone)
+		if ackErr := <-confirmDone; ackErr != nil {
+			t.Fatal(ackErr)
 		}
-	}()
-	r, e := c.Run(context.Background(), p)
-	close(runDone)
-	if ackErr := <-confirmDone; ackErr != nil {
-		t.Fatal(ackErr)
-	}
-	if e != nil || r.Phase != "confirmed" {
-		t.Fatalf("%+v %v", r, e)
-	}
-	if r.PID != 777 {
-		t.Fatal("missing live PID")
-	}
-	r, e = c.Run(context.Background(), p)
-	if e != nil || r.Phase != "confirmed" {
-		t.Fatal("confirmed attempt was not idempotent")
-	}
+		if e != nil || r.Phase != "confirmed" {
+			t.Fatalf("%+v %v", r, e)
+		}
+		if r.PID != 777 {
+			t.Fatal("missing live PID")
+		}
+		r, e = c.Run(context.Background(), p)
+		if e != nil || r.Phase != "confirmed" {
+			t.Fatal("confirmed attempt was not idempotent")
+		}
+	})
 }
 func TestConcurrentUpdateLock(t *testing.T) {
 	c, p := fixture(t)

@@ -532,6 +532,11 @@ func TestManagerCandidateRejectsBeforeCommit(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	raw := prepareManagerDrillDB(t, base)
+	// The same contents under another name, copied while nothing is connected to raw; raw's cleanup drops it too.
+	twin, err := dbtest.Clone(ctx, base, db.DatabaseName(raw), dbtest.Scratch(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := writeJSON(filepath.Join(dir, "manager.json"), map[string]string{"database_url": raw}); err != nil {
 		t.Fatal(err)
 	}
@@ -593,7 +598,7 @@ func TestManagerCandidateRejectsBeforeCommit(t *testing.T) {
 	short, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	reject(short, raw, "deadline exceeded")
-	reject(ctx, prepareManagerDrillDB(t, base), "no longer matches")
+	reject(ctx, twin, "no longer matches")
 	conn, err := pgx.Connect(ctx, raw)
 	if err != nil {
 		t.Fatal(err)

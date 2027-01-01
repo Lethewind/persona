@@ -130,6 +130,7 @@ func TestJoiningStepAcrossUpgradeGates(t *testing.T) {
 // A release without a Manager step must plan nothing for a claimed Manager, whoever asks: the standalone guardian, and
 // a cutover that changes only the Hub. The split stays beyond that release's window.
 func TestClaimedManagerWithoutStep(t *testing.T) {
+	t.Parallel()
 	track := db.ManagerMigrationTrack()
 	policy := db.CurrentCompatibility(track)
 	registry := HubMigrationRegistry()

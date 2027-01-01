@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -15,25 +17,49 @@ import (
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 )
 
+func TestMain(m *testing.M) { os.Exit(dbtest.Main(m)) }
+
+// migratedTemplate names an empty migrated database that every databaseFixture copies: migrating one takes seconds.
+var migratedTemplate = sync.OnceValues(func() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	url, err := dbtest.Template(ctx, os.Getenv(dbtest.Env))
+	if err != nil {
+		return "", err
+	}
+	database, err := db.Open(ctx, url, db.AllSets)
+	if err != nil {
+		return "", err
+	}
+	database.Close()
+	return db.DatabaseName(url), nil
+})
+
 func databaseFixture(t *testing.T, seed string) string {
 	t.Helper()
 	base := os.Getenv(dbtest.Env)
 	if base == "" {
 		t.Skip("set PERSONA_TEST_DATABASE_URL for the disposable Postgres tests")
 	}
-	url, drop, err := dbtest.Own(t.Context(), base)
-	if err != nil {
-		t.Fatal("create disposable database failed")
-	}
-	t.Cleanup(drop)
-	if url == base {
+	template, err := migratedTemplate()
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) && refused.Code == "42501" { // insufficient_privilege
 		t.Skip("the fixture requires permission to create a disposable database")
 	}
-	database, err := db.Open(t.Context(), url, db.AllSets)
 	if err != nil {
 		t.Fatal(err)
 	}
-	database.Close()
+	url, err := dbtest.Copy(t.Context(), base, template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if err := dbtest.Return(dbtest.ForTest(ctx, t.Name()), base, url); err != nil {
+			t.Logf("return test database: %v", err)
+		}
+	})
 	conn, err := pgx.Connect(t.Context(), url)
 	if err != nil {
 		t.Fatal("connect to disposable database failed")

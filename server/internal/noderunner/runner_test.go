@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,7 +107,11 @@ func startHostOptions(t *testing.T, o Options) (runnerproto.Metadata, <-chan err
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	t.Setenv("PERSONA_RUNNER_TEST_CHILD", "1")
+	if o.environment == nil {
+		o.environment = os.Environ()
+	}
+	// Mark the child through its own environment, not the process's: tests that start a host can run in parallel.
+	o.environment = append(slices.Clip(o.environment), "PERSONA_RUNNER_TEST_CHILD=1")
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	done := make(chan error, 1)

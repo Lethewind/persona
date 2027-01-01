@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -912,15 +913,8 @@ func TestUncertainPreviousUndoIsSettledForEitherPart(t *testing.T) {
 // and every staged copy left is named, and a second restore converges.
 func TestRestoreFaultScriptsKeepFilesOnlyWithTheBundle(t *testing.T) {
 	random := mathrand.New(mathrand.NewSource(5951))
-	runs, kept, unknowable := 0, 0, 0
-	// One bundle and install serve every run: each run ends with a converged
-	// restore, and the next starts from the install's own databases and files
-	// again, without the previous run's leftovers.
-	fixture := newBackupFixture(t, "persona_manager")
-	if _, err := fixture.operator().Create(context.Background(), fixture.options()); err != nil {
-		fatal(t, err)
-	}
-	for run := 0; run < 120; run++ {
+	scripts := make([][]int, 120)
+	for run := range scripts {
 		script := make([]int, 24)
 		density := 0.1 + 0.7*random.Float64()
 		for i := range script {
@@ -930,6 +924,41 @@ func TestRestoreFaultScriptsKeepFilesOnlyWithTheBundle(t *testing.T) {
 				script[i] = callServerDown
 			}
 		}
+		scripts[run] = script
+	}
+	var runs, kept, unknowable atomic.Int32
+	// Nearly all the time goes to flushing restored files to disk, so the runs
+	// are shared among installs that flush at the same time.
+	const installs = 8
+	t.Run("installs", func(t *testing.T) {
+		for install := range installs {
+			t.Run(fmt.Sprint(install), func(t *testing.T) {
+				t.Parallel()
+				var own [][]int
+				for run := install; run < len(scripts); run += installs {
+					own = append(own, scripts[run])
+				}
+				restoreFaultScripts(t, own, &runs, &kept, &unknowable)
+			})
+		}
+	})
+	if runs.Load() != int32(len(scripts)) || kept.Load() < 5 || unknowable.Load() == 0 {
+		fatalf(t, "scripts too tame: %d runs, %d kept the files, %d unknowable", runs.Load(), kept.Load(), unknowable.Load())
+	}
+	logf(t, "%d restores, %d kept the files, %d of them while no bundle database was live (unknowable)", runs.Load(), kept.Load(), unknowable.Load())
+}
+
+// restoreFaultScripts runs scripts one after the other against an install of its own and adds up what they met.
+func restoreFaultScripts(t *testing.T, scripts [][]int, runs, kept, unknowable *atomic.Int32) {
+	t.Helper()
+	// One bundle and install serve every run: each run ends with a converged
+	// restore, and the next starts from the install's own databases and files
+	// again, without the previous run's leftovers.
+	fixture := newBackupFixture(t, "persona_manager")
+	if _, err := fixture.operator().Create(context.Background(), fixture.options()); err != nil {
+		fatal(t, err)
+	}
+	for _, script := range scripts {
 		label := fmt.Sprint(script)
 		for _, server := range fixture.backend.servers {
 			for name := range server {
@@ -955,7 +984,7 @@ func TestRestoreFaultScriptsKeepFilesOnlyWithTheBundle(t *testing.T) {
 		}
 		operator := &Operator{backend: backend, now: time.Now, random: rand.Reader}
 		_, err := operator.Restore(context.Background(), Options{Home: fixture.home, Bundle: fixture.output, WritesQuiesced: true})
-		runs++
+		runs.Add(1)
 		hubLive := fixture.backend.server(fixture.hub)[fixture.hub.Database]
 		managerLive := fixture.backend.server(fixture.manager)[fixture.manager.Database]
 		live := (hubLive != nil && hubLive.dump == "hub-one") || (managerLive != nil && managerLive.dump == "manager-one")
@@ -974,13 +1003,13 @@ func TestRestoreFaultScriptsKeepFilesOnlyWithTheBundle(t *testing.T) {
 			fatalf(t, "script %s: files kept %v, but the error says otherwise: %v", label, filesKept, err)
 		}
 		if filesKept {
-			kept++
+			kept.Add(1)
 			previousFiles, _ := filepath.Glob(filepath.Join(fixture.home, ".persona-backup-previous-*"))
 			if len(previousFiles) != 1 || !strings.Contains(message, previousFiles[0]) {
 				fatalf(t, "script %s: the previous files %v are not named: %v", label, previousFiles, err)
 			}
 			if !live {
-				unknowable++
+				unknowable.Add(1)
 				if !strings.Contains(message, " may be the bundle's") {
 					fatalf(t, "script %s: files kept, no bundle database live, and no possibly-live one named: %v", label, err)
 				}
@@ -1010,10 +1039,6 @@ func TestRestoreFaultScriptsKeepFilesOnlyWithTheBundle(t *testing.T) {
 			}
 		}
 	}
-	if kept < 5 || unknowable == 0 {
-		fatalf(t, "scripts too tame: %d runs, %d kept the files, %d unknowable", runs, kept, unknowable)
-	}
-	logf(t, "%d restores, %d kept the files, %d of them while no bundle database was live (unknowable)", runs, kept, unknowable)
 }
 
 // A staged copy that cannot be dropped when the restore fails before the swap
