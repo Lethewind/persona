@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	ansiRE  = lazyre.New(`\x1b\[[0-?]*[ -/]*[@-~]`)
-	oscRE   = lazyre.New(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	// Gated: text without an escape comes back uncopied.
+	ansiRE  = lazyre.NewGated(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	oscRE   = lazyre.NewGated(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	solidRE = lazyre.New(`^[─━]{8,}$`)
 	// A labeled rule over the input box: a named session (`──── my-session ─`).
 	labeledRE = lazyre.New(`^─{2,}\s.*─$`)
