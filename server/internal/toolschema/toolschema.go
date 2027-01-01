@@ -9,12 +9,14 @@ package toolschema
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"iter"
 	"slices"
 	"sort"
+	"sync"
 )
 
 // Problems lists the places in schema a Gemini function declaration rejects:
@@ -38,8 +40,13 @@ func Problems(schema json.RawMessage) []string {
 // oneOf with weakened branches can become anyOf so a usable input stays usable when it matches an extra branch.
 // A schema with nothing to change, or that is not JSON, comes back byte-for-byte as it was.
 func Portable(schema json.RawMessage) json.RawMessage {
+	digest := sha256.Sum256(schema)
+	if cleanSchemas.has(digest) {
+		return schema
+	}
 	v, err := decodeSchema(schema)
 	if err != nil || len(schemaProblems(v)) == 0 {
+		cleanSchemas.add(digest)
 		return schema
 	}
 	fixSchema(v)
@@ -48,6 +55,34 @@ func Portable(schema json.RawMessage) json.RawMessage {
 		return schema
 	}
 	return b
+}
+
+// cleanSchemas are the schemas Portable found nothing to change in, by the SHA-256 of their bytes: every tools/list and
+// meta-tool call brings the whole directory again, nearly all of it clean.
+var cleanSchemas digestSet
+
+// cleanSchemasMost bounds the kept digests, all dropped once it is reached.
+const cleanSchemasMost = 1024
+
+type digestSet struct {
+	mu sync.Mutex
+	m  map[[sha256.Size]byte]struct{}
+}
+
+func (s *digestSet) has(digest [sha256.Size]byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.m[digest]
+	return ok
+}
+
+func (s *digestSet) add(digest [sha256.Size]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.m == nil || len(s.m) >= cleanSchemasMost {
+		s.m = make(map[[sha256.Size]byte]struct{})
+	}
+	s.m[digest] = struct{}{}
 }
 
 func decodeSchema(schema json.RawMessage) (any, error) {
