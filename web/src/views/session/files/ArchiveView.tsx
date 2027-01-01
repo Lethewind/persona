@@ -72,7 +72,7 @@ type ListState =
   | { kind: "loading" }
   | { kind: "fallback" }
   | { kind: "error"; err: unknown }
-  | { kind: "ready"; listing: ArchiveListing };
+  | { kind: "ready"; listing: ArchiveListing; roots: ArchiveTreeNode[] };
 
 function triggerBrowserDownload(url: string, filename: string) {
   void downloadHubFile(url, filename).catch(() => {});
@@ -105,7 +105,7 @@ export function ArchiveView({ mid, cwd, file, onDownload, fallback }: ArchiveVie
         if (ac.signal.aborted) return;
         const roots = buildArchiveTree(listing.entries ?? []);
         setExpanded(defaultExpandedPaths(roots));
-        setState({ kind: "ready", listing });
+        setState({ kind: "ready", listing, roots });
       })
       .catch((err) => {
         if (isAbort(err) || ac.signal.aborted) return;
@@ -119,14 +119,11 @@ export function ArchiveView({ mid, cwd, file, onDownload, fallback }: ArchiveVie
     return () => ac.abort();
   }, [mid, file.path, cwd, reloadTick]);
 
-  const roots = useMemo(
-    () => (state.kind === "ready" ? buildArchiveTree(state.listing.entries ?? []) : []),
-    [state],
-  );
+  const roots = state.kind === "ready" ? state.roots : [];
   const counts = useMemo(() => archiveTreeCounts(roots), [roots]);
+  const allFolders = useMemo(() => (counts.folders > 0 ? allFolderPaths(roots) : null), [counts, roots]);
   const visibleRows = useMemo(() => flattenArchiveTree(roots, expanded, filter), [roots, expanded, filter]);
   const [winStart, winEnd] = useWindow(scroller, visibleRows.length, ROW_H, 0);
-  const locale = currentLanguage();
 
   const toggleDir = useCallback((dirPath: string) => {
     setExpanded((prev) => {
@@ -213,10 +210,11 @@ export function ArchiveView({ mid, cwd, file, onDownload, fallback }: ArchiveVie
     );
   }
 
-  const allFolders = counts.folders > 0 ? allFolderPaths(roots) : null;
   const allOpen = allFolders ? expanded.size >= allFolders.size : false;
   const showFilter = ((listing.entries?.length ?? 0) > 15 || filter.length > 0) && archiveFilterVis !== "hidden";
 
+  // One for all the rows of a draw, not kept longer: a format keeps the time zone it was built in.
+  const timeFormat = new Intl.DateTimeFormat(currentLanguage(), { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   const rows: React.ReactNode[] = [];
   for (let i = winStart; i < winEnd; i++) {
     const node = visibleRows[i];
@@ -302,7 +300,7 @@ export function ArchiveView({ mid, cwd, file, onDownload, fallback }: ArchiveVie
           {node.isDir || node.symlink ? "—" : node.sizeKnown ? bytes(node.size) : "—"}
         </span>
         <span className="hidden w-36 shrink-0 pl-3 text-right text-submeta text-ink-3 tabular-nums @lg:inline">
-          {formatArchiveTime(node.mtime, locale)}
+          {formatArchiveTime(node.mtime, timeFormat)}
         </span>
         <span className="ml-2 flex w-7 shrink-0 items-center justify-end">
           {readable && archiveDownloadVis === "pinned" && (

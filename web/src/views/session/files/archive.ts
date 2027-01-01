@@ -109,11 +109,6 @@ export function archiveEntryKind(name: string, mime?: string): ArchiveEntryKind 
   return "text_or_binary";
 }
 
-function compareNodes(a: ArchiveTreeNode, b: ArchiveTreeNode): number {
-  if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
-}
-
 /** Builds a sorted directory tree from flat archive entries, synthesizing missing parent folders. */
 export function buildArchiveTree(entries: ArchiveEntry[]): ArchiveTreeNode[] {
   const byPath = new Map<string, ArchiveTreeNode>();
@@ -174,6 +169,9 @@ export function buildArchiveTree(entries: ArchiveEntry[]): ArchiveTreeNode[] {
     else ensureDir(p.slice(0, slash)).children.push(node);
   }
 
+  // One for the whole tree: localeCompare with options builds a collator on every comparison.
+  const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+  const compareNodes = (a: ArchiveTreeNode, b: ArchiveTreeNode) => (a.isDir !== b.isDir ? (a.isDir ? -1 : 1) : byName.compare(a.name, b.name));
   const finalize = (list: ArchiveTreeNode[], depth: number): number => {
     list.sort(compareNodes);
     let count = 0;
@@ -336,20 +334,10 @@ export function decodePreviewText(bytes: Uint8Array): string | null {
   }
 }
 
-/** Formats an ISO timestamp for the archive table using the active locale. */
-export function formatArchiveTime(iso: string | undefined, locale: string): string {
+/** Formats an ISO timestamp for the archive table. */
+export function formatArchiveTime(iso: string | undefined, format: Intl.DateTimeFormat): string {
   if (!iso) return "—";
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return "—";
-  try {
-    return new Intl.DateTimeFormat(locale, {
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(d);
-  } catch {
-    return d.toISOString().slice(0, 16).replace("T", " ");
-  }
+  return format.format(d);
 }
