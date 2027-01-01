@@ -172,6 +172,8 @@ type sessionState struct {
 	diskKnown bool
 	// cursor is the committed disk byte offset for tailing.
 	cursor int64
+	// rolloutPath is the rollout file that cursor counts in.
+	rolloutPath string
 	// cursorSeeded marks whether cursor/book were initialized from disk.
 	cursorSeeded bool
 	// owned reports whether this driver started or took the session over.

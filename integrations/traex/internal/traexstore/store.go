@@ -538,6 +538,11 @@ func (s *Store) Tail(sessionID string, offset, seqStart int64) (items []runtimes
 	if err != nil {
 		return nil, offset, false, err
 	}
+	return TailFile(path, offset, seqStart)
+}
+
+// TailFile is Tail for a rollout path the caller has already resolved.
+func TailFile(path string, offset, seqStart int64) (items []runtimesdk.SessionItem, nextOffset int64, partial bool, err error) {
 	r, err := rollout.NewReaderAt(path, offset)
 	if err != nil {
 		return nil, offset, false, err

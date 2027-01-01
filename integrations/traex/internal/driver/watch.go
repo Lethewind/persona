@@ -66,11 +66,16 @@ func (d *Driver) seedStateFromDisk(st *sessionState, canonicalID string) error {
 	if err != nil {
 		return err
 	}
+	return d.seedStateFromFile(st, canonicalID, path)
+}
+
+// seedStateFromFile is seedStateFromDisk for a resolved rollout path.
+func (d *Driver) seedStateFromFile(st *sessionState, canonicalID, path string) error {
 	history, err := traexstore.ReadHistoryToken(path)
 	if err != nil {
 		return err
 	}
-	items, offset, partial, err := d.store.Tail(canonicalID, 0, 1)
+	items, offset, partial, err := traexstore.TailFile(path, 0, 1)
 	if err != nil && !partial {
 		return err
 	}
@@ -87,6 +92,7 @@ func (d *Driver) seedStateFromDisk(st *sessionState, canonicalID string) error {
 	st.book.adoptCount(int64(len(items)))
 	st.book.setHistory(history)
 	st.cursor = offset
+	st.rolloutPath = path
 	st.cursorSeeded = true
 	st.diskKnown = true
 	if st.AppThread == "" {
@@ -114,19 +120,14 @@ func (d *Driver) tailDisk(ctx context.Context, sessions []traexstore.Session) {
 			st.AppThread = canonical
 		}
 		d.mu.Unlock()
-		d.syncDisk(st, sid, canonical)
+		d.syncRollout(st, sid, canonical, s.Path)
 	}
 }
 
-// syncDisk catches one session's durable rollout up to its current tip and
-// pushes newly visible items in canonical sequence order. It is the single
-// disk catch-up path shared by the periodic watcher and the live bridge:
+// syncDisk is syncRollout for the live bridge, which has no scan result.
 // emitLiveItem calls it before allocating a live sequence so unseen rollout
 // predecessors (for example the just-appended user prompt) receive their
 // canonical seqs first and are pushed ahead of the live item (P1-3).
-//
-// diskMu serializes the byte cursor so the poller and a live event never tail
-// the same range twice. The book supplies the push-once dedup.
 func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 	if canonical == "" {
 		d.mu.Lock()
@@ -137,17 +138,38 @@ func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 		return
 	}
 
+	d.syncRollout(st, sid, canonical, "")
+}
+
+// syncRollout catches one session's durable rollout up to its current tip and
+// pushes newly visible items in canonical sequence order. It is the single
+// disk catch-up path shared by the periodic watcher and the live bridge.
+//
+// path is the rollout the watcher's scan selected. Without one it is resolved
+// here, which walks the whole sessions tree. So is the path of a session that
+// last read another file: since the scan, a live item or a takeover may have
+// followed a newer rollout.
+//
+// diskMu serializes the byte cursor so the poller and a live event never tail
+// the same range twice. The book supplies the push-once dedup.
+func (d *Driver) syncRollout(st *sessionState, sid, canonical, path string) {
 	st.diskMu.Lock()
 	defer st.diskMu.Unlock()
 
 	d.mu.Lock()
-	seeded := st.cursorSeeded
+	seeded, last := st.cursorSeeded, st.rolloutPath
 	d.mu.Unlock()
+	if path == "" || seeded && path != last {
+		var err error
+		if path, err = d.store.PathFor(canonical); err != nil {
+			return
+		}
+	}
 	if !seeded {
 		// Seeding establishes the baseline cursor at the current tip and
 		// registers the canonical prefix; the baseline itself is served by
 		// session.items/backfill rather than re-pushed.
-		if err := d.seedStateFromDisk(st, canonical); err != nil {
+		if err := d.seedStateFromFile(st, canonical, path); err != nil {
 			return
 		}
 		return
@@ -162,25 +184,22 @@ func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 	// On rewrite, reseed st.book from offset 0 for the new generation and emit
 	// the protocol history + from_seq:0 reset so live pushes stay aligned with
 	// Store.ReadPage and after_seq queries.
-	var curHistory string
+	curHistory, err := traexstore.ReadHistoryToken(path)
+	if err != nil {
+		return
+	}
 	rewritten := false
-	if path, err := d.store.PathFor(canonical); err == nil {
-		curHistory, err = traexstore.ReadHistoryToken(path)
-		if err != nil {
-			return
-		}
-		prevHistory := st.book.historyToken()
-		if prevHistory != "" && curHistory != "" && curHistory != prevHistory {
+	prevHistory := st.book.historyToken()
+	if prevHistory != "" && curHistory != "" && curHistory != prevHistory {
+		rewritten = true
+	} else if offset > 0 {
+		if fi, err := os.Stat(path); err == nil && fi.Size() < offset {
 			rewritten = true
-		} else if offset > 0 {
-			if fi, err := os.Stat(path); err == nil && fi.Size() < offset {
-				rewritten = true
-			}
 		}
 	}
 
 	if rewritten {
-		items, next, partial, err := d.store.Tail(canonical, 0, 1)
+		items, next, partial, err := traexstore.TailFile(path, 0, 1)
 		if err != nil && !partial {
 			return
 		}
@@ -195,6 +214,7 @@ func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 		d.mu.Lock()
 		if cur := d.sessions[sid]; cur == st {
 			cur.cursor = next
+			cur.rolloutPath = path
 			cur.log = append(cur.log[:0], items...)
 			cur.logHistory = curHistory
 		}
@@ -203,7 +223,7 @@ func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 		return
 	}
 
-	items, next, partial, err := d.store.Tail(canonical, offset, 0)
+	items, next, partial, err := traexstore.TailFile(path, offset, 0)
 	if err != nil && !partial {
 		return
 	}
@@ -215,6 +235,7 @@ func (d *Driver) syncDisk(st *sessionState, sid, canonical string) {
 	d.mu.Lock()
 	if cur := d.sessions[sid]; cur == st {
 		cur.cursor = next
+		cur.rolloutPath = path
 	}
 	d.mu.Unlock()
 	if curHistory != "" {
