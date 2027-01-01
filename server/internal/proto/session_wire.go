@@ -637,6 +637,14 @@ var nestedBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
 
 const wireHex = "0123456789abcdef"
 
+// wirePlain is the ASCII bytes appendWireString and appendWireBytes write as they are.
+var wirePlain = func() (plain [256]bool) {
+	for c := ' '; c < utf8.RuneSelf; c++ {
+		plain[c] = c != '"' && c != '\\' && c != '<' && c != '>' && c != '&'
+	}
+	return plain
+}()
+
 // appendWireString appends s quoted as encoding/json writes a string: '"', '\\' and the control characters escaped
 // (\b, \f, \n, \r, \t or \u00XX), '<', '>', '&', U+2028 and U+2029 as \uXXXX, and each byte that is not UTF-8 as
 // U+FFFD.
@@ -646,8 +654,9 @@ func appendWireString(b []byte, s string) []byte {
 	for i := 0; i < len(s); {
 		c := s[i]
 		if c < utf8.RuneSelf {
-			if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
-				i++
+			if wirePlain[c] {
+				for i++; i < len(s) && wirePlain[s[i]]; i++ {
+				}
 				continue
 			}
 			b = append(b, s[start:i]...)
@@ -695,8 +704,9 @@ func appendWireBytes(b, s []byte) []byte {
 	for i := 0; i < len(s); {
 		c := s[i]
 		if c < utf8.RuneSelf {
-			if c >= 0x20 && c != '"' && c != '\\' && c != '<' && c != '>' && c != '&' {
-				i++
+			if wirePlain[c] {
+				for i++; i < len(s) && wirePlain[s[i]]; i++ {
+				}
 				continue
 			}
 			b = append(b, s[start:i]...)

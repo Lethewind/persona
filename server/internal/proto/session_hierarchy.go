@@ -646,11 +646,21 @@ func (s *Session) SetCompletedTodo(todo *TodoRef) {
 	s.setHierarchy(h)
 }
 
-// hierarchy is a copy of s's hierarchy to change, its children copied too: the one s holds is shared.
+// hierarchy is a copy of s's hierarchy to set members of. What its members point to is shared with the one s holds, and
+// so with the row's other copies: a setter replaces a member, never writes into one (deepHierarchy).
 func (s *Session) hierarchy() SessionHierarchy {
 	if s.Hierarchy == nil {
 		return SessionHierarchy{}
 	}
+	h := *s.Hierarchy
+	h.QueuedUnconfirmed = slices.Clip(h.QueuedUnconfirmed) // ApplyLegacyQueuedInternal appends to it
+	h.ArchiveSource = h.ArchiveSource.Clone()              // nil for an empty one
+	return h
+}
+
+// deepHierarchy is a copy of the hierarchy s holds (not nil) to decode into. A decoder writes into the slices and values it
+// finds, so the members below are copied too; PromptCache, View, CompletedTodo and ReportedModels are still shared.
+func (s *Session) deepHierarchy() SessionHierarchy {
 	h := *s.Hierarchy
 	if h.Children != nil {
 		c := *h.Children

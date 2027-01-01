@@ -144,7 +144,7 @@ func (s *Session) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	}
 	in := sessionWireIn{sessionJSON: (*sessionJSON)(s)}
 	if s.Hierarchy != nil {
-		h := s.hierarchy() // decoded into a copy: the one s holds is shared with its other copies
+		h := s.deepHierarchy() // decoded into a copy: the one s holds is shared with its other copies
 		in.SessionHierarchy = &h
 	}
 	if err := jsonv2.UnmarshalDecode(dec, &in, json.DefaultOptionsV1()); err != nil {
