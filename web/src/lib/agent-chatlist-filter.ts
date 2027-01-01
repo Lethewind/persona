@@ -347,11 +347,21 @@ export function matchesSearchScope(s: Session, terms: readonly string[], scope: 
   return terms.every((term) => joined.includes(term.toLowerCase()));
 }
 
+// A row's preview and last words without their markup, kept while the preview reads the same: every key typed in Cmd+K reads
+// them again. A preview changes with the clock and the language too; a row whose words change is a new object.
+const plainTexts = new WeakMap<Session, { preview: string; texts: string[] }>();
+function plainTextsOf(s: Session): string[] {
+  const preview = sessionPreview(s);
+  let kept = plainTexts.get(s);
+  if (kept?.preview !== preview) plainTexts.set(s, (kept = { preview, texts: [...new Set([preview, s.last_text ?? ""])].map((md) => plainMarkdown(md)) }));
+  return kept.texts;
+}
+
 /** The texts a scope reads, each with whose words they are (⌘K's match reads Full text's too, lib/agent-search.ts). */
 export function scopeHaystacks(s: Session, scope: SearchScope, ctx: EvalContext): { role: EvidenceSnippet["role"]; text: string }[] {
   const title = sessionTitle(s);
   const userAsk = [s.asks, s.goal?.objective, s.todo?.title].filter(Boolean).join(" · ");
-  const assistantProse = [proseOnlyText(s.last_text), proseOnlyText(s.work?.line)].filter(Boolean).join(" · ");
+  const assistantProse = () => [proseOnlyText(s.last_text), proseOnlyText(s.work?.line)].filter(Boolean).join(" \u00b7 ");
   const errText = [s.start_error, s.turn_error, failureReason(s), s.attention_reason, s.work?.phase === "blocked" ? s.work.line : ""]
     .filter(Boolean)
     .join(" · ");
@@ -366,18 +376,18 @@ export function scopeHaystacks(s: Session, scope: SearchScope, ctx: EvalContext)
       return [
         { role: "title", text: title },
         { role: "user", text: userAsk },
-        { role: "agent", text: assistantProse },
+        { role: "agent", text: assistantProse() },
       ];
     case "user":
       return [{ role: "user", text: [userAsk, s.title].filter(Boolean).join(" · ") }];
     case "assistant":
-      return [{ role: "agent", text: assistantProse }];
+      return [{ role: "agent", text: assistantProse() }];
     case "errors":
       if (!sessionHasError(s, ctx.interactions)) return [];
       return [{ role: "error", text: [errText, title, sessionPreview(s)].filter(Boolean).join(" · ") }];
     case "all":
     default: {
-      const agentParts = [...new Set([plainMarkdown(sessionPreview(s)), plainMarkdown(s.last_text ?? ""), meta].map((x) => x.trim()).filter(Boolean))];
+      const agentParts = [...new Set([...plainTextsOf(s), meta].map((x) => x.trim()).filter(Boolean))];
       return [
         ...(errText ? [{ role: "error" as const, text: errText }] : []),
         ...(userAsk ? [{ role: "user" as const, text: userAsk }] : []),
