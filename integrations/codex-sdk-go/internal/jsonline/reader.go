@@ -4,6 +4,7 @@
 package jsonline
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -89,14 +90,14 @@ func (r *Reader) Partial() []byte {
 func (r *Reader) Next() ([]byte, error) {
 	refilled := false
 	for {
-		if i := indexNewline(r.buf, r.off); i >= 0 {
+		if i := bytes.IndexByte(r.buf[r.off:], '\n'); i >= 0 {
 			start := r.base + int64(r.off)
-			line := r.buf[r.off:i]
+			line := r.buf[r.off : r.off+i]
 			// Strip a single trailing CR so CRLF files parse like LF files.
 			if n := len(line); n > 0 && line[n-1] == '\r' {
 				line = line[:n-1]
 			}
-			r.off = i + 1
+			r.off += i + 1
 			r.lastStart = start
 			// Compaction is lazy (in fill): the returned line aliases buf and
 			// must stay valid for the caller until the next read.
@@ -207,15 +208,6 @@ func (r *Reader) compact() {
 	r.base += int64(r.off)
 	r.buf = append(r.buf[:0], r.buf[r.off:]...)
 	r.off = 0
-}
-
-func indexNewline(b []byte, from int) int {
-	for i := from; i < len(b); i++ {
-		if b[i] == '\n' {
-			return i
-		}
-	}
-	return -1
 }
 
 func max(a, b int) int {

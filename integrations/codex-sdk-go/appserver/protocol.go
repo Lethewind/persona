@@ -219,51 +219,52 @@ type Frame struct {
 // ParseFrame decodes one JSON-RPC line and classifies it. A line that is not a
 // JSON object or lacks jsonrpc/method/id appropriately returns an error.
 func ParseFrame(line []byte) (*Frame, error) {
+	var head struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params"`
+		Error   json.RawMessage `json:"error"`
+	}
+	headErr := json.Unmarshal(line, &head)
+	hasID := len(head.ID) > 0 && string(head.ID) != "null"
+	// Streaming sends one notification per token, and head already holds every
+	// field of a frame with a method.
+	if headErr == nil && head.Method != "" {
+		if hasID {
+			return &Frame{ServerRequest: &ServerRequest{
+				JSONRPC: head.JSONRPC, ID: ID{raw: head.ID}, Method: head.Method, Params: head.Params,
+			}}, nil
+		}
+		return &Frame{Notification: &Notification{
+			JSONRPC: head.JSONRPC, Method: head.Method, Params: head.Params,
+		}}, nil
+	}
+
 	// Key presence must be tracked separately from values: an explicit
 	// "result": null is a valid JSON-RPC success result and must not be
 	// confused with a missing result key (RawMessage holds the bytes "null"
 	// either way for a present null).
 	var present map[string]json.RawMessage
 	if err := json.Unmarshal(line, &present); err != nil {
+		// Takes precedence over headErr: for a line that is not an object it
+		// names a JSON object type instead of the local head struct.
 		return nil, err
 	}
-	var head struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      json.RawMessage `json:"id"`
-		Method  string          `json:"method"`
-		Result  json.RawMessage `json:"result"`
-		Error   json.RawMessage `json:"error"`
+	if headErr != nil {
+		return nil, headErr
 	}
-	if err := json.Unmarshal(line, &head); err != nil {
-		return nil, err
-	}
-	hasID := len(head.ID) > 0 && string(head.ID) != "null"
 	_, hasResultKey := present["result"]
 	_, hasErrorKey := present["error"]
 	hasError := hasErrorKey && string(head.Error) != "null"
-
-	switch {
-	case head.Method != "" && hasID:
-		var req ServerRequest
-		if err := json.Unmarshal(line, &req); err != nil {
-			return nil, err
-		}
-		return &Frame{ServerRequest: &req}, nil
-	case head.Method != "":
-		var n Notification
-		if err := json.Unmarshal(line, &n); err != nil {
-			return nil, err
-		}
-		return &Frame{Notification: &n}, nil
-	case hasID && (hasResultKey || hasError):
-		var resp Response
-		if err := json.Unmarshal(line, &resp); err != nil {
-			return nil, err
-		}
-		return &Frame{Response: &resp}, nil
-	default:
+	if !hasID || !(hasResultKey || hasError) {
 		return nil, errors.New("appserver: frame has neither method nor response result/error")
 	}
+	var resp Response
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return nil, err
+	}
+	return &Frame{Response: &resp}, nil
 }
 
 func itoa(n int) string {

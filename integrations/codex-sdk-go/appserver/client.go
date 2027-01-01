@@ -196,7 +196,7 @@ func (c *Client) handleNotification(n *Notification) {
 	var params EventParams
 	if !isJSONNull(n.Params) {
 		_ = json.Unmarshal(n.Params, &params)
-		params.Raw = append(json.RawMessage(nil), n.Params...)
+		params.Raw = n.Params
 	}
 	if c.onEvent != nil {
 		c.onEvent(n.Method, &params)
