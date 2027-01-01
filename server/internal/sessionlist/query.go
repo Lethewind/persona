@@ -446,7 +446,8 @@ func (i *Index) exactResult(f filters) *result {
 
 // countsResult never builds or sorts an ordered list. Unfiltered counts are
 // maintained on updates, so a one-row delta does not scan 8,000 unrelated rows
-// merely to report Total. Filtered counts are scanned only on a cache miss.
+// merely to report Total. Filtered counts are carried forward from their last
+// revision, and scanned only when that is not possible or not worth it.
 func (i *Index) countsResult(f filters) *result {
 	if f.ID != "" {
 		return i.exactResult(f)
@@ -459,14 +460,50 @@ func (i *Index) countsResult(f filters) *result {
 	if f == (filters{}) {
 		counts = copyCounts(i.counts)
 	} else {
-		counts = emptyCounts(i.revisionToken(), f.Roots)
-		for _, item := range i.items {
-			if f.matches(item) {
-				addCount(&counts, item.item, f, 1)
+		var ok bool
+		if counts, ok = i.carriedCounts(f); !ok {
+			counts = emptyCounts(i.revisionToken(), f.Roots)
+			for _, item := range i.items {
+				if f.matches(item) {
+					addCount(&counts, item.item, f, 1)
+				}
 			}
+		}
+		i.counted[f] = countedAt{counts: counts, revision: i.revision}
+		if len(i.counted) > maxCache {
+			clear(i.counted)
 		}
 	}
 	return i.remember(key, &result{counts: counts})
+}
+
+// carriedCounts is f's last counts with the changes since applied. ok is false when there are none, when the journal
+// no longer goes back to them, or when counting every item again is less work: a change is matched twice.
+func (i *Index) carriedCounts(f filters) (counts Counts, ok bool) {
+	was, counted := i.counted[f]
+	if !counted || was.revision < i.floor {
+		return Counts{}, false
+	}
+	since := i.journal[was.revision-i.floor:] // the journal has one entry for every revision after floor
+	changes := 0
+	for _, entry := range since {
+		if changes += len(entry.changes); 2*changes > len(i.items) {
+			return Counts{}, false
+		}
+	}
+	counts = copyCounts(was.counts)
+	counts.Revision = i.revisionToken()
+	for _, entry := range since {
+		for _, c := range entry.changes {
+			if f.matches(c.before) {
+				addCount(&counts, c.before.item, f, -1)
+			}
+			if f.matches(c.after) {
+				addCount(&counts, c.after.item, f, 1)
+			}
+		}
+	}
+	return counts, true
 }
 
 func (i *Index) fullResult(f filters) *result {

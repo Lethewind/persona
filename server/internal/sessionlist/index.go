@@ -404,6 +404,12 @@ type cacheEntry struct {
 	used   uint64
 }
 
+// countedAt is a filter's counts as of revision, shared with that revision's results: read only.
+type countedAt struct {
+	counts   Counts
+	revision uint64
+}
+
 type snapshot struct {
 	binding binding
 	result  *result
@@ -431,6 +437,7 @@ type Index struct {
 	journalChanges int
 	cache          map[cacheKey]*cacheEntry
 	cacheClock     uint64
+	counted        map[filters]countedAt // the last counts of at most maxCache filters (carriedCounts)
 	snapshots      map[string]*snapshot
 	snapshotOrder  []string
 	withheld       map[string]map[string]bool // by source, the items no page may have (Withhold)
@@ -457,6 +464,7 @@ func (i *Index) initialize() {
 	i.items = make(map[string]*record)
 	i.sources = make(map[string]map[string]*record)
 	i.cache = make(map[cacheKey]*cacheEntry)
+	i.counted = make(map[filters]countedAt)
 	i.snapshots = make(map[string]*snapshot)
 	i.counts = emptyCounts(i.revisionToken(), false)
 	if i.now == nil {
