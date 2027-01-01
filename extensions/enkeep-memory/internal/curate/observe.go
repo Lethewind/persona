@@ -1662,16 +1662,21 @@ func (c *Curator) fixWording(out *schema.DailyOutput, owner []string, fix rewrit
 
 // quoteEventKey returns the canonical (day, ref, norm.Q(quote)) identity for single-primary-domain enforcement.
 func quoteEventKey(day, ref, quote string) string {
-	d := strings.TrimSpace(day)
-	if len(d) >= 10 {
-		d = d[:10]
-	}
-	r := strings.TrimSpace(ref)
+	d, r := eventUnit(day, ref)
 	q := norm.Q(quote)
 	if d == "" || r == "" || q == "" {
 		return ""
 	}
 	return d + "\x00" + r + "\x00" + q
+}
+
+// eventUnit returns the day and ref parts of quoteEventKey.
+func eventUnit(day, ref string) (string, string) {
+	d := strings.TrimSpace(day)
+	if len(d) >= 10 {
+		d = d[:10]
+	}
+	return d, strings.TrimSpace(ref)
 }
 
 func entryQuoteEventKeys(st *store.State, e *entry.Entry) []string {
@@ -1700,8 +1705,8 @@ func existingPrimaryDomainsForUnit(st *store.State, day, ref string) map[string]
 	if len(d) >= 10 {
 		d = d[:10]
 	}
-	for _, id := range sortedKeys(st.Entries) {
-		e := st.Entries[id]
+	var ids []string
+	for id, e := range st.Entries {
 		if e == nil || !e.Live() || (e.Domain != entry.Work && e.Domain != entry.Life) {
 			continue
 		}
@@ -1711,6 +1716,12 @@ func existingPrimaryDomainsForUnit(st *store.State, day, ref string) map[string]
 		if e.Last != "" && d > e.Last {
 			continue
 		}
+		ids = append(ids, id)
+	}
+	// The result does not depend on the order, but the bounded read cache behind EntryEvidence does.
+	slices.Sort(ids)
+	for _, id := range ids {
+		e := st.Entries[id]
 		for _, ev := range st.EntryEvidence(e) {
 			evDay := strings.TrimSpace(ev.Day)
 			if len(evDay) >= 10 {

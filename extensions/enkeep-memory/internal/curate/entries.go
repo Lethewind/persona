@@ -114,26 +114,36 @@ func overlapTwinInMap(s *store.State, pool map[string]*entry.Entry, e *entry.Ent
 	}
 	lines := map[at]bool{}
 	quotes := map[string]bool{}
+	units := map[string]bool{} // the day and ref of every key in quotes
 	for _, x := range s.EntryEvidence(e) {
 		if x.N > 0 {
 			lines[at{x.Ref, x.Day, x.N}] = true
 		}
 		if k := quoteEventKey(x.Day, x.Ref, s.QuoteOf(x)); k != "" {
 			quotes[k] = true
+			d, r := eventUnit(x.Day, x.Ref)
+			units[d+"\x00"+r] = true
 		}
 	}
 	if len(lines) == 0 && len(quotes) == 0 {
 		return nil
 	}
-	for _, id := range sortedKeys(pool) {
-		o := pool[id]
+	var ids []string
+	for id, o := range pool {
 		if o == nil || o.Grain != entry.Action || o.Facet != e.Facet || o.Person != e.Person || o.Deleted || !o.Live() {
 			continue
 		}
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	// In id order, so the scan stops at the first twin: EntryEvidence may read from disk.
+	for _, id := range ids {
+		o := pool[id]
 		oEv := s.EntryEvidence(o)
 		sameLine := slices.ContainsFunc(oEv, func(x entry.Evidence) bool { return lines[at{x.Ref, x.Day, x.N}] })
 		sameQuote := len(quotes) > 0 && slices.ContainsFunc(oEv, func(x entry.Evidence) bool {
-			return quotes[quoteEventKey(x.Day, x.Ref, s.QuoteOf(x))]
+			d, r := eventUnit(x.Day, x.Ref)
+			return units[d+"\x00"+r] && quotes[quoteEventKey(x.Day, x.Ref, s.QuoteOf(x))]
 		})
 		if (!sameLine && !sameQuote) || entry.ToolErrorKey(o) != "" {
 			continue
