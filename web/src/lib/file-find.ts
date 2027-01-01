@@ -97,13 +97,16 @@ function align(path: string, lower: string, toOrig: number[] | null, term: strin
   if (positions && scratch.from.length < n * m) scratch.from = new Int32Array(n * m);
   let { prev, cur } = scratch;
   const from = scratch.from;
+  // no way to lay the term reaches left of its first character's first place, or right of its last one's last
+  const lo = lower.indexOf(term[0]);
+  const hi = lower.lastIndexOf(term[m - 1]);
   for (let i = 0; i < m; i++) {
     const ch = term[i];
     // far: the best the previous character did at j-2 or earlier, less GAP for each character skipped since
     let far = NEG;
     let farAt = -1;
-    for (let j = 0; j < n; j++) {
-      if (i > 0 && j >= 2) {
+    for (let j = lo; j <= hi; j++) {
+      if (i > 0 && j >= lo + 2) {
         const decayed = far > NEG / 2 ? far - GAP : NEG;
         const fresh = prev[j - 2] > NEG / 2 ? prev[j - 2] - GAP : NEG;
         if (fresh > decayed) {
@@ -123,7 +126,7 @@ function align(path: string, lower: string, toOrig: number[] | null, term: strin
         continue;
       }
       // either right after the previous character (consecutive), or after a gap
-      const adj = j >= 1 && prev[j - 1] > NEG / 2 ? prev[j - 1] + CONSECUTIVE : NEG;
+      const adj = j > lo && prev[j - 1] > NEG / 2 ? prev[j - 1] + CONSECUTIVE : NEG;
       if (adj <= NEG / 2 && far <= NEG / 2) {
         cur[j] = NEG;
         continue;
@@ -141,7 +144,7 @@ function align(path: string, lower: string, toOrig: number[] | null, term: strin
   // prev holds the last row now
   let top = NEG;
   let end = -1;
-  for (let j = 0; j < n; j++)
+  for (let j = lo; j <= hi; j++)
     if (prev[j] > top) {
       top = prev[j];
       end = j;
@@ -204,17 +207,21 @@ export function createFileSearch(files: readonly string[]): FileSearch {
       }
       const terms = key.split(" ");
       const pool = lastQuery && key.startsWith(lastQuery) ? lastMatches : files;
-      const hits: FileHit[] = [];
+      const matches: string[] = [];
+      const best: FileHit[] = []; // the first `limit` by rank so far
       for (const path of pool) {
         const hit = scorePath(path, terms, false);
-        if (hit) hits.push(hit);
+        if (!hit) continue;
+        matches.push(path);
+        let i = best.length;
+        while (i > 0 && byRank(hit, best[i - 1]) < 0) i--;
+        if (i < limit) best.splice(i, 0, hit);
+        if (best.length > limit) best.pop();
       }
       lastQuery = key;
-      lastMatches = hits.map((h) => h.path);
-      hits.sort(byRank);
+      lastMatches = matches;
       // positions only for the ones listed
-      const max = Number.isNaN(limit) ? 0 : Math.max(0, Math.trunc(limit));
-      return max > 0 ? hits.slice(0, max).map((h) => scorePath(h.path, terms, true) ?? h) : [];
+      return best.map((h) => scorePath(h.path, terms, true) ?? h);
     },
   };
 }
