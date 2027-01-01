@@ -27,7 +27,7 @@ func (r *Registry) dependencyGraph(ctx context.Context) *dependencyGraph {
 	for id, p := range r.extensions {
 		nodes[id] = snapshotExtension(p)
 	}
-	r.mu.Unlock()
+	r.mu.readUnlock()
 	return &dependencyGraph{registry: r, ctx: ctx, nodes: nodes, missing: map[string][]string{}}
 }
 

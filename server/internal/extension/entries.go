@@ -7,7 +7,7 @@ import "slices"
 // personal reads; co-location remains an independent proof for an allowed reader.
 func (r *Registry) EntriesReadAccess(id string) (allowed, personal bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	p := r.extensions[id]
 	if p == nil || !p.Record.Enabled || p.Problem != "" {
 		return false, false

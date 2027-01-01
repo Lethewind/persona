@@ -157,7 +157,7 @@ func (r *Registry) EachCloudHost(f func(extension string, it CloudHostItem, on b
 	for _, id := range r.sortedIDs() {
 		all = append(all, cloudHostsOf(id, r.extensions[id])...)
 	}
-	r.mu.Unlock()
+	r.mu.readUnlock()
 	for _, e := range all {
 		f(e.extension, e.item, e.on)
 	}

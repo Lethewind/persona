@@ -31,7 +31,7 @@ func ReferenceScheme(ref string) (string, bool) { return secretref.Scheme(ref) }
 // The install refuses a second claim, so there is at most one.
 func (r *Registry) SecretProviderFor(scheme string) (SecretProvider, bool) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	ids := make([]string, 0, len(r.extensions))
 	for id := range r.extensions {
 		ids = append(ids, id)

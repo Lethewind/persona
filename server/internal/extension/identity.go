@@ -39,33 +39,33 @@ func (r *Registry) canonicalID(id string) string {
 
 func (r *Registry) CanonicalID(id string) string {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	return r.canonicalID(id)
 }
 
 func (r *Registry) GetExact(id string) *Extension {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	return r.extensions[id]
 }
 
 func (r *Registry) SnapshotExact(id string) *Extension {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	return snapshotExtension(r.extensions[id])
 }
 
 // SnapshotExactWithSettingsEpoch takes the extension snapshot and the epoch that secret hand-off must retain together.
 func (r *Registry) SnapshotExactWithSettingsEpoch(id string) (*Extension, uint64) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	return snapshotExtension(r.extensions[id]), r.settingsEpoch[id]
 }
 
 // SettingsMoved reports whether id was already changing at an odd captured epoch, disappeared, or changed since capture.
 func (r *Registry) SettingsMoved(id string, epoch uint64) bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	_, ok := r.extensions[id]
 	return !ok || epoch&1 != 0 || r.settingsEpoch[id] != epoch
 }

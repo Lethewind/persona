@@ -908,7 +908,7 @@ func (r *Registry) GrantedSettingStrings(scope, key string) []string {
 			granted = append(granted, held{p.Schema, slices.Clone(p.Record.Config)})
 		}
 	}
-	r.mu.Unlock()
+	r.mu.readUnlock()
 	var out []string
 	for _, g := range granted {
 		var settings map[string]json.RawMessage
@@ -928,7 +928,7 @@ func (r *Registry) GrantedSettingStrings(scope, key string) []string {
 // takes it out of the manifest nor stops a send that already happened from being recorded.
 func (r *Registry) SendsAsUser(id, contribution string) bool {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	p := r.extensions[id]
 	if p == nil || !p.Record.Enabled || p.Problem != "" || p.Full == nil {
 		return false
@@ -942,7 +942,7 @@ func (r *Registry) SendsAsUser(id, contribution string) bool {
 // extension manager's to add (extmgr/event_scope_grants.go).
 func (r *Registry) EventSubscribers(topic string, anyOf []string) []string {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	ids := []string{}
 	for id, p := range r.extensions {
 		if !p.Record.Enabled || p.Problem != "" || p.Manifest == nil {
@@ -969,7 +969,7 @@ type ErrorReportTaker struct {
 // switched on) take reports from source; source "" asks whether any takes some.
 func (r *Registry) ErrorReportTakers(source string) []ErrorReportTaker {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	var out []ErrorReportTaker
 	for id, p := range r.extensions {
 		if !p.Record.Enabled || p.Problem != "" || p.Manifest == nil || !p.Record.Granted.ErrorReports {

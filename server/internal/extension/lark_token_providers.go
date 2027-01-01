@@ -91,7 +91,7 @@ func larkTokenProvidersOn(id string, p *Extension) []LarkTokenProvider {
 // extension id and then in manifest order.
 func (r *Registry) LarkTokenProviders(kind string) []LarkTokenProvider {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	var out []LarkTokenProvider
 	for _, id := range r.sortedIDs() {
 		for _, p := range larkTokenProvidersOn(id, r.extensions[id]) {
@@ -112,7 +112,7 @@ func (r *Registry) LarkTokenProviderFor(id string) (LarkTokenProvider, bool) {
 		return LarkTokenProvider{}, false
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	defer r.mu.readUnlock()
 	canonical := r.canonicalID(ext)
 	for _, p := range larkTokenProvidersOn(canonical, r.extensions[canonical]) {
 		if p.contribution == contribution {
