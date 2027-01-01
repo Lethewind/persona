@@ -6991,7 +6991,7 @@ class Connector:
         limit = int(p.get("limit") or 20)
         seq = int(cursor) if cursor else 0
         self._prune(seq)
-        rows = self.store.after(seq, ARCHIVE_ROWS)
+        rows = self.store.after(seq, ARCHIVE_ROWS, limit)
         batches, order, more = {}, [], len(rows) == ARCHIVE_ROWS
         for m in rows:
             if m["chat"] not in batches:

@@ -715,7 +715,8 @@ class Store:
         return {r["position"] for r in rows}
 
     def inbox_topics(self, chat, since, limit):
-        """Recent group messages partitioned by topic, with the empty key for chat-level traffic."""
+        """Recent group messages partitioned by topic, with the empty key for chat-level traffic. They hold only the
+        columns an inbox item is made of."""
         # Ranked by time, not position: every reply inside a topic shares one non-positive position.
         rows = self._all(
             """
@@ -732,13 +733,17 @@ class Store:
                     PARTITION BY topic ORDER BY at DESC, seq DESC
                 ) AS rank FROM scoped
             )
-            SELECT messages.*, ranked.topic FROM ranked JOIN messages USING (seq)
+            SELECT id, position, sender, sender_name, mine, type, text, at, parent, at_me, at_all, mentions, topic
+            FROM ranked JOIN messages USING (seq)
             WHERE ranked.rank <= ? ORDER BY ranked.topic, ranked.rank DESC
             """, chat, since, limit)
         topics = {}
         for row in rows:
             topic = row.pop("topic")
-            topics.setdefault(topic, []).append(_message(row))
+            row["mentions"] = json.loads(row["mentions"])
+            for flag in ("mine", "at_me", "at_all"):
+                row[flag] = bool(row[flag])
+            topics.setdefault(topic, []).append(row)
         return topics
 
     def topic_messages(self, chat, root, before, limit):
@@ -780,9 +785,18 @@ class Store:
                     out[row["chat"]] = pos
         return out
 
-    def after(self, seq, limit):
-        """Up to limit messages kept after row seq, in the order they were kept."""
-        return [_message(r) for r in self._all("SELECT * FROM messages WHERE history_only = 0 AND seq > ? ORDER BY seq LIMIT ?", seq, limit)]
+    def after(self, seq, limit, chats=None):
+        """Up to limit messages kept after row seq, in the order they were kept. With chats, the first message of one
+        chat more than that is the last."""
+        rows, seen = [], set()
+        with self._lock:
+            for row in self._db.execute(
+                    "SELECT * FROM messages WHERE history_only = 0 AND seq > ? ORDER BY seq LIMIT ?", (seq, limit)):
+                rows.append(row)
+                seen.add(row["chat"])
+                if len(seen) - 1 == chats:
+                    break
+        return [_message(r) for r in rows]
 
     def get_meta(self, key, default=""):
         row = self._one("SELECT value FROM meta WHERE key = ?", key)
