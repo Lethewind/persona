@@ -2,25 +2,26 @@ package extwire
 
 import (
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // LarkMaxAccount is the largest gateway account number, the same as lark.MaxAccount (internal/lark pins the two
 // together). A contract imports no business package, so it keeps its own copy (#11793).
 const LarkMaxAccount = 999999999
 
-// Compiled on first use with the standard library: a contract imports no internal/lazyre (#11793, as #5239).
-var larkMediaKey = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`^[a-zA-Z0-9_./:+-]{1,500}$`)
-})
-
-// LarkMediaKey accepts one gateway resource key, including slashes within the key.
+// LarkMediaKey accepts one gateway resource key: ^[a-zA-Z0-9_./:+-]{1,500}$, slashes included, with no empty, "." or
+// ".." part between them.
 func LarkMediaKey(key string) bool {
-	if !larkMediaKey().MatchString(key) {
+	if len(key) > 500 {
 		return false
+	}
+	for i := range len(key) {
+		c := key[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strings.IndexByte("_./:+-", c) >= 0
+		if !ok {
+			return false
+		}
 	}
 	for part := range strings.SplitSeq(key, "/") {
 		if part == "" || part == "." || part == ".." {
