@@ -477,12 +477,12 @@ func (r *Registry) All() []Connector {
 
 // Get is the connector with id, nil when none is registered.
 func (r *Registry) Get(id string) Connector {
-	for _, c := range r.All() {
-		if c.ID() == id {
-			return c
-		}
+	if r == nil {
+		return nil
 	}
-	return nil
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.currentLocked(id)
 }
 
 // Owner is the connector a tool name belongs to (its "<ID>_" prefix), nil when none.
@@ -505,21 +505,29 @@ func ToolNames(c Connector) []string {
 
 // allTools are c's read tools, then its actions.
 func allTools(c Connector) []proto.Tool {
-	var out []proto.Tool
+	var tools, actions []proto.Tool
 	if t, ok := As[ReadTools](c); ok {
-		out = append(out, t.Tools()...)
+		tools = t.Tools()
 	}
 	if a, ok := As[Actions](c); ok {
-		out = append(out, a.Actions()...)
+		actions = a.Actions()
 	}
-	return out
+	return slices.Concat(tools, actions)
+}
+
+// anyTool says whether match holds for one of c's read tools or actions.
+func anyTool(c Connector, match func(proto.Tool) bool) bool {
+	if t, ok := As[ReadTools](c); ok && slices.ContainsFunc(t.Tools(), match) {
+		return true
+	}
+	a, ok := As[Actions](c)
+	return ok && slices.ContainsFunc(a.Actions(), match)
 }
 
 // Offers says whether a registered connector offers the tool name (its own: the "<ID>_" prefix and in its list).
 // A connector named like the hub's own tools ("lark") does not take those over until it offers them itself.
 func (r *Registry) Offers(name string) bool {
-	c := r.Owner(name)
-	return c != nil && slices.Contains(ToolNames(c), name)
+	return anyTool(r.Owner(name), func(t proto.Tool) bool { return t.Name == name })
 }
 
 // ReadOnly says whether name is one of its connector's declared ReadTools. Actions are never read-only, including
@@ -572,8 +580,9 @@ func (r *Registry) ToolsFor(ctx context.Context, agents bool) []proto.Tool {
 			continue
 		}
 		m := c.Manifest()
-		for _, t := range owned(c, allTools(c)) {
-			if WorkspaceOperation(t.Name) == "" && m.ForAgents(t.Name) == agents && m.Listed(t.Name) {
+		for _, t := range allTools(c) {
+			// A tool without the connector's prefix would be dispatched to someone else.
+			if strings.HasPrefix(t.Name, c.ID()+"_") && WorkspaceOperation(t.Name) == "" && m.ForAgents(t.Name) == agents && m.Listed(t.Name) {
 				localized := prompts.LocalizeTool(prompts.MCPTool{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema}, string(i18n.From(ctx)))
 				t.Description, t.InputSchema = localized.Description, localized.InputSchema
 				out = append(out, t)
@@ -581,11 +590,6 @@ func (r *Registry) ToolsFor(ctx context.Context, agents bool) []proto.Tool {
 		}
 	}
 	return out
-}
-
-// owned drops tools that do not carry the connector's prefix: they would be dispatched to someone else.
-func owned(c Connector, tools []proto.Tool) []proto.Tool {
-	return slices.DeleteFunc(slices.Clone(tools), func(t proto.Tool) bool { return !strings.HasPrefix(t.Name, c.ID()+"_") })
 }
 
 func has(tools []proto.Tool, name string) bool {

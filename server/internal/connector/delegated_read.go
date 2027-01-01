@@ -3,6 +3,8 @@ package connector
 import (
 	"context"
 	"strings"
+
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The call marker is process-local and cannot be supplied as a tool argument.
@@ -37,12 +39,9 @@ func ChatProvider(c Connector) bool {
 	}
 	// Some older messaging providers expose chat tools without declaring a
 	// chat capability. They cannot turn an opaque fetch into a non-chat read.
-	for _, tool := range ToolNames(c) {
-		if strings.HasSuffix(tool, "_messages") || strings.HasSuffix(tool, "_chats") {
-			return true
-		}
-	}
-	return false
+	return anyTool(c, func(t proto.Tool) bool {
+		return strings.HasSuffix(t.Name, "_messages") || strings.HasSuffix(t.Name, "_chats")
+	})
 }
 
 // DelegableRead is checked again against the exact connector used by PrepareCall.

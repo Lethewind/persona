@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connector/serve"
@@ -125,11 +124,12 @@ func (c *Conn) GroupFallback(ctx context.Context, f connector.GroupFallback) (co
 	return out, err
 }
 
-// Tools answers from memory: what the program listed when it was last asked.
+// Tools answers from memory: what the program listed when it was last asked. The list is shared: callers must not
+// change it, and a refresh replaces it whole.
 func (c *Conn) Tools() []proto.Tool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.Clone(c.tools)
+	return c.tools
 }
 
 func (c *Conn) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
@@ -163,11 +163,11 @@ func (c *Conn) CallJSON(ctx context.Context, name string, args json.RawMessage) 
 	return c.cfg.Bridge.CallJSON(ctx, name, args)
 }
 
-// Actions answers from memory, as Tools.
+// Actions answers from memory, as Tools; its list is shared too.
 func (c *Conn) Actions() []proto.Tool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return slices.Clone(c.actions)
+	return c.actions
 }
 
 func (c *Conn) Describe(ctx context.Context, name string, args json.RawMessage) (connector.Action, string, error) {
