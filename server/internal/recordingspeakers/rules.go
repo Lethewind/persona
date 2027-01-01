@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sort"
 
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
@@ -368,7 +369,9 @@ func overlapLineWithIndex(idx turnIndex, span Span) Overlaps {
 	line := []Span{span}
 	var out []Overlap
 	for _, id := range idx.ids {
-		ov := spansOverlap(line, idx.spans[id])
+		spans := idx.spans[id] // sorted and disjoint: the ones before first end before the line starts
+		first := sort.Search(len(spans), func(i int) bool { return spans[i].end.seconds >= span.start.seconds })
+		ov := spansOverlap(line, spans[first:])
 		if ov > 0 {
 			out = append(out, Overlap{speaker: id, seconds: Seconds{seconds: ov}})
 		}

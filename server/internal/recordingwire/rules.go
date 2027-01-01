@@ -846,10 +846,15 @@ func TranscriptOfRecord(hubMode bool, device, hub []kbwire.RecordingSegment) []k
 	out := make([]kbwire.RecordingSegment, 0, len(hub)+len(device))
 	spans := make([][2]float64, 0, len(hub))
 	hubNorms := make([]normHubSegment, 0, len(hub))
+	// Only a segment that does not end after it starts is compared with the hub's words (deviceSegmentDuplicatesHub).
+	captions := slices.ContainsFunc(device, func(sg kbwire.RecordingSegment) bool { return !(sg.End > sg.Start) })
 	for _, sg := range hub {
 		sg.Source = SourceHub
 		out = append(out, sg)
 		spans = append(spans, [2]float64{sg.Start, sg.End})
+		if !captions {
+			continue
+		}
 		if tokens, runeCount := transcriptNormTokens(sg.Text); runeCount > 0 {
 			hubNorms = append(hubNorms, normHubSegment{
 				start:  sg.Start,
