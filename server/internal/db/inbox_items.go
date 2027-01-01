@@ -204,11 +204,33 @@ func (d *DB) LarkxPeerUserForChat(ctx context.Context, chatID string) (string, b
 	return "", false, nil
 }
 
+// storedInboxSourcesSQL steps through inbox_items_source one distinct source at a time: a probe for each source, not a
+// read of every retained item.
+const storedInboxSourcesSQL = `WITH RECURSIVE s(source) AS (
+		(SELECT source FROM inbox_items WHERE source IS NOT NULL ORDER BY source LIMIT 1)
+		UNION ALL
+		SELECT n.source FROM s CROSS JOIN LATERAL (
+			SELECT i.source FROM inbox_items i WHERE i.source > s.source ORDER BY i.source LIMIT 1) n
+	) SELECT source FROM s ORDER BY source`
+
+// storedInboxSourceLabelsSQL steps through the partial index inbox_items_source_label the same way.
+const storedInboxSourceLabelsSQL = `WITH RECURSIVE l(label, source) AS (
+		(SELECT data->>'source_label', source FROM inbox_items
+			WHERE (data->>'source_label') <> '' AND source IS NOT NULL
+			ORDER BY data->>'source_label', source LIMIT 1)
+		UNION ALL
+		SELECT n.label, n.source FROM l CROSS JOIN LATERAL (
+			SELECT i.data->>'source_label' AS label, i.source FROM inbox_items i
+			WHERE (i.data->>'source_label') <> '' AND i.source IS NOT NULL
+				AND (i.data->>'source_label', i.source) > (l.label, l.source)
+			ORDER BY i.data->>'source_label', i.source LIMIT 1) n
+	) SELECT source, label FROM l`
+
 // StoredInboxSources lists the distinct source ids of every retained item, open and completed. The source index lets
 // Postgres answer without decoding item JSON or returning every history row; the assistant turns the ids into its
 // typed source-presence projection.
 func (d *DB) StoredInboxSources(ctx context.Context) ([]string, error) {
-	rows, err := d.pool.Query(ctx, `SELECT DISTINCT source FROM inbox_items WHERE source IS NOT NULL ORDER BY source`)
+	rows, err := d.pool.Query(ctx, storedInboxSourcesSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -222,8 +244,7 @@ type InboxSourceLabel struct {
 }
 
 func (d *DB) StoredInboxSourceLabels(ctx context.Context) ([]InboxSourceLabel, error) {
-	rows, err := d.pool.Query(ctx, `SELECT DISTINCT source, data->>'source_label' FROM inbox_items
-		WHERE (data->>'source_label') <> '' AND source IS NOT NULL`)
+	rows, err := d.pool.Query(ctx, storedInboxSourceLabelsSQL)
 	if err != nil {
 		return nil, err
 	}
