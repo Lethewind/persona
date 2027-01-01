@@ -1183,8 +1183,9 @@ func ruleOwnHasGrantPolarity(r *LedgerRule) bool {
 	if NormalizePermissionPolarity(r.PermissionPolarity) == PermissionGrantOrRelax {
 		return true
 	}
+	// Grant cues outrank the hint, so a neutral hint only skips the restrict/neutral matching that cannot yield a grant.
 	for _, field := range []string{r.Text, r.CompactText, r.Exception, r.Situation} {
-		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, "") == PermissionGrantOrRelax {
+		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, PermissionNeutral) == PermissionGrantOrRelax {
 			return true
 		}
 	}
@@ -1208,16 +1209,16 @@ func backingEntryHasGrantPolarity(st *store.State, e *entry.Entry) bool {
 	if e == nil {
 		return false
 	}
-	if entry.ClassifyEntryPermissionPolarity(e, "") == PermissionGrantOrRelax {
+	if entry.ClassifyEntryPermissionPolarity(e, PermissionNeutral) == PermissionGrantOrRelax {
 		return true
 	}
 	for _, field := range []string{e.Exception, e.Situation, st.EntryImpactAction(e)} {
-		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, "") == PermissionGrantOrRelax {
+		if strings.TrimSpace(field) != "" && entry.ClassifyPermissionPolarity(field, PermissionNeutral) == PermissionGrantOrRelax {
 			return true
 		}
 	}
 	for _, sit := range e.Situations {
-		if strings.TrimSpace(sit) != "" && entry.ClassifyPermissionPolarity(sit, "") == PermissionGrantOrRelax {
+		if strings.TrimSpace(sit) != "" && entry.ClassifyPermissionPolarity(sit, PermissionNeutral) == PermissionGrantOrRelax {
 			return true
 		}
 	}
@@ -2746,18 +2747,18 @@ func sortAutoPromotionRules(rules []*LedgerRule) {
 		}
 		return 3
 	}
-	polarityRank := func(r *LedgerRule) int {
-		if EffectivePermissionPolarity(r) == PermissionRestrictOrVerify {
-			return 0
+	polarityRank := make(map[*LedgerRule]int, len(rules))
+	for _, r := range rules {
+		if EffectivePermissionPolarity(r) != PermissionRestrictOrVerify {
+			polarityRank[r] = 1
 		}
-		return 1
 	}
 	sort.Slice(rules, func(i, j int) bool {
 		a, b := rules[i], rules[j]
 		if oa, ob := originRank(a), originRank(b); oa != ob {
 			return oa < ob
 		}
-		if pa, pb := polarityRank(a), polarityRank(b); pa != pb {
+		if pa, pb := polarityRank[a], polarityRank[b]; pa != pb {
 			return pa < pb
 		}
 		if a.EvidenceCount != b.EvidenceCount {

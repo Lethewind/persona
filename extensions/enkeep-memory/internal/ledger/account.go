@@ -884,22 +884,20 @@ func findTargetRule(s *State, ev ObservationEvent, kind RuleKind, scope string) 
 	if ev.Text == "" {
 		return nil
 	}
-	q := norm.Q(ev.Text)
+	evSet := norm.NewBigramSet(ev.Text)
+	q := evSet.Canon()
 	var best *LedgerRule
 	bestSim := SameRuleTextJaccard
-	for _, r := range s.Sorted(nil) {
-		if r.MergedInto != "" || r.Status == StatusRetired || r.Kind != kind {
-			continue
-		}
-		if normalizeScope(r.Scope) != scope {
-			continue
-		}
-		if q != "" && (norm.Q(r.Text) == q || (r.CompactText != "" && norm.Q(r.CompactText) == q)) {
+	for _, r := range s.Sorted(func(r *LedgerRule) bool {
+		return r.MergedInto == "" && r.Status != StatusRetired && r.Kind == kind && normalizeScope(r.Scope) == scope
+	}) {
+		textSet, compactSet := norm.NewBigramSet(r.Text), norm.NewBigramSet(r.CompactText)
+		if q != "" && (textSet.Canon() == q || compactSet.Canon() == q) {
 			return r
 		}
-		sim := norm.Jaccard(r.Text, ev.Text)
+		sim := norm.JaccardSets(textSet, evSet)
 		if r.CompactText != "" {
-			if cs := norm.Jaccard(r.CompactText, ev.Text); cs > sim {
+			if cs := norm.JaccardSets(compactSet, evSet); cs > sim {
 				sim = cs
 			}
 		}
