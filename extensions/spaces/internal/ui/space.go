@@ -306,7 +306,7 @@ func (c *ctx) card() *wire.View {
 	entries := 0
 	for _, sp := range c.b.Spaces {
 		entries += len(sp.Entities)
-		w := kernel.Open(sp)
+		w := kernel.Open(&kernel.Space{Types: sp.Types}) // phases and dates need no index of the entities
 		all.add(tallyOf(w, sp.Entities))
 		concerns = append(concerns, concernsIn(sp, w, c.now, c.loc)...)
 		for _, e := range sp.Entities {

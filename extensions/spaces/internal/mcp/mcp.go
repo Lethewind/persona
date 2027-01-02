@@ -1016,7 +1016,8 @@ func checkQueryFields(sp *kernel.Space, t *kernel.Type, q kernel.Query) error {
 	return nil
 }
 
-// entityOf is one record with its phase, the moves it may make, its values (rollups included) and its links.
+// entityOf is one record with its phase, the moves it may make, its values (rollups included) and its links. w and e
+// must come from the PublicSpace of sp, which holds no value of a hidden field.
 func entityOf(sp *kernel.Space, w *kernel.World, e *kernel.Entity) entityOut {
 	out := entityOut{
 		ID: e.ID, Type: e.Type, Title: e.Title, Status: e.Status,
@@ -1027,9 +1028,6 @@ func entityOf(sp *kernel.Space, w *kernel.World, e *kernel.Entity) entityOut {
 		out.Phase = string(w.Phase(e))
 		out.Moves = append(out.Moves, t.Moves(e.Status)...)
 		for _, p := range t.Props {
-			if travel.HiddenField(sp, t, p.Key) {
-				continue
-			}
 			if v := w.Value(e, p.Key); v != nil {
 				out.Values[p.Key] = v
 			}
