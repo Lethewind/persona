@@ -420,10 +420,18 @@ func (c *Connector) CheckRunAt(ctx context.Context, repo string, id int64) (Chec
 }
 
 // logStamp is the time Actions puts before each line of a log.
-var logStamp = regexp.MustCompile(`(?m)^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z ?`)
+var logStamp = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z ?`)
 
-// Unstamped is a log without the times before its lines.
-func Unstamped(log string) string { return logStamp.ReplaceAllString(log, "") }
+// Unstamped is a log without the times before its lines. Each line is matched on its own: the match gives up at the
+// line's first wrong byte, while (?m) over the whole log would try every byte.
+func Unstamped(log string) string {
+	var out strings.Builder
+	out.Grow(len(log))
+	for line := range strings.Lines(log) {
+		out.WriteString(line[len(logStamp.FindString(line)):])
+	}
+	return out.String()
+}
 
 // ErrorLines are a log's lines that say what went wrong (GitHub's ##[error] marks, and lines that start like an
 // error); the last errorLinesMost of them.

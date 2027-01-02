@@ -24,6 +24,7 @@ var (
 	mdRefDef   = regexp.MustCompile(`(?m)^ {0,3}\[([^\]\n]+)\]:\s*<?(\S+?)>?(?:\s+.*)?$`)
 	mdRefUse   = regexp.MustCompile(`\[([^\]\n]+)\]\[([^\]\n]*)\]`)
 	mdRefImg   = regexp.MustCompile(`!\[([^\]\n]*)\]\[[^\]\n]*\]`)
+	mdNested   = regexp.MustCompile(`\[\[([^\]]*)\]\([^)]*\)\]`)
 	mdAuto     = regexp.MustCompile(`<([A-Za-z][A-Za-z0-9+.-]*:[^<>\s]*)>`)
 	htmlLink   = regexp.MustCompile(`(?is)<a\s[^>]*href\s*=\s*["']([^"']*)["'][^>]*>(.*?)</a>`)
 	htmlImg    = regexp.MustCompile(`(?is)<img\s[^>]*>`)
@@ -40,8 +41,10 @@ var (
 func cleanMarkdown(text, base, root string) string {
 	text = dropComments(text)
 	defs := map[string]string{}
-	for _, m := range mdRefDef.FindAllStringSubmatch(text, -1) {
-		defs[strings.ToLower(m[1])] = m[2]
+	if strings.Contains(text, "]:") {
+		for _, m := range mdRefDef.FindAllStringSubmatch(text, -1) {
+			defs[strings.ToLower(m[1])] = m[2]
+		}
 	}
 	var out strings.Builder
 	last := 0
@@ -120,7 +123,9 @@ func isFence(line string) bool {
 }
 
 func cleanProse(s, base, root string, defs map[string]string) string {
-	s = mdRefDef.ReplaceAllString(s, "")
+	if strings.Contains(s, "]:") {
+		s = mdRefDef.ReplaceAllString(s, "")
+	}
 	s = htmlLink.ReplaceAllStringFunc(s, func(m string) string {
 		g := htmlLink.FindStringSubmatch(m)
 		words := strings.TrimSpace(htmlTag.ReplaceAllString(htmlImg.ReplaceAllStringFunc(g[2], imgAlt), ""))
@@ -153,7 +158,7 @@ func cleanProse(s, base, root string, defs map[string]string) string {
 		return alt
 	})
 	// An image in a link (a badge) became a link in a link: keep the inner words.
-	s = regexp.MustCompile(`\[\[([^\]]*)\]\([^)]*\)\]`).ReplaceAllString(s, "[$1]")
+	s = mdNested.ReplaceAllString(s, "[$1]")
 	s = mdLinkFull.ReplaceAllStringFunc(s, func(m string) string {
 		g := mdLinkFull.FindStringSubmatch(m)
 		if u, ok := absolute(g[2], base, root); ok {
