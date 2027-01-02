@@ -41,8 +41,23 @@ func Snippet(header, body []byte, cut bool, maxRunes int) string {
 	if cut {
 		text = dropSplitRune(text)
 	}
-	text = strings.Join(strings.Fields(text), " ")
-	return TruncateRunes(text, maxRunes)
+	return previewText(text, maxRunes)
+}
+
+// previewText is s on one line, white space collapsed, cut to at most n Unicode characters. It stops reading s once it
+// has more than n*utf8.UTFMax bytes, which always hold more than n characters.
+func previewText(s string, n int) string {
+	var b strings.Builder
+	for field := range strings.FieldsSeq(s) {
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(field)
+		if b.Len() > n*utf8.UTFMax {
+			break
+		}
+	}
+	return TruncateRunes(b.String(), n)
 }
 
 // dropSplitQPEscape drops a quoted-printable escape cut after its first hex digit ("=E"), which the decoder would pass
@@ -234,9 +249,13 @@ func StripHTML(s string) string {
 	var last byte // the last byte written
 	for i < len(s) {
 		if s[i] != '<' {
-			b.WriteByte(s[i])
-			last = s[i]
-			i++
+			text := s[i:]
+			if next := strings.IndexByte(text, '<'); next >= 0 {
+				text = text[:next]
+			}
+			b.WriteString(text)
+			last = text[len(text)-1]
+			i += len(text)
 			continue
 		}
 		if strings.HasPrefix(s[i:], "<!--") {
@@ -262,7 +281,7 @@ func StripHTML(s string) string {
 		} else if strings.HasPrefix(tag, "<br") || strings.HasPrefix(tag, "</p") || strings.HasPrefix(tag, "</div") {
 			b.WriteByte(' ')
 			last = ' '
-		} else if isBlockTag(tag) && b.Len() > 0 && !strings.ContainsRune(" \t\r\n", rune(last)) {
+		} else if b.Len() > 0 && !strings.ContainsRune(" \t\r\n", rune(last)) && isBlockTag(tag) {
 			b.WriteByte(' ')
 			last = ' '
 		}
@@ -336,11 +355,8 @@ func tagEnd(s string, i int) int {
 // bodyHidden is the name of the element tag (lower-cased) opens when what it holds is no part of the text: script,
 // style and title; "" for any other tag or a self-closing tag (<title/>, <style/>).
 func bodyHidden(tag string) string {
-	if isSelfClosingTag(tag) {
-		return ""
-	}
 	for _, name := range []string{"script", "style", "title"} {
-		if rest, ok := strings.CutPrefix(tag, "<"+name); ok && rest != "" && strings.IndexByte(">/ \t\r\n", rest[0]) >= 0 {
+		if rest, ok := strings.CutPrefix(tag[1:], name); ok && strings.IndexByte(">/ \t\r\n", rest[0]) >= 0 && !isSelfClosingTag(tag) {
 			return name
 		}
 	}
@@ -419,32 +435,77 @@ func asciiLower(s string) string {
 
 // TruncateRunes keeps at most n Unicode characters.
 func TruncateRunes(s string, n int) string {
-	if utf8.RuneCountInString(s) <= n {
-		return s
+	for i := range s {
+		if n == 0 {
+			return string([]rune(s[:i])) // an invalid byte becomes U+FFFD
+		}
+		n--
 	}
-	rs := []rune(s)
-	return string(rs[:n])
+	return s
 }
 
 // PlainText is an HTML body as readable text (styles and scripts dropped, whitespace collapsed).
 func PlainText(html string) string { return strings.Join(strings.Fields(StripHTML(html)), " ") }
 
 var (
-	blockTag   = regexp.MustCompile(`(?i)<\s*(br|/p|/div|/ul|/ol|/tr|/h[1-6]|/blockquote|/table)\b[^>]*>`)
-	listItem   = regexp.MustCompile(`(?i)<\s*li\b[^>]*>`)
-	spaces     = regexp.MustCompile(`[ \t\x{00a0}]+`)
+	// lineBreaks are the tags a new line starts at. U+212A, the Kelvin sign, is a "k" in another case.
+	lineBreaks = []string{"br", "/p", "/div", "/ul", "/ol", "/tr", "/h1", "/h2", "/h3", "/h4", "/h5", "/h6",
+		"/blockquote", "/bloc\u212aquote", "/table"}
 	blankLines = regexp.MustCompile(`\n{3,}`)
 )
+
+// breakBefore puts br before every tag of h that has one of names, in any case.
+func breakBefore(h, br string, names ...string) string {
+	var b strings.Builder
+	b.Grow(len(h))
+	for {
+		start := strings.IndexByte(h, '<')
+		if start < 0 {
+			break
+		}
+		b.WriteString(h[:start])
+		h = h[start:]
+		end := 0
+		if hasTagName(h[1:], names) {
+			if end = strings.IndexByte(h, '>'); end < 0 {
+				break // no tag ends after this
+			}
+			b.WriteString(br)
+		}
+		b.WriteString(h[:end+1])
+		h = h[end+1:]
+	}
+	b.WriteString(h)
+	return b.String()
+}
+
+// hasTagName reports whether tag, what follows a "<", starts with one of names as a whole word.
+func hasTagName(tag string, names []string) bool {
+	tag = strings.TrimLeft(tag, " \t\f")
+	for _, name := range names {
+		if len(tag) > len(name) && strings.EqualFold(tag[:len(name)], name) {
+			c := tag[len(name)]
+			return c != '_' && (c < '0' || '9' < c) && (c < 'A' || 'Z' < c) && (c < 'a' || 'z' < c)
+		}
+	}
+	return false
+}
 
 // ReadableText is an HTML mail as text that keeps its paragraphs and list items (PlainText flattens everything onto
 // one line, fine for a preview but not for reading or translating).
 func ReadableText(h string) string {
 	h = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(h) // line breaks in the source are only spaces
-	h = blockTag.ReplaceAllString(h, "\n$0")
-	h = listItem.ReplaceAllString(h, "\n• $0")
+	h = breakBefore(h, "\n", lineBreaks...)
+	h = breakBefore(h, "\n• ", "li")
 	var lines []string
 	for _, l := range strings.Split(strings.ReplaceAll(StripHTML(h), "\r", ""), "\n") {
-		lines = append(lines, strings.TrimSpace(spaces.ReplaceAllString(l, " ")))
+		var line strings.Builder
+		line.Grow(len(l) + 1) // a space goes before every word, the first one too
+		for word := range strings.FieldsFuncSeq(l, func(r rune) bool { return r == ' ' || r == '\t' || r == '\u00a0' }) {
+			line.WriteByte(' ')
+			line.WriteString(word)
+		}
+		lines = append(lines, strings.TrimSpace(line.String()))
 	}
 	return strings.TrimSpace(blankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }
