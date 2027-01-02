@@ -515,13 +515,28 @@ var contextBlock = lazyre.New(`(?s)<` + compat.ContextPattern() + `\b[^>]*>.*?</
 // recentOf is the user's and the agent's words in items (the last turns), made speakable and cut; tool calls in a
 // row are one line of their names (docs/assistant/voice.md 4.5: "used Bash").
 func recentOf(l i18n.Lang, items []proto.Item) []prompts.VoiceLine {
-	var out []prompts.VoiceLine
-	for _, it := range items {
+	// Making a text speakable is the costly part: done from the end, until the kept lines are found (from is where they
+	// start). A row of tool calls is whole only when the line before it is found too.
+	said := make([]*prompts.VoiceLine, len(items))
+	from, row := len(items), false
+	for n := 0; from > 0 && (n < recentMost || row); {
+		from--
+		it := &items[from]
 		switch {
 		case it.Kind == proto.KindText && (it.Role == "user" || it.Role == "assistant"):
-			if line := recentLine(l, it.Role, it.Text); line != nil {
-				out = append(out, *line)
+			if said[from] = recentLine(l, it.Role, it.Text); said[from] != nil {
+				n, row = n+1, false
 			}
+		case it.Kind == proto.KindToolUse && it.ToolName != "" && !row:
+			n, row = n+1, true
+		}
+	}
+	var out []prompts.VoiceLine
+	for i := from; i < len(items); i++ {
+		it := &items[i]
+		switch {
+		case said[i] != nil:
+			out = append(out, *said[i])
 		case it.Kind == proto.KindToolUse && it.ToolName != "":
 			name := it.ToolName
 			if n := len(out); n > 0 && out[n-1].Role == "tool" {

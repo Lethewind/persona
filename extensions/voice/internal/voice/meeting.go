@@ -165,9 +165,9 @@ func (c *conversation) recentFrom(items []proto.Item) []prompts.VoiceLine {
 // the room wrote after any other message (a heard ask's answer, a batch or a photo it wrote about) goes with that
 // message: kept, it would read as the answer to the owner's question before it. Tool calls (the topics) are left out.
 func roomRecent(l i18n.Lang, items []proto.Item) []prompts.VoiceLine {
-	var out []prompts.VoiceLine
+	var said []*proto.Item
 	answering := false // the last user message was the owner's own: the room's text from here on answers it
-	for _, it := range items {
+	for i, it := range items {
 		if it.Kind != proto.KindText {
 			continue
 		}
@@ -181,10 +181,16 @@ func roomRecent(l i18n.Lang, items []proto.Item) []prompts.VoiceLine {
 		if !answering {
 			continue // a reply whose question the window does not show is left out as well
 		}
-		if line := recentLine(l, it.Role, it.Text); line != nil {
+		said = append(said, &items[i])
+	}
+	// Making a text speakable is the costly part: done from the end, until one line more than is kept tells of a cut.
+	var out []prompts.VoiceLine
+	for i := len(said) - 1; i >= 0 && len(out) <= recentMost; i-- {
+		if line := recentLine(l, said[i].Role, said[i].Text); line != nil {
 			out = append(out, *line)
 		}
 	}
+	slices.Reverse(out)
 	if len(out) > recentMost {
 		out = out[len(out)-recentMost:]
 		for len(out) > 0 && out[0].Role != "user" {

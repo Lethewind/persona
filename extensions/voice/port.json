@@ -1056,6 +1056,10 @@
       "why": "The program as the hub runs it, over the process protocol: initialize, the API on the hub's socket, reconnects over the event socket, cancellation ending calls and transcription jobs, and before/at-initialize behavior."
     },
     {
+      "dst": "internal/voice/recent_lines_perf_test.go",
+      "why": "TestRecentLinesSame and TestRecentLinesSameRandom hold recentOf and roomRecent to the code that made every line of a page speakable; TestRecentLinesWork bounds the work for lines that are not kept."
+    },
+    {
       "dst": "internal/voice/uplink_test.go",
       "why": "Test stand-ins for the dropped fake dialect: a do-nothing upstream socket (newFakeLink) and a quiet-context wire (fakeWire) used by unit tests."
     },
