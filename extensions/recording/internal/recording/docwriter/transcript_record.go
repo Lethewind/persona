@@ -95,10 +95,15 @@ func transcriptOfRecord(hubMode bool, device, hub []Segment) []Segment {
 	out := make([]Segment, 0, len(hub)+len(device))
 	spans := make([][2]float64, 0, len(hub))
 	hubNorms := make([]normHubSegment, 0, len(hub))
+	// Only a caption, which has no length, is compared with the hub's words (deviceSegmentDuplicatesHub).
+	captions := slices.ContainsFunc(device, func(sg Segment) bool { return sg.End <= sg.Start })
 	for _, sg := range hub {
 		sg.Source = "hub"
 		out = append(out, sg)
 		spans = append(spans, [2]float64{sg.Start, sg.End})
+		if !captions {
+			continue
+		}
 		if tokens, runeCount := transcriptNormTokens(sg.Text); runeCount > 0 {
 			hubNorms = append(hubNorms, normHubSegment{start: sg.Start, end: sg.End, tokens: tokens})
 		}

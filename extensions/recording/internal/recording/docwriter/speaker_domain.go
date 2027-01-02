@@ -243,6 +243,12 @@ func spSpansOverlap(a, b []spSpan) float64 {
 	return total
 }
 
+// spLineOverlap is spSpansOverlap of one line, from the first of the merged spans that reaches it.
+func spLineOverlap(line spSpan, merged []spSpan) float64 {
+	i, _ := slices.BinarySearchFunc(merged, line.start, func(s spSpan, at float64) int { return cmp.Compare(s.end, at) })
+	return spSpansOverlap([]spSpan{line}, merged[i:])
+}
+
 func coveredSpSpans(covered [][2]float64) []spSpan {
 	in := make([]spSpan, len(covered))
 	for i, c := range covered {
@@ -268,7 +274,7 @@ func lineInSpHole(span spSpan, mergedCovered []spSpan) bool {
 	if dur <= 0 {
 		return !pointInSpSpans(span.start, mergedCovered)
 	}
-	return spSpansOverlap([]spSpan{span}, mergedCovered)+floatEps < dur*coveredMinLineShare
+	return spLineOverlap(span, mergedCovered)+floatEps < dur*coveredMinLineShare
 }
 
 // ---- numbering and pairing ----
@@ -446,10 +452,10 @@ func spOverlapLine(ids []SpeakerID, spans map[SpeakerID][]spSpan, seg spSegment)
 	if seg.End <= seg.Start || len(ids) == 0 {
 		return nil
 	}
-	line := []spSpan{{seg.Start, seg.End}}
+	line := spSpan{seg.Start, seg.End}
 	var out []spHeard
 	for _, id := range ids {
-		if ov := spSpansOverlap(line, spans[id]); ov > 0 {
+		if ov := spLineOverlap(line, spans[id]); ov > 0 {
 			out = append(out, spHeard{id, ov})
 		}
 	}
